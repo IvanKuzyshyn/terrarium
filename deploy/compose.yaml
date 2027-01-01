@@ -62,7 +62,10 @@ services:
     secrets: [anthropic_api_key, openai_api_key, github_token]
     volumes:
       - ../platform/config/pricing.yaml:/etc/terrarium/pricing.yaml:ro
-    networks: [default, sandbox]
+    networks:
+      default: {}
+      # Written into every sandbox's hosts file (TERRARIUM_SANDBOX_HOSTS).
+      sandbox: { ipv4_address: 172.31.250.2 }
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
       test: ["CMD", "/terrarium", "healthcheck", "http://127.0.0.1:8080/healthz"]
@@ -187,8 +190,10 @@ networks:
     name: terrarium-sandbox
     internal: true
     # Pinned so the server can refuse API requests from sandboxes (TERRARIUM_SANDBOX_SUBNET).
+    # Docker assigns addresses only from ip_range, so no sandbox can take the gateway's address while
+    # the gateway is being recreated.
     ipam:
-      config: [{ subnet: 172.31.250.0/24 }]
+      config: [{ subnet: 172.31.250.0/24, ip_range: 172.31.250.128/25 }]
 
 volumes:
   postgres-data:

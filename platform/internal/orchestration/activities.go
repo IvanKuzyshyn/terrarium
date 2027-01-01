@@ -57,8 +57,8 @@ type Activities struct {
 	StopGrace time.Duration
 }
 
-func (a *Activities) client(id uuid.UUID) SandboxAPI {
-	return a.NewClient(fmt.Sprintf("http://%s:7777", a.Sandboxes.Name(id)), credentials.SandboxToken(a.SessionKey, id.String()))
+func (a *Activities) client(sb sandbox.Sandbox) SandboxAPI {
+	return a.NewClient(sb.Endpoint, credentials.SandboxToken(a.SessionKey, sb.RunID.String()))
 }
 
 // Begin marks the run as running and returns how long it may take, or 0 if it has already ended.
@@ -85,16 +85,17 @@ func (a *Activities) Provision(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if _, err := a.Sandboxes.Create(ctx, sandbox.CreateRequest{
+	sb, err := a.Sandboxes.Create(ctx, sandbox.CreateRequest{
 		RunID:        id,
 		Image:        r.Spec.Image,
 		Env:          harness.ContainerEnv(id.String(), r.Spec, a.Gateway, credentials.GatewaySecret(a.SessionKey, id.String())),
 		Resources:    r.Spec.Resources,
 		SandboxToken: credentials.SandboxToken(a.SessionKey, id.String()),
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	c := a.client(id)
+	c := a.client(sb)
 	if err := a.waitHealthy(ctx, c, time.Minute); err != nil {
 		return err
 	}
@@ -173,7 +174,11 @@ func (a *Activities) RunAgent(ctx context.Context, id uuid.UUID) (Outcome, error
 }
 
 func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err error) {
-	c := a.client(r.ID)
+	sb, err := a.Sandboxes.Get(ctx, r.ID)
+	if err != nil {
+		return 0, err
+	}
+	c := a.client(sb)
 	// sandboxd returns the existing command for a known id, so retries never start a second agent.
 	if _, err := c.StartCommand(ctx, sandboxclient.CommandRequest{
 		ID:   agentCommand,
@@ -327,7 +332,11 @@ func spent(r store.Run) string { return r.Spec.Limits.Spent(r.TokensUsed, r.Cost
 
 // StopAgent ends the agent's processes: TERM first, KILL after the grace period.
 func (a *Activities) StopAgent(ctx context.Context, id uuid.UUID) error {
-	return a.stop(ctx, a.client(id))
+	sb, err := a.Sandboxes.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	return a.stop(ctx, a.client(sb))
 }
 
 func (a *Activities) stop(ctx context.Context, c SandboxAPI) error {
