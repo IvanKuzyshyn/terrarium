@@ -3,8 +3,8 @@ import { getAuth } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-// Proxies the API's SSE stream so the browser never holds the engineer token.
-export async function GET(req: Request, ctx: RouteContext<"/api/sessions/[id]/events">) {
+// Proxies the API's SSE stream so the browser never holds the API token.
+export async function GET(req: Request, ctx: RouteContext<"/api/runs/[id]/events">) {
   const auth = await getAuth();
   if (!auth) return Response.json({ error: "unauthorized" }, { status: 401 });
 
@@ -13,11 +13,12 @@ export async function GET(req: Request, ctx: RouteContext<"/api/sessions/[id]/ev
   const lastEventId = req.headers.get("last-event-id");
   const headers: Record<string, string> = { Accept: "text/event-stream" };
   if (lastEventId) headers["Last-Event-ID"] = lastEventId;
-  const qs = after && !lastEventId ? `?after=${encodeURIComponent(after)}` : "";
+  // The API resumes from the larger of the two.
+  const qs = after ? `?after=${encodeURIComponent(after)}` : "";
 
   let upstream: Response;
   try {
-    upstream = await apiRaw(auth.token, `/sessions/${encodeURIComponent(id)}/events${qs}`, {
+    upstream = await apiRaw(auth.token, `/runs/${encodeURIComponent(id)}/events${qs}`, {
       headers,
       signal: req.signal,
     });

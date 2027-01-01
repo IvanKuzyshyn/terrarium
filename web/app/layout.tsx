@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Terrarium",
-  description: "Remote agent sessions",
+  description: "Remote agent runs",
 };
 
 export const viewport: Viewport = {

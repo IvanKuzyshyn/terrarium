@@ -6,22 +6,19 @@ import { Cost } from "@/components/cost";
 import { HarnessIcon } from "@/components/harness-icon";
 import { LiveDuration, LocalTime } from "@/components/live";
 import { RelTime } from "@/components/rel-time";
-import { StatusDot } from "@/components/status-dot";
+import { RunStatusDot } from "@/components/status-dot";
 import { shortId } from "@/lib/format";
-import { DEFAULT_ORDER, type RunsQuery, type SortKey } from "@/lib/query";
-import type { Session } from "@/lib/types";
+import type { Run } from "@/lib/types";
 
 interface Props {
-  sessions: Session[];
-  query: RunsQuery;
-  update: (patch: Partial<RunsQuery>) => void;
+  runs: Run[];
   open: (id: string) => void;
   hrefFor: (id: string) => string;
   activeId: string | null;
 }
 
-export function RunsTable({ sessions, query, update, open, hrefFor, activeId }: Props) {
-  if (sessions.length === 0) return null;
+export function RunsTable({ runs, open, hrefFor, activeId }: Props) {
+  if (runs.length === 0) return null;
 
   // Plain clicks open the drawer in place; modified clicks keep the link's new-tab behaviour.
   const onLink = (e: MouseEvent, id: string) => {
@@ -31,80 +28,68 @@ export function RunsTable({ sessions, query, update, open, hrefFor, activeId }: 
     open(id);
   };
 
-  const sortHeader = (key: SortKey, label: string, className = "") => {
-    const active = query.sort === key;
-    return (
-      <th
-        scope="col"
-        aria-sort={active ? (query.order === "asc" ? "ascending" : "descending") : "none"}
-        className={`px-3 py-2 font-medium ${className}`}
-      >
-        <button
-          type="button"
-          onClick={() => update({ sort: key, order: active ? (query.order === "asc" ? "desc" : "asc") : DEFAULT_ORDER[key] })}
-          className={`inline-flex items-center gap-1 tracking-widest uppercase hover:text-fg ${active ? "text-fg" : ""}`}
-        >
-          {label}
-          <span aria-hidden className={active ? "text-accent" : "opacity-40"}>
-            {active && query.order === "asc" ? "↑" : "↓"}
-          </span>
-        </button>
-      </th>
-    );
-  };
-
   return (
     <>
       <div className="hidden overflow-hidden rounded-lg border border-line md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="bg-panel text-left text-[11px] text-muted">
             <tr className="border-b border-line">
-              {sortHeader("created_at", "When", "w-36")}
-              {sortHeader("status", "Status", "w-32")}
-              {sortHeader("name", "Run")}
+              <th scope="col" className="w-36 px-3 py-2 font-medium tracking-widest uppercase">
+                When
+              </th>
+              <th scope="col" className="w-32 px-3 py-2 font-medium tracking-widest uppercase">
+                Status
+              </th>
+              <th scope="col" className="px-3 py-2 font-medium tracking-widest uppercase">
+                Run
+              </th>
               <th scope="col" className="w-32 px-3 py-2 font-medium tracking-widest uppercase">
                 Owner
               </th>
               <th scope="col" className="w-20 px-3 py-2 font-medium tracking-widest uppercase">
                 Harness
               </th>
-              {sortHeader("duration", "Duration", "w-28")}
-              {sortHeader("cost", "Cost", "w-28")}
+              <th scope="col" className="w-28 px-3 py-2 font-medium tracking-widest uppercase">
+                Duration
+              </th>
+              <th scope="col" className="w-28 px-3 py-2 font-medium tracking-widest uppercase">
+                Cost
+              </th>
             </tr>
           </thead>
           <tbody>
-            {sessions.map((s) => (
+            {runs.map((r) => (
               <tr
-                key={s.id}
-                data-session-row={s.id}
-                onClick={() => open(s.id)}
+                key={r.id}
+                data-run-row={r.id}
+                onClick={() => open(r.id)}
                 className={`cursor-pointer border-b border-line/70 last:border-0 hover:bg-panel2/70 ${
-                  activeId === s.id ? "bg-panel2" : ""
+                  activeId === r.id ? "bg-panel2" : ""
                 }`}
               >
                 <td className="px-3 py-2.5 align-middle">
-                  <LocalTime iso={s.created_at} className="block whitespace-nowrap text-fg" />
+                  <LocalTime iso={r.created_at} className="block whitespace-nowrap text-fg" />
                   <span className="text-xs text-muted">
-                    <RelTime iso={s.created_at} />
+                    <RelTime iso={r.created_at} />
                   </span>
                 </td>
                 <td className="px-3 py-2.5 align-middle">
-                  <StatusDot status={s.display_status} />
+                  <RunStatusDot run={r} />
                 </td>
                 <td className="max-w-0 px-3 py-2.5 align-middle">
-                  <RunName s={s} href={hrefFor(s.id)} onClick={(e) => onLink(e, s.id)} />
+                  <RunName r={r} href={hrefFor(r.id)} onClick={(e) => onLink(e, r.id)} />
                 </td>
-                <td className="max-w-0 truncate px-3 py-2.5 align-middle font-mono text-xs text-muted" title={s.owner}>
-                  {s.owner}
+                <td className="max-w-0 truncate px-3 py-2.5 align-middle font-mono text-xs text-muted" title={r.owner}>
+                  {r.owner}
                 </td>
                 <td className="px-3 py-2.5 align-middle">
-                  <HarnessIcon harness={s.harness} />
+                  <HarnessIcon harness={r.harness} />
                 </td>
                 <td className="px-3 py-2.5 align-middle text-fg">
-                  <LiveDuration session={s} />
+                  <LiveDuration run={r} />
                 </td>
                 <td className="px-3 py-2.5 align-middle">
-                  <Cost session={s} />
+                  <Cost run={r} />
                 </td>
               </tr>
             ))}
@@ -113,30 +98,30 @@ export function RunsTable({ sessions, query, update, open, hrefFor, activeId }: 
       </div>
 
       <ul className="flex flex-col gap-2 md:hidden">
-        {sessions.map((s) => (
+        {runs.map((r) => (
           <li
-            key={s.id}
-            data-session-row={s.id}
-            onClick={() => open(s.id)}
-            className={`flex cursor-pointer flex-col gap-2 rounded-lg border border-line p-3 ${activeId === s.id ? "bg-panel2" : "bg-panel"}`}
+            key={r.id}
+            data-run-row={r.id}
+            onClick={() => open(r.id)}
+            className={`flex cursor-pointer flex-col gap-2 rounded-lg border border-line p-3 ${activeId === r.id ? "bg-panel2" : "bg-panel"}`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <RunName s={s} href={hrefFor(s.id)} onClick={(e) => onLink(e, s.id)} />
+                <RunName r={r} href={hrefFor(r.id)} onClick={(e) => onLink(e, r.id)} />
               </div>
-              <HarnessIcon harness={s.harness} size={24} />
+              <HarnessIcon harness={r.harness} size={24} />
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-              <StatusDot status={s.display_status} />
+              <RunStatusDot run={r} />
               <Meta>
-                <LocalTime iso={s.created_at} /> · <RelTime iso={s.created_at} />
+                <LocalTime iso={r.created_at} /> · <RelTime iso={r.created_at} />
               </Meta>
               <Meta>
-                <LiveDuration session={s} />
+                <LiveDuration run={r} />
               </Meta>
-              <Meta>{s.owner}</Meta>
+              <Meta>{r.owner}</Meta>
             </div>
-            <Cost session={s} />
+            <Cost run={r} />
           </li>
         ))}
       </ul>
@@ -144,19 +129,19 @@ export function RunsTable({ sessions, query, update, open, hrefFor, activeId }: 
   );
 }
 
-function RunName({ s, href, onClick }: { s: Session; href: string; onClick: (e: MouseEvent) => void }) {
+function RunName({ r, href, onClick }: { r: Run; href: string; onClick: (e: MouseEvent) => void }) {
   return (
     <div className="min-w-0">
-      <Link href={href} scroll={false} onClick={onClick} className="block truncate font-medium text-fg hover:underline" title={s.name}>
-        {s.name}
+      <Link href={href} scroll={false} onClick={onClick} className="block truncate font-medium text-fg hover:underline" title={r.name}>
+        {r.name}
       </Link>
       <div className="truncate font-mono text-xs text-muted">
-        {shortId(s.id)}
-        {s.repo && <> · {s.repo}</>}
+        {shortId(r.id)}
+        {r.repo && <> · {r.repo}</>}
       </div>
-      {s.error && (
-        <div className="truncate text-xs text-red-300/90" title={s.error}>
-          {s.error}
+      {r.error && (
+        <div className="truncate text-xs text-red-300/90" title={r.error}>
+          {r.error}
         </div>
       )}
     </div>

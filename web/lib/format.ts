@@ -33,11 +33,6 @@ export function formatUsd(n: number): string {
   return `$${n > 0 && n < 0.01 ? n.toFixed(3) : n.toFixed(2)}`;
 }
 
-export function formatPercent(ratio: number): string {
-  const pct = ratio * 100;
-  return `${pct >= 10 || pct === 0 ? pct.toFixed(0) : pct.toFixed(1)}%`;
-}
-
 export function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }

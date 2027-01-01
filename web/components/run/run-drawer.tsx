@@ -1,28 +1,28 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { Session } from "@/lib/types";
+import type { Run } from "@/lib/types";
 import { CloseButton } from "./close-button";
-import { SessionPanel } from "./session-panel";
+import { RunPanel } from "./run-panel";
 
 // Right-side sheet over the runs list. A modal <dialog> makes the page behind it inert, which
 // keeps keyboard focus inside the drawer while the list keeps rendering and refreshing.
-export function SessionDrawer({
+export function RunDrawer({
   openId,
-  session,
+  run,
   error,
   onClose,
 }: {
   openId: string | null;
-  session: Session | null;
+  run: Run | null;
   error: string | null;
   onClose: () => void;
 }) {
   if (!openId) return null;
   return (
     <Sheet onClose={onClose} returnFocusTo={openId}>
-      {session ? (
-        <SessionPanel key={session.id} session={session} onClose={onClose} />
+      {run ? (
+        <RunPanel key={run.id} run={run} onClose={onClose} />
       ) : (
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between border-b border-line px-5 py-3">
@@ -51,12 +51,12 @@ function Sheet({ onClose, returnFocusTo, children }: { onClose: () => void; retu
     return () => {
       if (dialog.open) dialog.close();
       // Prefer the element that opened the drawer; a row click leaves focus on <body>, so fall
-      // back to the visible link of the session's row.
+      // back to the visible link of the run's row.
       if (opener && opener !== document.body && opener.isConnected) {
         opener.focus();
         return;
       }
-      const links = document.querySelectorAll<HTMLElement>(`[data-session-row="${CSS.escape(returnId.current)}"] a`);
+      const links = document.querySelectorAll<HTMLElement>(`[data-run-row="${CSS.escape(returnId.current)}"] a`);
       [...links].find((a) => a.offsetParent !== null)?.focus();
     };
   }, []);
@@ -64,7 +64,7 @@ function Sheet({ onClose, returnFocusTo, children }: { onClose: () => void; retu
   return (
     <dialog
       ref={ref}
-      aria-label="Session details"
+      aria-label="Run details"
       onCancel={(e) => {
         e.preventDefault();
         onClose();

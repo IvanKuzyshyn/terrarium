@@ -8,16 +8,16 @@ import { clearAuth, setAuth } from "@/lib/auth";
 
 export interface ActionState {
   error?: string;
-  ok?: string;
+  status?: number; // of the API's error response
 }
 
 // Only API errors become inline messages; redirects and unexpected errors must propagate.
-async function attempt(fn: () => Promise<string | void>): Promise<ActionState> {
+async function attempt(fn: () => Promise<unknown>): Promise<ActionState> {
   try {
-    const ok = await fn();
-    return ok ? { ok } : {};
+    await fn();
+    return {};
   } catch (e) {
-    if (e instanceof api.ApiError) return { error: e.message };
+    if (e instanceof api.ApiError) return { error: e.message, status: e.status };
     throw e;
   }
 }
@@ -46,34 +46,29 @@ export async function logout(): Promise<void> {
   redirect("/login");
 }
 
-export async function followUp(_: ActionState, form: FormData): Promise<ActionState> {
-  const id = field(form, "id");
-  const prompt = field(form, "prompt");
-  if (!prompt) return { error: "Prompt is required." };
+export async function startRun(form: FormData): Promise<ActionState> {
+  let id = "";
   const state = await attempt(async () => {
-    const t = await api.createTurn(id, prompt);
-    return `Turn ${t.seq} ${t.status}.`;
+    const run = await api.createRun(
+      {
+        name: field(form, "name"),
+        harness: field(form, "harness"),
+        // Form encoding turns line breaks into CRLF.
+        prompt: field(form, "prompt").replaceAll("\r\n", "\n"),
+        preset: field(form, "preset"),
+        repo: field(form, "repo") || undefined,
+        model: field(form, "model") || undefined,
+      },
+      field(form, "key"),
+    );
+    id = run.id;
   });
-  revalidatePath("/");
-  return state;
+  if (state.error) return state;
+  redirect(`/?run=${encodeURIComponent(id)}`, "replace");
 }
 
-export async function stopTurn(_: ActionState, form: FormData): Promise<ActionState> {
-  const id = field(form, "id");
-  const state = await attempt(async () => {
-    await api.stopTurn(id);
-    return "Stop requested.";
-  });
-  revalidatePath("/");
-  return state;
-}
-
-export async function deleteSession(_: ActionState, form: FormData): Promise<ActionState> {
-  const id = field(form, "id");
-  const state = await attempt(async () => {
-    await api.deleteSession(id);
-    return "Session stopping.";
-  });
+export async function cancelRun(_: ActionState, form: FormData): Promise<ActionState> {
+  const state = await attempt(() => api.cancelRun(field(form, "id")));
   revalidatePath("/");
   return state;
 }

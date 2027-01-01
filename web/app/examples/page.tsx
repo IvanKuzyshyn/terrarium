@@ -13,9 +13,9 @@ export default async function ExamplesPage() {
           <h1 className="text-xl font-semibold text-fg">Examples</h1>
           <p className="text-sm text-muted">
             Ready-to-run scenarios for trying Terrarium from a terminal. Pick the harness you have configured; each
-            command starts a session, waits for the agent and prints the result. They need <code>curl</code> and{" "}
+            command starts a run, waits for the agent and prints the result. They need <code>curl</code> and{" "}
             <code>jq</code> (both come with <code>mise install</code>) and work in bash and zsh. Copy puts your real API
-            token on the clipboard. Sessions also appear under Runs while they work.
+            token on the clipboard. They also appear under Runs.
           </p>
         </div>
         <Examples api={PUBLIC_API_URL} />
