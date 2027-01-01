@@ -1,0 +1,93 @@
+// Package bucket stores objects in Amazon S3 or a service that is compatible with it.
+package bucket
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"iter"
+	"os"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// accessKeyID is the user name at a service of our own; its secret key comes from a file.
+const accessKeyID = "terrarium"
+
+type Bucket struct {
+	client *s3.Client
+	name   string
+}
+
+// Open does not connect. An empty endpoint means Amazon S3, with the credentials of the instance's role or
+// whatever else the AWS SDK finds.
+func Open(ctx context.Context, name, region, endpoint, secretKeyFile string) (*Bucket, error) {
+	opts := []func(*config.LoadOptions) error{config.WithRegion(region)}
+	if endpoint != "" {
+		key, err := os.ReadFile(secretKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("storage key: %w", err)
+		}
+		opts = append(opts, config.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(accessKeyID, strings.TrimSpace(string(key)), "")))
+	}
+	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &Bucket{name: name, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if endpoint != "" {
+			o.BaseEndpoint, o.UsePathStyle = &endpoint, true
+		}
+	})}, nil
+}
+
+// Put stores an object in one request, so an interrupted upload leaves nothing behind. The service refuses
+// content that does not match the checksum.
+func (b *Bucket) Put(ctx context.Context, key string, content io.ReadSeeker, sha256 []byte) error {
+	_, err := b.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &b.name, Key: &key, Body: content,
+		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
+		ChecksumSHA256:    aws.String(base64.StdEncoding.EncodeToString(sha256)),
+	})
+	return err
+}
+
+func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	out, err := b.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &b.name, Key: &key})
+	if err != nil {
+		return nil, err
+	}
+	return out.Body, nil
+}
+
+// Delete is not an error for a missing object.
+func (b *Bucket) Delete(ctx context.Context, key string) error {
+	_, err := b.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &b.name, Key: &key})
+	return err
+}
+
+// Keys lists the objects whose key starts with prefix. It ends after an error.
+func (b *Bucket) Keys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		pages := s3.NewListObjectsV2Paginator(b.client, &s3.ListObjectsV2Input{Bucket: &b.name, Prefix: &prefix})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				yield("", err)
+				return
+			}
+			for _, o := range page.Contents {
+				if !yield(aws.ToString(o.Key), nil) {
+					return
+				}
+			}
+		}
+	}
+}
