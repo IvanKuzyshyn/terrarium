@@ -59,8 +59,6 @@ var errUnreachable = errors.New("sandboxd: connection refused")
 
 // --- sandbox.Provider ---
 
-func (f *Fleet) Name(id uuid.UUID) string { return "sbx-" + id.String() }
-
 func (f *Fleet) Create(_ context.Context, req sandbox.CreateRequest) (sandbox.Sandbox, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -107,10 +105,10 @@ func (f *Fleet) List(context.Context) ([]sandbox.Sandbox, error) {
 }
 
 func (f *Fleet) view(id uuid.UUID, b *Box) sandbox.Sandbox {
-	return sandbox.Sandbox{RunID: id, ContainerID: "c-" + id.String(), Endpoint: f.endpoint(id), Running: b.Running}
+	return sandbox.Sandbox{RunID: id, ContainerID: "c-" + id.String(), Endpoint: endpoint(id), Running: b.Running}
 }
 
-func (f *Fleet) endpoint(id uuid.UUID) string { return fmt.Sprintf("http://%s:7777", f.Name(id)) }
+func endpoint(id uuid.UUID) string { return fmt.Sprintf("http://sbx-%s:7777", id) }
 
 // --- test controls ---
 
@@ -180,7 +178,7 @@ func (f *Fleet) File(runID uuid.UUID, path string) ([]byte, bool) {
 	return d, ok
 }
 
-// Client returns the sandboxd client for an endpoint built from Name. It satisfies orchestration.SandboxAPI.
+// Client returns the sandboxd client for a sandbox's Endpoint. It satisfies orchestration.SandboxAPI.
 func (f *Fleet) Client(endpoint, _ string) *Client {
 	u, err := url.Parse(endpoint)
 	if err != nil {

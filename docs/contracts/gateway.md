@@ -2,7 +2,9 @@
 
 `terrarium gateway` holds the only real credentials: the Anthropic and OpenAI API keys and the
 GitHub token. Sandboxes reach it at `gateway:8080`
-(inference) and `gateway:3128` (CONNECT proxy) on the internal `terrarium-sandbox` network.
+(inference) and `gateway:3128` (CONNECT proxy) on the internal `terrarium-sandbox` network. The name
+comes from the sandbox's hosts file and the gateway's address is fixed, because Docker DNS does not work
+under gVisor.
 
 ## Run resolution
 

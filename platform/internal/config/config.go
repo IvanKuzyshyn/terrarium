@@ -42,6 +42,9 @@ type Worker struct {
 	DockerSocket    string `env:"TERRARIUM_DOCKER_SOCKET" envDefault:"/var/run/docker.sock"`
 	// Docker network the sandboxes join. Internal: no route to the internet.
 	SandboxNetwork string `env:"TERRARIUM_SANDBOX_NETWORK" envDefault:"terrarium-sandbox"`
+	// name:ip entries for the sandboxes' /etc/hosts, because Docker DNS does not work under gVisor.
+	// Must match the gateway's pinned address and the host names in the two gateway settings below.
+	SandboxHosts []string `env:"TERRARIUM_SANDBOX_HOSTS" envDefault:"gateway:172.31.250.2" envSeparator:","`
 	// Label value that scopes orphan cleanup to this deployment's sandboxes.
 	Instance string `env:"TERRARIUM_INSTANCE" envDefault:"local"`
 	// Base URL of the gateway's inference listener as seen from a sandbox.

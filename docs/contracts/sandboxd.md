@@ -46,7 +46,7 @@ all output (the state is captured after the process's pipes are closed and logs 
 
 - `docker create` with: `--read-only`, tmpfs `/tmp`, a per-run volume at `/home/agent`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit`, CPU/memory limits, network
-  `terrarium-sandbox` only, name `terrarium-sbx-<run-id>`, labels `terrarium.managed` and
+  `terrarium-sandbox` only, `--add-host` for the gateway's fixed address, name `terrarium-sbx-<run-id>`, labels `terrarium.managed` and
   `terrarium.instance`, env `SANDBOXD_TOKEN` + harness env.
 - Because `/home/agent` is a fresh volume, sandboxd must create `/home/agent/.sandboxd` and
   `/home/agent/work` at startup.
