@@ -24,9 +24,8 @@ pipeline, Pi.
 | D7 | Web UI is a Next.js app in `web/`, talking only to the HTTP API | UI holds no business logic; the API stays the single control surface |
 | D8 | No IaC for now | Revisit after the slice works |
 
-**Key difference from the reference platform:** it is an automation platform (preset-driven runs
-from GitHub/Slack/schedules, park-and-reply interaction). Terrarium is session-first: an engineer
-drives a long-lived, multi-turn session and can attach to it from any device.
+**Interaction model:** Terrarium is session-first: an engineer drives a long-lived, multi-turn
+session and can attach to it from any device.
 
 ---
 
@@ -95,7 +94,7 @@ baked into the agent image.
   stopped, idle-timed-out or TTL-expired.
 - **Turn**: one prompt → one harness invocation → one result. Turn 1 is the initial prompt; later
   turns are follow-ups.
-- **SessionSpec**: frozen at creation (the reference platform's RunSpec): harness, harness version,
+- **SessionSpec**: frozen at creation: harness, harness version,
   image, repo, resources, network allowlist, limits, instructions, catalog digest. The supervisor
   only ever reads the SessionSpec.
 
