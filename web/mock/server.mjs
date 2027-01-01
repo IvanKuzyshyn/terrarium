@@ -9,6 +9,8 @@ const STEP_MS = Number(process.env.MOCK_STEP_MS || 700);
 // Cuts every event stream after this many events, to test resuming.
 const DROP_AFTER = Number(process.env.MOCK_DROP_AFTER || Infinity);
 const CANCEL_MS = 3000;
+const MAX_RUNS = 2;
+const DAILY_LIMIT_USD = Number(process.env.MOCK_DAILY_LIMIT_USD || 10);
 const PASSWORD = "mock-password-1"; // of every user, until they change it
 const passwords = new Map(); // user -> changed password
 const failures = new Map(); // user -> failed logins in a row; the sixth has to wait
@@ -56,7 +58,31 @@ const allowed = (r, user) => (isAdmin(user) || r.owner === user ? Object.keys(AC
 function view(r, user, withPrompt) {
   const out = { ...r, allowed_actions: allowed(r, user), events: undefined, old: undefined };
   if (!withPrompt) out.prompt = out.result = out.follow_ups = undefined;
+  else if (r.status === "queued") out.queue = queueOf(r);
   return out;
+}
+
+const running = () => [...runs.values()].filter((r) => r.status === "running");
+
+// The real API also holds runs back whose owner's running runs may use up the daily limit.
+function queueOf(r) {
+  const waitsForSnapshot = (q) => q.follow_up && !q.follow_up.start_clean && runs.get(q.follow_up.of).snapshot?.status === "pending";
+  if (waitsForSnapshot(r)) return { waits_for: "snapshot" };
+  const line = [...runs.values()].filter((q) => q.status === "queued" && !waitsForSnapshot(q));
+  return { waits_for: "slot", position: line.indexOf(r) + 1 };
+}
+
+function spendingOf(user) {
+  const today = new Date().toISOString().slice(0, 10);
+  const used_usd = [...runs.values()].filter((r) => r.owner === user && r.started_at?.startsWith(today)).reduce((sum, r) => sum + r.cost_usd, 0);
+  return { used_usd, limit_usd: DAILY_LIMIT_USD, resets_at: new Date(Date.parse(today) + 86_400_000).toISOString() };
+}
+
+// Why the user cannot start a run, or "".
+function limitReached(user) {
+  const { used_usd, limit_usd, resets_at } = spendingOf(user);
+  if (used_usd < limit_usd) return "";
+  return `daily limit of $${limit_usd.toFixed(2)} per user reached: ${user} has used $${used_usd.toFixed(2)} today and can start runs again at ${resets_at.slice(0, 16).replace("T", " ")} UTC`;
 }
 
 // ---- simulation ----
@@ -156,10 +182,12 @@ function simulate(r) {
     addUsage(r);
     setTimeout(next, stepMs);
   };
-  const before = runs.get(r.follow_up?.of);
   setTimeout(function start() {
     if (hasEnded(r)) return;
-    if (before?.snapshot?.status === "pending" && !r.follow_up.start_clean) return setTimeout(start, 500);
+    const refusal = limitReached(r.owner);
+    if (refusal) return setStatus(r, "failed", refusal);
+    const { waits_for, position } = queueOf(r);
+    if (waits_for !== "slot" || running().length + position > MAX_RUNS) return setTimeout(start, 500);
     setStatus(r, "running", "creating sandbox");
     r.runtime = /\bunsafe\b/.test(r.prompt) ? "runc" : "runsc";
     if (r.follow_up) inherit(r);
@@ -278,6 +306,8 @@ function once(req, res, owner, body, create) {
   const key = req.headers["idempotency-key"] && `${owner} ${req.headers["idempotency-key"]}`;
   const earlier = keys.get(key);
   if (earlier && earlier.body !== JSON.stringify(body)) return fail(res, 409, "Idempotency-Key was already used for a different request");
+  const refusal = !earlier && limitReached(owner);
+  if (refusal) return fail(res, 429, refusal);
   const r = earlier?.run ?? create();
   if (key) keys.set(key, { body: JSON.stringify(body), run: r });
   return send(res, 202, view(r, owner, true));
@@ -346,7 +376,7 @@ const server = http.createServer(async (req, res) => {
   if (!owner) return fail(res, 401, "unauthorized");
   if (apiTokens.has(bearer)) apiTokens.get(bearer).last_used_at = new Date().toISOString();
 
-  if (is("GET", "/whoami")) return send(res, 200, { name: owner, admin: isAdmin(owner) });
+  if (is("GET", "/whoami")) return send(res, 200, { name: owner, admin: isAdmin(owner), spending: spendingOf(owner) });
   if (["logout", "password", "tokens"].includes(root)) {
     if (!sessions.has(bearer)) return fail(res, 403, "this needs a login session, not an API token");
     return account(req, res, is, bearer, owner, id);

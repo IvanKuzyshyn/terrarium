@@ -215,12 +215,23 @@ function StateNote({ run }: { run: Run }) {
   }
   let note = "";
   if (isCancelling(run)) note = "Cancellation requested. The agent is being stopped; if it finishes first, the run keeps that outcome.";
-  else if (run.status === "queued" && run.follow_up && !run.follow_up.start_clean)
-    note = "Waiting for a worker to start this run, or for the earlier run's snapshot to be saved.";
-  else if (run.status === "queued") note = "Waiting for a worker to start this run.";
+  else if (run.status === "queued") note = queueNote(run);
   else if (run.cancel_requested && run.status !== "cancelled") note = "The agent submitted its result before the cancellation took effect.";
   else if (run.status === "needs_input") note = "The agent needs input to go on, see the result. An answer continues in a new run.";
   return note && <p className="text-xs text-muted">{note}</p>;
+}
+
+function queueNote({ queue, owner }: Run): string {
+  switch (queue?.waits_for) {
+    case "slot":
+      return `Number ${queue.position} in the queue. Only a limited number of runs work at once.`;
+    case "snapshot":
+      return "Waiting for the earlier run's snapshot to be saved.";
+    case "daily_limit":
+      return `Waiting for running runs of ${owner} to end: they may use up the rest of today's limit.`;
+    default:
+      return "Waiting to start.";
+  }
 }
 
 function Meta({ label, children }: { label: string; children: ReactNode }) {

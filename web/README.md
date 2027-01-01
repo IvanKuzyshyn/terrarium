@@ -10,6 +10,8 @@ keeps the last session token for 90 days, so that failed logins of others do not
   in the query string; `?run=<id>` opens a run in a right-side drawer. It can be cancelled there, and,
   once it has ended, continued, and its snapshot downloaded through `/api/runs/<id>/snapshot`. The API decides who
   may (`allowed_actions`); the UI only reads it. A follow-up shows what it inherited, and links lead to the runs before and after it.
+- `/` and `/new` show what the user's runs have cost today and when a used-up daily limit resets. An open queued run
+  says what it waits for.
 - The drawer follows the run's events through `/api/runs/<id>/events`. After a dropped connection it
   resumes from the last event id. The result comes with the run. The final message, pushed branches and
   blocked requests are read from these events (`lib/events.ts`), because the run does not contain them.
@@ -46,7 +48,8 @@ TERRARIUM_API_URL=http://127.0.0.1:8081 npm run dev   # UI on :3000
 ```
 
 `MOCK_PORT` and `MOCK_STEP_MS` (delay between simulated events) tune the mock. `MOCK_DROP_AFTER=4` cuts
-every event stream after 4 events, to test resuming.
+every event stream after 4 events, to test resuming. Two runs work at once, as in a real deployment;
+`MOCK_DAILY_LIMIT_USD=0.1` makes the daily limit easy to reach.
 
 ## Checks
 

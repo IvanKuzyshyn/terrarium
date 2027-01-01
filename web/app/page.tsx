@@ -1,7 +1,8 @@
 import { AutoRefresh } from "@/components/auto-refresh";
 import { RunsView } from "@/components/runs/runs-view";
+import { SpendingNote } from "@/components/spending";
 import { TopNav } from "@/components/top-nav";
-import { ApiError, getRun, listRuns } from "@/lib/api";
+import { ApiError, getRun, getSpending, listRuns } from "@/lib/api";
 import { requireAuth } from "@/lib/auth";
 import { apiSearch, parseQuery } from "@/lib/query";
 import type { Run } from "@/lib/types";
@@ -19,7 +20,7 @@ async function loadOpenRun(id: string | null): Promise<{ run: Run | null; error:
 export default async function Home({ searchParams }: PageProps<"/">) {
   const { name } = await requireAuth();
   const query = parseQuery(await searchParams);
-  const [list, open] = await Promise.all([listRuns(apiSearch(query)), loadOpenRun(query.run)]);
+  const [list, open, spending] = await Promise.all([listRuns(apiSearch(query)), loadOpenRun(query.run), getSpending()]);
 
   return (
     <div className="min-h-screen">
@@ -28,6 +29,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
         <div>
           <h1 className="text-xl font-semibold text-fg">Runs</h1>
           <p className="text-sm text-muted">Agent runs of all users, newest first. Updates every few seconds.</p>
+          <SpendingNote spending={spending} />
         </div>
         <AutoRefresh ms={3000} />
         <RunsView user={name} list={list} openRun={open.run} openError={open.error} />

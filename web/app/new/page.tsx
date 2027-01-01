@@ -1,11 +1,12 @@
+import { SpendingNote } from "@/components/spending";
 import { TopNav } from "@/components/top-nav";
-import { listPresets } from "@/lib/api";
+import { getSpending, listPresets } from "@/lib/api";
 import { requireAuth } from "@/lib/auth";
 import { RunForm } from "./run-form";
 
 export default async function NewRunPage() {
   const { name } = await requireAuth();
-  const presets = await listPresets();
+  const [presets, spending] = await Promise.all([listPresets(), getSpending()]);
   return (
     <div className="min-h-screen">
       <TopNav user={name} />
@@ -16,6 +17,7 @@ export default async function NewRunPage() {
             One agent works on one prompt in a new sandbox, which is removed at the end. Model usage is billed to this
             deployment&apos;s API key.
           </p>
+          <SpendingNote spending={spending} />
         </div>
         <RunForm presets={presets} />
       </main>
