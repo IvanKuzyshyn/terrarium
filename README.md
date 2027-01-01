@@ -34,6 +34,7 @@ your own API key, and the real credentials never enter a sandbox.
 - Design: `docs/decisions/0001-run-first-platform.md` (the earlier plan is in `docs/plan/`)
 - Threat model (demonstrated vs design-only controls): `docs/threat-model.md`
 - Contracts: `docs/contracts/` (API, MCP, sandboxd, gateway)
+- Running it on AWS: [docs/aws.md](docs/aws.md)
 
 ```mermaid
 flowchart LR
