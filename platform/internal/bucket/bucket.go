@@ -46,6 +46,8 @@ func Open(ctx context.Context, name, region, endpoint, secretKeyFile string) (*B
 		return nil, err
 	}
 	return &Bucket{name: name, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		// The caller compares the content with the checksum that it has recorded.
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 		if endpoint != "" {
 			o.BaseEndpoint, o.UsePathStyle = &endpoint, true
 		}
@@ -76,7 +78,7 @@ func brief(err error) error {
 	return err
 }
 
-// Get returns fs.ErrNotExist for a missing object.
+// Get returns fs.ErrNotExist for a missing object. It does not check the content.
 func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	out, err := b.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &b.name, Key: &key})
 	var missing *types.NoSuchKey
