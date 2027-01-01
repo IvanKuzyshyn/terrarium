@@ -100,6 +100,38 @@ func (c *Client) GetFile(ctx context.Context, path string, limit int64) ([]byte,
 	return data, err
 }
 
+// GetSnapshot returns the sandbox's workspace and transcripts as a tar archive (package snapshot). Reading it
+// fails if the archive is incomplete.
+func (c *Client) GetSnapshot(ctx context.Context) (io.ReadCloser, error) {
+	resp, err := c.streaming().do(ctx, http.MethodGet, "/snapshot", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := expect(resp, http.StatusOK); err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// PutSnapshot replaces the sandbox's workspace and transcripts with those of a tar archive.
+func (c *Client) PutSnapshot(ctx context.Context, archive io.Reader) error {
+	resp, err := c.streaming().do(ctx, http.MethodPut, "/snapshot", nil, archive)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return expect(resp, http.StatusNoContent)
+}
+
+// streaming returns a client whose requests are limited by their context only.
+func (c *Client) streaming() *Client {
+	s, hc := *c, *c.hc
+	hc.Timeout = 0
+	s.hc = &hc
+	return &s
+}
+
 // StartCommand starts req, or returns the existing command's status if req.ID is already known.
 func (c *Client) StartCommand(ctx context.Context, req CommandRequest) (Command, error) {
 	body, err := json.Marshal(req)

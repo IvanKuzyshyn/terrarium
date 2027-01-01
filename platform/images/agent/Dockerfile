@@ -7,6 +7,7 @@ COPY go.mod go.sum ./
 COPY internal/sandboxclient internal/sandboxclient
 COPY internal/pullrequest internal/pullrequest
 COPY internal/run internal/run
+COPY internal/snapshot internal/snapshot
 COPY cmd/sandboxd cmd/sandboxd
 COPY cmd/submit-result cmd/submit-result
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/ ./cmd/sandboxd ./cmd/submit-result
