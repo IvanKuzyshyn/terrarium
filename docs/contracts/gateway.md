@@ -89,6 +89,9 @@ at most one request, usually cents. The theoretical maximum is 4 requests that e
 prompt to the 1-hour cache and get 128K output tokens: about $42 with Claude Opus 5.6, or $106 with the
 most expensive priced model, Claude Fable 5.1.
 
+The gateway does not know the daily limit of a user. That is enforced when a run starts, and counts the run with its whole
+cost limit, so nothing has to stop it later ([api.md](api.md#daily-limit)).
+
 A response the client abandons is read to its end, for at most an hour, because only the end reports the
 usage. This can cost more than letting the vendor stop, but it is exact: the only safe upper bound is
 the full 128K output tokens, which with Claude Opus 5.6 is more than the default limit. The request keeps

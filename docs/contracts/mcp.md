@@ -17,7 +17,7 @@ Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `plat
 
 | Tool | Input | Output |
 |---|---|---|
-| `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`) |
+| `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`); `spending` (`used_usd`, `limit_usd`, `resets_at`), what is left of the caller's [daily limit](api.md#daily-limit) |
 | `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`; the error for a `repo` that is not allowed lists those that are), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
 | `follow_up_run` | `id` of a run that has ended, `prompt`, `name`?, `model`?, `start_clean`?, `idempotency_key`? (as `POST /runs/{id}/follow-up`) | Result of the new run |
 | `get_run` | `id` | Result |
@@ -29,6 +29,9 @@ Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `plat
 A Result is the `Run` of the HTTP API, including the `result` that the agent submitted, the state of its `snapshot` and the caller's `allowed_actions`, plus
 `final_message`, the agent's last message, once the run has ended. If the run did not succeed, that can be
 an intermediate message. A run that ended as `needs_input` asks for something in `result.summary`; answer with `follow_up_run`.
+
+At the daily limit `start_run` and `follow_up_run` return an error with what was used, the limit and when it resets. A run that has to
+wait comes back as `queued`, and its `queue` says for what ([api.md](api.md#queue)); `wait_for_run` also waits through that time.
 
 The wait is at most 50 seconds because common MCP clients give up on a call after 60.
 

@@ -80,7 +80,7 @@ flags naive payloads; it is not a boundary.
 | Agent cannot widen its own permissions | Demonstrated | Spec frozen at creation; gateway and worker read only the frozen spec |
 | Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the agent fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
 | Tool-level deny rules (e.g. WebFetch) | Demonstrated for Claude Code | `/etc/claude-code/managed-settings.json` in the image. Codex: `web_search = "disabled"` in its config |
-| Agent output read by a local MCP client | Residual | `/mcp` labels it as untrusted in the tool descriptions, which an injected client can ignore. That client can then start runs with the user's token, each up to the run limits |
+| Agent output read by a local MCP client | Residual | `/mcp` labels it as untrusted in the tool descriptions, which an injected client can ignore. That client can then start runs with the user's token, up to the user's daily limit |
 | Output review: agent changes land only on the run's own branches and as draft PRs | Demonstrated (tests + live) | §3.4 |
 | A result cannot attack its readers | Demonstrated (tests + live) | The worker validates it again: 256 KB at most, known fields only, valid text without control characters. Anything else in its place, such as a pipe or a directory, fails the run. The web UI shows it as plain text and builds the pull request link from the run's repository and a number. MCP clients: see above |
 | Task outcome is self-reported | Residual | The agent submits the status itself, and any process in the sandbox can write the result, so `succeeded` means "the agent claims success". Only a pull request is checked: the worker has the gateway ask GitHub whether it is an open draft from this run's branch, not whether it is any good. Egress denials remain visible either way |
@@ -151,8 +151,8 @@ flags naive payloads; it is not a boundary.
 ### 3.5 Runaway spend
 
 Every request is billed to the deployment's API keys. The gateway estimates cost from list prices;
-the vendor's invoice is authoritative. There is no limit per user or day yet, so also set a monthly
-spend limit in the vendor's console.
+the vendor's invoice is authoritative. The daily limit is per user, so also set a monthly spend limit in the
+vendor's console.
 
 | Control | Status |
 |---|---|
@@ -161,9 +161,10 @@ spend limit in the vendor's console.
 | Usage of requests in flight when the gateway restarts | **Residual risk.** It is lost, at most 4 requests per run and restart |
 | Max agent steps (`--max-turns`) | Demonstrated |
 | Time limit per run (30 minutes), enforced by its workflow | Demonstrated (tests + live) |
-| Limit on runs at once | Design. **Nothing limits it today** |
+| Limit on runs at once, for all users together (2), so that they cannot use up the machine's memory. The others wait in a queue | Demonstrated (tests with concurrent workers + live, `docs/drills.md`). **Residual:** the sandbox of an ended run exists until its snapshot is saved, up to 10 minutes while the storage is down, and what the agent left running in it goes on. One user can fill the queue: order is by creation time only, and nothing limits its length |
+| Daily limit per user ($10), admins included, from the current cost of the runs started that day (UTC). Checked when a run or follow-up is requested and, one run at a time, when it starts; running runs count with their whole cost limit | Demonstrated (tests with parallel starts + live). Worst case under $12 a day plus requests in flight, see `docs/contracts/api.md`. **Residual risk:** requests in flight when a run is cancelled are counted only when they end, so a user who keeps cancelling such runs can go further |
 | Tokens and estimated cost per run visible in the API | Demonstrated |
-| Cost limit per engineer, alerts | Design |
+| Alerts | Design |
 
 ## 4. Permission modes
 
