@@ -25,7 +25,7 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
 | `get_run_events` | `id`, `after`?, `kind`?, `limit`? (1–50, default 20) | `{events[], next_after, has_more}`, oldest first. `payload` is the event's JSON as a string |
 | `cancel_run` | `id` | Result |
 
-A Result is the `Run` of the HTTP API, including the `result` that the agent submitted, plus
+A Result is the `Run` of the HTTP API, including the `result` that the agent submitted and the state of its `snapshot`, plus
 `final_message`, the agent's last message, once the run has ended. If the run did not succeed, that can be
 an intermediate message. A run that ended as `needs_input` asks for something in `result.summary`.
 

@@ -22,6 +22,8 @@
 | `GET` | `/healthz` | `200 {"ok":true}`, no auth |
 | `PUT` | `/files?path=<abs>&mode=0644` | Write body to `path` (create parent dirs, atomic rename). `204` |
 | `GET` | `/files?path=<abs>` | File bytes, `404` if missing, `400` if it is not a regular file |
+| `GET` | `/snapshot` | The workspace and the transcripts as an uncompressed tar archive, see [Snapshots](#snapshots). If it cannot be completed, the connection breaks off |
+| `PUT` | `/snapshot` | Replaces them with those of such an archive. `204`; `400` if the archive is not acceptable, and the content is incomplete then |
 | `POST` | `/commands` | Body `{"id":"...", "argv":["..."], "env":{"K":"V"}, "cwd":"/home/agent/work"}`. Starts the command in its own process group, stdin `/dev/null`, stdout → `.sandboxd/<id>.out`, stderr → `.sandboxd/<id>.err`. **Idempotent by `id`:** if `id` exists, return its current status and start nothing. `200 Command` |
 | `GET` | `/commands/{id}` | `200 Command`, `404` if unknown |
 | `GET` | `/commands/{id}/logs?stream=stdout\|stderr&offset=N` | Body: bytes from `offset`, at most 1 MiB. Headers `X-Next-Offset: <n>`, `X-Command-State: running\|exited`. `404` if unknown |
@@ -62,6 +64,31 @@ The agent learns about the command in three ways, none of which changes the user
 - a reminder in the system prompt (`--append-system-prompt`, `developer_instructions`);
 - a stop hook, `submit-result stop-hook`: if the agent wants to finish without a result, it is sent back
   once with the format. Claude Code prints this message, so the timeline shows it; Codex does not.
+
+## Snapshots
+
+Code: `platform/internal/snapshot`. An archive holds `work`, `.claude/projects` and `.codex/sessions` from
+`/home/agent`, and nothing else. So the submitted result, `sandboxd`'s logs, shell profiles and the agents'
+settings stay behind.
+
+- **Kept:** files, directories and symbolic links with permissions and modification times (whole seconds).
+  Links are never followed, and hard links become separate files.
+- **Left out:** sockets, pipes, devices, setuid bits, and files that the user `agent` itself cannot read.
+- **Changes meanwhile:** processes that outlive the agent can still write. A file that shrinks is filled up
+  with zeros, one that grows is cut, and files can be from slightly different moments.
+
+The worker trusts none of it. It reads the stream, refuses every path, type or size that `sandboxd` would not
+send, overwrites the run's secrets with `x`, compresses the rest into a temporary file and uploads that to
+`runs/<run id>/<sha256>.tar.gz` in one request. The secrets are the gateway secret, also as Basic
+authentication, and the `sandboxd` token. It saves at most two snapshots at once, so it needs up to 2 GiB of
+temporary disk space.
+
+For a restore the worker checks the checksum of the whole archive before it sends any of it to the new
+sandbox, whose `sandboxd` unpacks it. All checks are repeated there, and each of the three directories is
+opened with Go's `os.Root`, so that neither a path nor a link leads out of it.
+
+Every hour the worker deletes the objects that are older than 30 days or that no run refers to, for example
+from a worker that died between the upload and recording it.
 
 ## How the worker runs it
 
