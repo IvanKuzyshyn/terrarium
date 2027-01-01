@@ -92,6 +92,9 @@ mise set --file mise.local.toml TERRARIUM_GITHUB_REPOS=octocat/Hello-World,expre
 Separate them with commas, and run `mise run up` after a change. Without a GitHub token this is all you need
 to clone public repositories.
 
+The token is used for public repositories too, so an expired or revoked one makes every clone fail with
+`Authentication failed`.
+
 To let agents push and open draft pull requests, create a [fine-grained
 token](https://github.com/settings/personal-access-tokens/new) and store it with `mise run credentials`:
 
