@@ -1,4 +1,4 @@
-// Package catalog loads presets and resolves them into a frozen session.Spec.
+// Package catalog loads presets and resolves them into a frozen run.Spec.
 package catalog
 
 import (
@@ -14,7 +14,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"terrarium/internal/run"
-	"terrarium/internal/session"
 )
 
 type presetFile struct {
@@ -33,18 +32,12 @@ type preset struct {
 		Allow []string `yaml:"allow"`
 	} `yaml:"network"`
 	Limits struct {
-		MaxAgentSteps      int   `yaml:"max_agent_steps"`
-		TokenBudget        int64 `yaml:"token_budget"`
-		IdleTimeoutSeconds int   `yaml:"idle_timeout_seconds"`
-		TTLSeconds         int   `yaml:"ttl_seconds"`
+		MaxAgentSteps int   `yaml:"max_agent_steps"`
+		TokenBudget   int64 `yaml:"token_budget"`
+		TTLSeconds    int   `yaml:"ttl_seconds"`
 	} `yaml:"limits"`
 	Instructions string `yaml:"instructions"`
 	Guard        string `yaml:"guard"`
-	Lifecycle    struct {
-		OnComplete string `yaml:"on_complete"`
-		OnFailure  string `yaml:"on_failure"`
-		OnStop     string `yaml:"on_stop"`
-	} `yaml:"lifecycle"`
 }
 
 type Catalog struct {
@@ -90,15 +83,13 @@ type Request struct {
 	Preset  string
 	Repo    string
 	Model   string
-	// KeepIdle overrides every lifecycle rule with keep_idle.
-	KeepIdle bool
 }
 
 // Resolve merges defaults with the named preset and freezes the result. Preset values override
 // defaults field by field; a preset's network.allow replaces the default list.
-func (c *Catalog) Resolve(r Request) (session.Spec, error) {
-	if r.Harness != session.HarnessClaude && r.Harness != session.HarnessCodex {
-		return session.Spec{}, fmt.Errorf("unknown harness %q", r.Harness)
+func (c *Catalog) Resolve(r Request) (run.Spec, error) {
+	if r.Harness != run.HarnessClaude && r.Harness != run.HarnessCodex {
+		return run.Spec{}, fmt.Errorf("unknown harness %q", r.Harness)
 	}
 	name := r.Preset
 	if name == "" {
@@ -106,75 +97,44 @@ func (c *Catalog) Resolve(r Request) (session.Spec, error) {
 	}
 	p, ok := c.file.Presets[name]
 	if !ok {
-		return session.Spec{}, fmt.Errorf("unknown preset %q", name)
+		return run.Spec{}, fmt.Errorf("unknown preset %q", name)
 	}
 	d := c.file.Defaults
-	spec := session.Spec{
+	spec := run.Spec{
 		Harness:      r.Harness,
 		Preset:       name,
 		Image:        pick(p.Image, d.Image),
 		Repo:         r.Repo,
 		Model:        r.Model,
 		Instructions: pick(p.Instructions, d.Instructions),
-		Resources: session.Resources{
+		Resources: run.Resources{
 			CPUs:     pick(p.Resources.CPUs, d.Resources.CPUs),
 			MemoryMB: pick(p.Resources.MemoryMB, d.Resources.MemoryMB),
 			PIDs:     pick(p.Resources.PIDs, d.Resources.PIDs),
 		},
-		Network: session.Network{Allow: d.Network.Allow},
-		Limits: session.Limits{
-			MaxAgentSteps:      pick(p.Limits.MaxAgentSteps, d.Limits.MaxAgentSteps),
-			TokenBudget:        pick(p.Limits.TokenBudget, d.Limits.TokenBudget),
-			IdleTimeoutSeconds: pick(p.Limits.IdleTimeoutSeconds, d.Limits.IdleTimeoutSeconds),
-			TTLSeconds:         pick(p.Limits.TTLSeconds, d.Limits.TTLSeconds),
-		},
-		Lifecycle: session.Lifecycle{
-			OnComplete: pick(p.Lifecycle.OnComplete, d.Lifecycle.OnComplete),
-			OnFailure:  pick(p.Lifecycle.OnFailure, d.Lifecycle.OnFailure),
-			OnStop:     pick(p.Lifecycle.OnStop, d.Lifecycle.OnStop),
+		Network: run.Network{Allow: d.Network.Allow},
+		Limits: run.Limits{
+			MaxAgentSteps: pick(p.Limits.MaxAgentSteps, d.Limits.MaxAgentSteps),
+			TokenBudget:   pick(p.Limits.TokenBudget, d.Limits.TokenBudget),
+			TTLSeconds:    pick(p.Limits.TTLSeconds, d.Limits.TTLSeconds),
 		},
 		Guard:         pick(p.Guard, d.Guard),
 		CatalogDigest: c.digest,
 	}
-	if r.KeepIdle {
-		spec.Lifecycle = session.KeepIdleLifecycle
-	}
-	for _, a := range []string{spec.Lifecycle.OnComplete, spec.Lifecycle.OnFailure, spec.Lifecycle.OnStop} {
-		if !session.ValidAction(a) {
-			return session.Spec{}, fmt.Errorf("preset %q: lifecycle actions must be %q or %q, got %q", name, session.ActionTerminate, session.ActionKeepIdle, a)
-		}
-	}
-	if !session.ValidGuard(spec.Guard) {
-		return session.Spec{}, fmt.Errorf("preset %q: guard must be %q, %q or %q, got %q", name, session.GuardOff, session.GuardMonitor, session.GuardBlock, spec.Guard)
+	if !run.ValidGuard(spec.Guard) {
+		return run.Spec{}, fmt.Errorf("preset %q: guard must be %q, %q or %q, got %q", name, run.GuardOff, run.GuardMonitor, run.GuardBlock, spec.Guard)
 	}
 	if p.Network.Allow != nil {
 		spec.Network.Allow = p.Network.Allow
 	}
 	if spec.Image == "" || spec.Limits.TTLSeconds <= 0 || spec.Limits.TokenBudget <= 0 {
-		return session.Spec{}, fmt.Errorf("preset %q: image, ttl_seconds and token_budget are required", name)
+		return run.Spec{}, fmt.Errorf("preset %q: image, ttl_seconds and token_budget are required", name)
 	}
 	// Docker treats a zero limit as unlimited.
 	if spec.Resources.CPUs <= 0 || spec.Resources.MemoryMB <= 0 || spec.Resources.PIDs <= 0 {
-		return session.Spec{}, fmt.Errorf("preset %q: resources.cpus, memory_mb and pids must be positive", name)
+		return run.Spec{}, fmt.Errorf("preset %q: resources.cpus, memory_mb and pids must be positive", name)
 	}
 	return spec, nil
-}
-
-// ResolveRun is Resolve for runs, which have no lifecycle rules or idle timeout.
-func (c *Catalog) ResolveRun(r Request) (run.Spec, error) {
-	s, err := c.Resolve(r)
-	if err != nil {
-		return run.Spec{}, err
-	}
-	return run.Spec{
-		Harness: s.Harness, Preset: s.Preset, Image: s.Image, Repo: s.Repo, Model: s.Model, Instructions: s.Instructions,
-		Resources: run.Resources(s.Resources),
-		Network:   run.Network(s.Network),
-		Limits: run.Limits{
-			MaxAgentSteps: s.Limits.MaxAgentSteps, TokenBudget: s.Limits.TokenBudget, TTLSeconds: s.Limits.TTLSeconds,
-		},
-		Guard: s.Guard, CatalogDigest: s.CatalogDigest,
-	}, nil
 }
 
 func pick[T comparable](v, fallback T) T {

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"terrarium/internal/credentials"
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 )
 
@@ -30,7 +30,7 @@ func (g *Gateway) serveConnect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodConnect {
 		slog.Info("egress denied", "reason", "method", "method", r.Method, "host", host)
 		if secret, ok := proxySecret(auth); ok {
-			if s, err := g.Store.GatewaySessionBySecretHash(ctx, credentials.Hash(secret)); err == nil {
+			if s, err := g.Store.GatewayRunBySecretHash(ctx, credentials.Hash(secret)); err == nil {
 				g.denyConnect(ctx, s, host, "method")
 			}
 		}
@@ -47,19 +47,19 @@ func (g *Gateway) serveConnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "missing or unknown credential")
 		return
 	}
-	s, err := g.Store.GatewaySessionBySecretHash(ctx, credentials.Hash(secret))
+	s, err := g.Store.GatewayRunBySecretHash(ctx, credentials.Hash(secret))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusForbidden, "missing or unknown credential")
 		return
 	}
 	if err != nil {
-		slog.Error("session lookup", "err", err)
-		writeError(w, http.StatusServiceUnavailable, "session lookup failed")
+		slog.Error("run lookup", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "run lookup failed")
 		return
 	}
-	if !session.EgressAllowed(s.Status) {
+	if s.Status != run.StatusRunning {
 		g.denyConnect(ctx, s, host, "status")
-		writeError(w, http.StatusForbidden, "session not active")
+		writeError(w, http.StatusForbidden, "run not active")
 		return
 	}
 	hostname, port, err := net.SplitHostPort(r.Host)
@@ -74,13 +74,13 @@ func (g *Gateway) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slog.Info("egress allowed", "session", s.ID, "host", host)
+	slog.Info("egress allowed", "run", s.ID, "host", host)
 	g.event(ctx, s.ID, map[string]any{"decision": "allowed", "via": "connect", "host": host})
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	upstream, err := g.Dial(dialCtx, "tcp", r.Host)
 	cancel()
 	if err != nil {
-		slog.Error("egress dial", "session", s.ID, "host", host, "err", err)
+		slog.Error("egress dial", "run", s.ID, "host", host, "err", err)
 		writeError(w, http.StatusBadGateway, "upstream unreachable")
 		return
 	}
@@ -105,8 +105,8 @@ func (g *Gateway) serveConnect(w http.ResponseWriter, r *http.Request) {
 	pipe(client, upstream)
 }
 
-func (g *Gateway) denyConnect(ctx context.Context, s store.GatewaySession, host, reason string) {
-	slog.Info("egress denied", "session", s.ID, "host", host, "reason", reason)
+func (g *Gateway) denyConnect(ctx context.Context, s store.GatewayRun, host, reason string) {
+	slog.Info("egress denied", "run", s.ID, "host", host, "reason", reason)
 	g.event(ctx, s.ID, map[string]any{"decision": "denied", "via": "connect", "host": host, "reason": reason})
 }
 

@@ -13,7 +13,11 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"terrarium/internal/config"
+	"terrarium/internal/harness"
 	"terrarium/internal/orchestration"
+	"terrarium/internal/sandbox"
+	"terrarium/internal/sandboxclient"
+	"terrarium/internal/store"
 )
 
 func runWorker(ctx context.Context) error {
@@ -21,6 +25,17 @@ func runWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	key, err := readSessionKey(cfg.SessionKeyFile)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	sandboxes := sandbox.NewDocker(cfg.DockerSocket, cfg.SandboxNetwork, cfg.Instance)
+
 	c, err := client.DialContext(ctx, client.Options{
 		HostPort: cfg.TemporalAddress,
 		Logger:   log.NewStructuredLogger(slog.Default()),
@@ -34,8 +49,25 @@ func runWorker(ctx context.Context) error {
 	}
 
 	errc := make(chan error, 2)
-	w := worker.New(c, orchestration.TaskQueue, worker.Options{OnFatalError: func(err error) { errc <- err }})
+	w := worker.New(c, orchestration.TaskQueue, worker.Options{
+		OnFatalError: func(err error) { errc <- err },
+		// Activities learn about a cancellation from heartbeats, which are otherwise held back for most
+		// of the heartbeat timeout.
+		MaxHeartbeatThrottleInterval: 2 * time.Second,
+	})
 	w.RegisterWorkflow(orchestration.Ping)
+	w.RegisterWorkflow(orchestration.RunWorkflow)
+	w.RegisterActivity(&orchestration.Activities{
+		Store:     st,
+		Sandboxes: sandboxes,
+		NewClient: func(endpoint, token string) orchestration.SandboxAPI {
+			return sandboxclient.New(endpoint, token, nil)
+		},
+		Gateway:      harness.Gateway{URL: cfg.GatewayURL, ProxyHost: cfg.GatewayProxy, GitName: cfg.GitUserName, GitEmail: cfg.GitUserEmail},
+		SessionKey:   key,
+		PollInterval: 500 * time.Millisecond,
+		StopGrace:    10 * time.Second,
+	})
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("start worker: %w", err)
 	}
@@ -43,6 +75,9 @@ func runWorker(ctx context.Context) error {
 	if err := ping(ctx, c); err != nil {
 		return fmt.Errorf("ping workflow: %w", err)
 	}
+
+	reconciler := &orchestration.Reconciler{Store: st, Sandboxes: sandboxes, Runs: orchestration.Runs{Client: c}, Log: slog.Default()}
+	go reconciler.Loop(ctx, 30*time.Second)
 
 	// Listening only after the ping keeps the container unhealthy until a workflow has run.
 	mux := http.NewServeMux()

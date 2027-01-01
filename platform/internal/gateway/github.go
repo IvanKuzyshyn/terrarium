@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"terrarium/internal/credentials"
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 )
 
@@ -48,9 +48,9 @@ type githubReq struct {
 
 type githubCtxKey struct{}
 
-// serveGitHub handles /github/: git smart HTTP for the session's repository and PR creation on
+// serveGitHub handles /github/: git smart HTTP for the run's repository and PR creation on
 // it. The sandbox authenticates with Basic terrarium:<secret>; the gateway's GitHub token is
-// attached only after the repository, branch and session checks pass.
+// attached only after the repository, branch and run checks pass.
 func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	secret, ok := proxySecret(r.Header.Get("Authorization"))
@@ -60,20 +60,19 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "credential required")
 		return
 	}
-	s, err := g.Store.GatewaySessionBySecretHash(ctx, credentials.Hash(secret))
+	s, err := g.Store.GatewayRunBySecretHash(ctx, credentials.Hash(secret))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusForbidden, "missing or unknown credential")
 		return
 	}
 	if err != nil {
-		slog.Error("session lookup", "err", err)
-		writeError(w, http.StatusServiceUnavailable, "session lookup failed")
+		slog.Error("run lookup", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "run lookup failed")
 		return
 	}
-	// Provisioning is included: the repository is cloned through this route before the first turn.
-	if !session.EgressAllowed(s.Status) {
+	if s.Status != run.StatusRunning {
 		g.denyGitHub(ctx, s, r, "status")
-		writeError(w, http.StatusForbidden, "session not live")
+		writeError(w, http.StatusForbidden, "run not live")
 		return
 	}
 	gr, ok := g.matchGitHub(r, s.Repo)
@@ -88,7 +87,7 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefix := session.BranchPrefix(s.ID.String())
+	prefix := run.BranchPrefix(s.ID.String())
 	switch gr.kind {
 	case githubPush:
 		if r.Header.Get("Content-Encoding") != "" {
@@ -131,11 +130,11 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		r.ContentLength = int64(len(body))
 		g.allowGitHub(ctx, s, r, map[string]any{"head": pr.Head})
 	}
-	slog.Info("github forward", "session", s.ID, "method", r.Method, "path", r.URL.Path)
+	slog.Info("github forward", "run", s.ID, "method", r.Method, "path", r.URL.Path)
 	g.githubProxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, githubCtxKey{}, gr)))
 }
 
-// matchGitHub allows git fetch and push of exactly the session's repository and PR creation on
+// matchGitHub allows git fetch and push of exactly the run's repository and PR creation on
 // it. GitHub names are case-insensitive.
 func (g *Gateway) matchGitHub(r *http.Request, repo string) (githubReq, bool) {
 	if repo == "" || r.URL.RawPath != "" {
@@ -192,7 +191,7 @@ type pushCommand struct{ oldOID, newOID, ref string }
 func zero(oid string) bool { return oid != "" && strings.Trim(oid, "0") == "" }
 
 // pushAllowed returns why a ref update is refused, or "". Branches that already exist may be
-// updated; new ones must use the session's prefix; deletes and non-branch refs are refused.
+// updated; new ones must use the run's prefix; deletes and non-branch refs are refused.
 // GitHub applies an update only if oldOID matches the branch, so a non-zero oldOID cannot create
 // a branch.
 func pushAllowed(c pushCommand, prefix string) string {
@@ -263,7 +262,7 @@ func refNames(cmds []pushCommand) []string {
 	return names
 }
 
-func (g *Gateway) allowGitHub(ctx context.Context, s store.GatewaySession, r *http.Request, extra map[string]any) {
+func (g *Gateway) allowGitHub(ctx context.Context, s store.GatewayRun, r *http.Request, extra map[string]any) {
 	p := map[string]any{"decision": "allowed", "via": "github", "method": r.Method, "path": truncate(r.URL.Path)}
 	for k, v := range extra {
 		p[k] = v
@@ -271,8 +270,8 @@ func (g *Gateway) allowGitHub(ctx context.Context, s store.GatewaySession, r *ht
 	g.event(ctx, s.ID, p)
 }
 
-func (g *Gateway) denyGitHub(ctx context.Context, s store.GatewaySession, r *http.Request, reason string) {
-	slog.Info("github denied", "session", s.ID, "method", r.Method, "path", truncate(r.URL.Path), "reason", reason)
+func (g *Gateway) denyGitHub(ctx context.Context, s store.GatewayRun, r *http.Request, reason string) {
+	slog.Info("github denied", "run", s.ID, "method", r.Method, "path", truncate(r.URL.Path), "reason", reason)
 	g.event(ctx, s.ID, map[string]any{
 		"decision": "denied", "via": "github", "method": r.Method, "path": truncate(r.URL.Path), "reason": reason,
 	})

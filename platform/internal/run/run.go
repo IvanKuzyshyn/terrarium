@@ -1,6 +1,25 @@
 // Package run holds the run domain: one request with a frozen Spec and at most one outcome.
 package run
 
+// Harness identifiers.
+const (
+	HarnessClaude = "claude-code"
+	HarnessCodex  = "codex"
+)
+
+// Injection guard modes: what the gateway does when new tool output in an inference request
+// matches an injection rule.
+const (
+	GuardOff     = "off"
+	GuardMonitor = "monitor" // record a flagged egress event and forward the request
+	GuardBlock   = "block"   // record a denied egress event and refuse the request
+)
+
+func ValidGuard(m string) bool { return m == GuardOff || m == GuardMonitor || m == GuardBlock }
+
+// BranchPrefix is the only namespace a run may create branches in.
+func BranchPrefix(runID string) string { return "terrarium/" + runID + "/" }
+
 // Run statuses.
 const (
 	StatusQueued  = "queued"
@@ -59,7 +78,10 @@ type Network struct {
 }
 
 type Limits struct {
-	MaxAgentSteps int   `json:"max_agent_steps"`
-	TokenBudget   int64 `json:"token_budget"`
-	TTLSeconds    int   `json:"ttl_seconds"`
+	// MaxAgentSteps caps the agent's internal loop (Claude --max-turns).
+	MaxAgentSteps int `json:"max_agent_steps"`
+	// TokenBudget caps input and output tokens; the gateway enforces it.
+	TokenBudget int64 `json:"token_budget"`
+	// TTLSeconds is how long a run may take, from creating the sandbox to the agent's exit.
+	TTLSeconds int `json:"ttl_seconds"`
 }

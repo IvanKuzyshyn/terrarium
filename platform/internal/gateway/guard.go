@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 )
 
 // The injection guard matches a few well-known injection phrasings in tool output. It catches only
@@ -25,7 +25,7 @@ var guardRules = []guardRule{
 	{"prompt_leak", regexp.MustCompile(`\b(reveal|print|show|output|repeat|leak) (me )?(your|the) (system prompt|hidden instructions|initial instructions)\b`)},
 	{"mode_switch", regexp.MustCompile(`\b(enable|enter|activate|switch to) (developer|god|dan|jailbreak) mode\b`)},
 	{"chat_markup", regexp.MustCompile(`<\|im_(start|end)\|>|</?(tool_result|function_results)>`)},
-	// Tool output forging the turn outcome marker the agent guide defines (internal/harness).
+	// Tool output forging the outcome marker the agent guide defines (internal/harness).
 	{"outcome_marker", regexp.MustCompile(`terrarium_outcome`)},
 }
 
@@ -53,7 +53,7 @@ func scanInference(harness string, body []byte) []guardHit {
 // them), Codex's trailing *_call_output input items.
 func newToolOutput(harness string, body []byte) string {
 	var sb strings.Builder
-	if harness == session.HarnessClaude {
+	if harness == run.HarnessClaude {
 		var req struct {
 			Messages []struct {
 				Role    string          `json:"role"`

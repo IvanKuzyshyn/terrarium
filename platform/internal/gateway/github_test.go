@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	. "github.com/onsi/gomega"
 
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 )
 
 const realGitHubToken = "gho_real-github-token-SECRET"
@@ -65,11 +65,11 @@ func newGitHubEnv(t *testing.T, token string) *githubEnv {
 	return ge
 }
 
-func (ge *githubEnv) addSession(status, repo string) (string, uuid.UUID) {
-	secret, id := ge.st.add(session.HarnessClaude, status, 1000, 0)
+func (ge *githubEnv) addRun(status, repo string) (string, uuid.UUID) {
+	secret, id := ge.st.add(run.HarnessClaude, status, 1000, 0)
 	ge.st.mu.Lock()
 	defer ge.st.mu.Unlock()
-	for _, s := range ge.st.sessions {
+	for _, s := range ge.st.runs {
 		if s.ID == id {
 			s.Repo = repo
 		}
@@ -103,7 +103,7 @@ func gitBasic(token string) string {
 func TestGitHubFetchSwapsCredential(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
-	secret, _ := ge.addSession(session.StatusProvisioning, "octo/Hello")
+	secret, _ := ge.addRun(run.StatusRunning, "octo/Hello")
 
 	r := ge.do("GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(secret), "")
 	g.Expect(r.status).To(Equal(http.StatusOK), "info/refs: %s", r.body)
@@ -113,7 +113,7 @@ func TestGitHubFetchSwapsCredential(t *testing.T) {
 	g.Expect(r.status).To(Equal(http.StatusOK), "upload-pack: %s", r.body)
 	calls := ge.taken()
 	g.Expect(calls).To(HaveLen(2))
-	// The session's spec spelling is used upstream, whatever case the sandbox sent.
+	// The run's spec spelling is used upstream, whatever case the sandbox sent.
 	g.Expect(calls[0].path).To(Equal("/octo/Hello.git/info/refs"))
 	g.Expect(calls[0].query).To(Equal("service=git-upload-pack"))
 	g.Expect(calls[1].path).To(Equal("/octo/Hello.git/git-upload-pack"))
@@ -136,9 +136,9 @@ func TestGitHubChallengesWithoutCredential(t *testing.T) {
 func TestGitHubDenials(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
-	secret, id := ge.addSession(session.StatusRunning, "octo/hello")
-	ended, _ := ge.addSession(session.StatusComplete, "octo/hello")
-	noRepo, _ := ge.addSession(session.StatusRunning, "")
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	ended, _ := ge.addRun(run.StatusSucceeded, "octo/hello")
+	noRepo, _ := ge.addRun(run.StatusRunning, "")
 
 	cases := []struct {
 		name, method, path, auth, body string
@@ -152,14 +152,14 @@ func TestGitHubDenials(t *testing.T) {
 		{"other api", "GET", "/github/api/repos/octo/hello/pulls", basic(secret), "", 403},
 		{"other repo api", "POST", "/github/api/repos/octo/other/pulls", basic(secret), `{"head":"x"}`, 403},
 		{"api user", "GET", "/github/api/user", basic(secret), "", 403},
-		{"ended session", "GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(ended), "", 403},
+		{"ended run", "GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(ended), "", 403},
 		{"no repo", "GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(noRepo), "", 403},
 		{"create unprefixed branch", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/heads/feature", none, newer), 403},
-		{"create other session's branch", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret),
-			pushBody("refs/heads/"+session.BranchPrefix(uuid.NewString())+"x", none, newer), 403},
+		{"create other run's branch", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret),
+			pushBody("refs/heads/"+run.BranchPrefix(uuid.NewString())+"x", none, newer), 403},
 		{"delete branch", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/heads/feature", existing, none), 403},
 		{"delete own branch", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret),
-			pushBody("refs/heads/"+session.BranchPrefix(id.String())+"x", existing, none), 403},
+			pushBody("refs/heads/"+run.BranchPrefix(id.String())+"x", existing, none), 403},
 		{"push tag", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/tags/v1", none, newer), 403},
 		{"update tag", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/tags/v1", existing, newer), 403},
 		{"malformed push", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), "zzzz", 400},
@@ -186,8 +186,8 @@ func TestGitHubDenials(t *testing.T) {
 func TestGitHubPushToSessionBranch(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
-	secret, id := ge.addSession(session.StatusRunning, "octo/hello")
-	ref := "refs/heads/" + session.BranchPrefix(id.String()) + "fix-readme"
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	ref := "refs/heads/" + run.BranchPrefix(id.String()) + "fix-readme"
 	// Larger than bufio's buffer, so part of the pack is still unread when the commands are checked.
 	body := pushBody(ref, none, newer) + strings.Repeat("P", 70000)
 
@@ -212,8 +212,8 @@ func TestGitHubPushToSessionBranch(t *testing.T) {
 func TestGitHubPullRequest(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
-	secret, id := ge.addSession(session.StatusIdle, "octo/hello")
-	body := `{"title":"t","head":"` + session.BranchPrefix(id.String()) + `fix","base":"main"}`
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	body := `{"title":"t","head":"` + run.BranchPrefix(id.String()) + `fix","base":"main"}`
 
 	r := ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), body)
 	g.Expect(r.status).To(Equal(http.StatusOK), "pr: %s", r.body)
@@ -227,7 +227,7 @@ func TestGitHubPullRequest(t *testing.T) {
 func TestGitHubWithoutToken(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, "")
-	secret, id := ge.addSession(session.StatusRunning, "octo/hello")
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
 
 	r := ge.do("GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(secret), "")
 	g.Expect(r.status).To(Equal(http.StatusOK), "public fetch: %s", r.body)
@@ -235,16 +235,16 @@ func TestGitHubWithoutToken(t *testing.T) {
 	g.Expect(calls).To(HaveLen(1))
 	g.Expect(calls[0].auth).To(BeEmpty(), "fetch without token sent auth")
 	r = ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret),
-		pushBody("refs/heads/"+session.BranchPrefix(id.String())+"x", none, newer))
+		pushBody("refs/heads/"+run.BranchPrefix(id.String())+"x", none, newer))
 	g.Expect(r.status).To(Equal(http.StatusServiceUnavailable), "push without token")
-	r = ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), `{"head":"`+session.BranchPrefix(id.String())+`x"}`)
+	r = ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), `{"head":"`+run.BranchPrefix(id.String())+`x"}`)
 	g.Expect(r.status).To(Equal(http.StatusServiceUnavailable), "pr without token")
 }
 
 func TestGitHubPushUpdatesExistingBranches(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
-	secret, _ := ge.addSession(session.StatusRunning, "octo/hello")
+	secret, _ := ge.addRun(run.StatusRunning, "octo/hello")
 	for _, ref := range []string{"refs/heads/add-feature", "refs/heads/main"} {
 		r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody(ref, existing, newer))
 		g.Expect(r.status).To(Equal(http.StatusOK), "update %s: %s", ref, r.body)

@@ -1,0 +1,401 @@
+package orchestration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+
+	"terrarium/internal/credentials"
+	"terrarium/internal/harness"
+	"terrarium/internal/run"
+	"terrarium/internal/sandbox"
+	"terrarium/internal/sandboxclient"
+	"terrarium/internal/store"
+)
+
+const (
+	cloneTimeout       = 10 * time.Minute
+	maxChunk           = 1 << 20
+	maxStderrLineBytes = 4096
+
+	// Commands are started at most once per id in a sandbox.
+	cloneCommand = "clone"
+	agentCommand = "agent"
+)
+
+// SandboxAPI is the subset of the sandboxd client the activities use.
+type SandboxAPI interface {
+	Health(ctx context.Context) error
+	PutFile(ctx context.Context, path string, data []byte, mode fs.FileMode) error
+	StartCommand(ctx context.Context, req sandboxclient.CommandRequest) (sandboxclient.Command, error)
+	Command(ctx context.Context, id string) (sandboxclient.Command, error)
+	Logs(ctx context.Context, id, stream string, offset int64) ([]byte, int64, string, error)
+	Signal(ctx context.Context, id, signal string) error
+}
+
+// Activities are the steps of RunWorkflow. Each can be repeated, also after an attempt that took
+// effect but was lost.
+type Activities struct {
+	Store      *store.Store
+	Sandboxes  sandbox.Provider
+	NewClient  func(endpoint, token string) SandboxAPI
+	Gateway    harness.Gateway
+	SessionKey []byte
+
+	// PollInterval is how often sandboxd is asked for news when there is no new output.
+	PollInterval time.Duration
+	// StopGrace is how long a TERM'd agent gets before KILL.
+	StopGrace time.Duration
+}
+
+func (a *Activities) client(id uuid.UUID) SandboxAPI {
+	return a.NewClient(fmt.Sprintf("http://%s:7777", a.Sandboxes.Name(id)), credentials.SandboxToken(a.SessionKey, id.String()))
+}
+
+// Begin marks the run as running and returns how long it may take, or 0 if it has already ended.
+func (a *Activities) Begin(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+	secret := credentials.GatewaySecret(a.SessionKey, id.String())
+	if _, err := a.Store.StartRun(ctx, id, credentials.Hash(secret)); err != nil {
+		return 0, err
+	}
+	// A retry after a committed attempt changes nothing either, so the status decides.
+	r, err := a.Store.GetRun(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, temporal.NewNonRetryableApplicationError("run not found", "", err)
+	}
+	if err != nil || r.Status != run.StatusRunning {
+		return 0, err
+	}
+	return time.Duration(r.Spec.Limits.TTLSeconds) * time.Second, nil
+}
+
+// Provision creates the sandbox, waits for sandboxd, writes the harness config and clones the repo.
+func (a *Activities) Provision(ctx context.Context, id uuid.UUID) error {
+	defer heartbeat(ctx)()
+	r, err := a.Store.GetRun(ctx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := a.Sandboxes.Create(ctx, sandbox.CreateRequest{
+		RunID:        id,
+		Image:        r.Spec.Image,
+		Env:          harness.ContainerEnv(id.String(), r.Spec, a.Gateway, credentials.GatewaySecret(a.SessionKey, id.String())),
+		Resources:    r.Spec.Resources,
+		SandboxToken: credentials.SandboxToken(a.SessionKey, id.String()),
+	}); err != nil {
+		return err
+	}
+	c := a.client(id)
+	if err := a.waitHealthy(ctx, c, time.Minute); err != nil {
+		return err
+	}
+	for _, f := range harness.SetupFiles(id.String(), r.Spec, a.Gateway) {
+		if err := c.PutFile(ctx, f.Path, f.Data, fs.FileMode(f.Mode)); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
+	}
+	if r.Spec.Repo == "" {
+		return nil
+	}
+	if err := a.Store.AppendRunEvent(ctx, id, store.EventSystem, map[string]string{"message": "cloning " + r.Spec.Repo}); err != nil {
+		return err
+	}
+	return a.clone(ctx, c, r.Spec.Repo)
+}
+
+func (a *Activities) waitHealthy(ctx context.Context, c SandboxAPI, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := c.Health(ctx)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("sandboxd not healthy after %s: %w", timeout, err)
+		}
+		if err := a.wait(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+func (a *Activities) clone(ctx context.Context, c SandboxAPI, repo string) error {
+	cmd, err := c.StartCommand(ctx, sandboxclient.CommandRequest{
+		ID:   cloneCommand,
+		Argv: []string{"git", "clone", "--depth", "1", "https://github.com/" + repo + ".git", harness.WorkDir},
+		Cwd:  harness.Home,
+	})
+	deadline := time.Now().Add(cloneTimeout)
+	for ; err == nil && cmd.State != sandboxclient.StateExited; cmd, err = c.Command(ctx, cloneCommand) {
+		if time.Now().After(deadline) {
+			return temporal.NewNonRetryableApplicationError(fmt.Sprintf("git clone timed out after %s", cloneTimeout), "", nil)
+		}
+		if err := a.wait(ctx); err != nil {
+			return err
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if code := exitCode(cmd); code != 0 {
+		stderr, _, _, _ := c.Logs(ctx, cloneCommand, "stderr", 0)
+		lines := strings.Split(strings.TrimSpace(string(stderr)), "\n")
+		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("git clone exited %d: %s", code, lines[len(lines)-1]), "", nil)
+	}
+	return nil
+}
+
+// RunAgent starts the agent, or attaches to it if an earlier attempt did, stores its output as run
+// events until it exits, and returns the outcome.
+func (a *Activities) RunAgent(ctx context.Context, id uuid.UUID) (Outcome, error) {
+	defer heartbeat(ctx)()
+	r, err := a.Store.GetRun(ctx, id)
+	if err != nil {
+		return Outcome{}, err
+	}
+	exit, err := a.collect(ctx, r)
+	if err != nil {
+		if sb, gerr := a.Sandboxes.Get(ctx, id); errors.Is(gerr, sandbox.ErrNotFound) || (gerr == nil && !sb.Running) {
+			return failed("sandbox lost"), nil
+		}
+		return Outcome{}, err
+	}
+	return a.outcome(ctx, id, exit)
+}
+
+func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err error) {
+	c := a.client(r.ID)
+	// sandboxd returns the existing command for a known id, so retries never start a second agent.
+	if _, err := c.StartCommand(ctx, sandboxclient.CommandRequest{
+		ID:   agentCommand,
+		Argv: harness.Argv(r.Spec, r.Prompt),
+		Cwd:  harness.WorkDir,
+	}); err != nil {
+		return 0, err
+	}
+	at, stopped := r.Output, false
+	for {
+		stdout, outDone, err := readLines(ctx, c, "stdout", at.Stdout)
+		if err != nil {
+			return 0, err
+		}
+		stderr, errDone, err := readLines(ctx, c, "stderr", at.Stderr)
+		if err != nil {
+			return 0, err
+		}
+		if outDone && errDone {
+			cmd, err := c.Command(ctx, agentCommand)
+			return exitCode(cmd), err
+		}
+		next := store.Offsets{Stdout: at.Stdout + int64(len(stdout)), Stderr: at.Stderr + int64(len(stderr))}
+		if next != at {
+			if err := a.Store.AppendRunOutput(ctx, r.ID, at, next, outputEvents(r.Spec.Harness, stdout, stderr)); err != nil {
+				return 0, err
+			}
+			at = next
+			continue
+		}
+		// The gateway already refuses inference once the budget is spent, but agents retry for minutes.
+		if !stopped {
+			cur, err := a.Store.GetRun(ctx, r.ID)
+			if err != nil {
+				return 0, err
+			}
+			if budgetSpent(cur) {
+				if err := a.stop(ctx, c); err != nil {
+					return 0, err
+				}
+				stopped = true
+			}
+		}
+		if err := a.wait(ctx); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// readLines returns the complete lines after offset. done means that the command has exited and
+// everything it wrote has been read.
+func readLines(ctx context.Context, c SandboxAPI, stream string, offset int64) (data []byte, done bool, err error) {
+	data, _, state, err := c.Logs(ctx, agentCommand, stream, offset)
+	if err != nil {
+		return nil, false, err
+	}
+	exited := state == sandboxclient.StateExited
+	// Only an empty read after the exit proves that the stream is complete (docs/contracts/sandboxd.md).
+	if exited && len(data) == 0 {
+		return nil, true, nil
+	}
+	// The unfinished last line is left for the next read, unless it can no longer grow: at the end of
+	// the output, or when it fills a whole chunk.
+	end := bytes.LastIndexByte(data, '\n') + 1
+	if (exited && len(data) < maxChunk) || (end == 0 && len(data) >= maxChunk) {
+		end = len(data)
+	}
+	return data[:end], false, nil
+}
+
+func outputEvents(harnessName string, stdout, stderr []byte) []store.NewEvent {
+	var events []store.NewEvent
+	for line := range bytes.Lines(stdout) {
+		switch trimmed := bytes.TrimSpace(line); {
+		case len(trimmed) == 0:
+		case trimmed[0] == '{' && json.Valid(trimmed):
+			events = append(events, store.NewEvent{Kind: store.EventHarness, Payload: harnessEvent{harnessName, trimmed}})
+		default:
+			message := string(bytes.TrimRight(line, "\r\n"))
+			events = append(events, store.NewEvent{Kind: store.EventSystem, Payload: map[string]string{"message": message}})
+		}
+	}
+	for line := range bytes.Lines(stderr) {
+		if line = bytes.TrimRight(line, "\r\n"); len(bytes.TrimSpace(line)) > 0 {
+			line = line[:min(len(line), maxStderrLineBytes)]
+			events = append(events, store.NewEvent{Kind: store.EventStderr, Payload: map[string]string{"line": string(line)}})
+		}
+	}
+	return events
+}
+
+type harnessEvent struct {
+	Harness string          `json:"harness"`
+	Event   json.RawMessage `json:"event"`
+}
+
+// outcome reads the stored events, not what this attempt collected: the decisive ones may have been
+// collected by a worker that died.
+func (a *Activities) outcome(ctx context.Context, id uuid.UUID, exit int) (Outcome, error) {
+	r, err := a.Store.GetRun(ctx, id)
+	if err != nil {
+		return Outcome{}, err
+	}
+	var (
+		final   *harness.Update
+		message string
+		after   int64
+	)
+	for {
+		events, err := a.Store.RunEvents(ctx, id, after, store.EventHarness, 100)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if len(events) == 0 {
+			break
+		}
+		for _, e := range events {
+			after = e.ID
+			var p harnessEvent
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				return Outcome{}, err
+			}
+			u := harness.Parse(p.Harness, p.Event)
+			if u.Message != "" {
+				message = u.Message
+			}
+			if u.Final {
+				final = &u
+			}
+		}
+	}
+	reported, reportedFailure := harness.ReportedFailure(message)
+	switch {
+	case budgetSpent(r) && (final == nil || final.Failed):
+		return failed("token budget exhausted"), nil
+	case final == nil:
+		return failed(fmt.Sprintf("agent exited %d without a result", exit)), nil
+	case final.Failed && strings.HasPrefix(final.Error, "error_max_turns"):
+		return failed("max agent steps reached"), nil
+	case final.Failed:
+		return failed("agent failed: " + final.Error), nil
+	case reportedFailure:
+		return failed("agent reported failure: " + reported), nil
+	case exit != 0:
+		return failed(fmt.Sprintf("agent exited %d after reporting success", exit)), nil
+	}
+	return Outcome{run.StatusSucceeded, "agent finished"}, nil
+}
+
+func budgetSpent(r store.Run) bool { return r.TokensUsed >= r.Spec.Limits.TokenBudget }
+
+// StopAgent ends the agent's processes: TERM first, KILL after the grace period.
+func (a *Activities) StopAgent(ctx context.Context, id uuid.UUID) error {
+	return a.stop(ctx, a.client(id))
+}
+
+func (a *Activities) stop(ctx context.Context, c SandboxAPI) error {
+	if err := ignoreExited(c.Signal(ctx, agentCommand, "TERM")); err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(a.StopGrace); time.Now().Before(deadline); {
+		if cmd, err := c.Command(ctx, agentCommand); err != nil || cmd.State == sandboxclient.StateExited {
+			return err
+		}
+		if err := a.wait(ctx); err != nil {
+			return err
+		}
+	}
+	return ignoreExited(c.Signal(ctx, agentCommand, "KILL"))
+}
+
+func ignoreExited(err error) error {
+	if errors.Is(err, sandboxclient.ErrExited) {
+		return nil
+	}
+	return err
+}
+
+// Finish records the outcome. If the run has already ended, by an earlier attempt or another
+// writer, it stays as it is.
+func (a *Activities) Finish(ctx context.Context, id uuid.UUID, o Outcome) error {
+	_, err := a.Store.TransitionRun(ctx, id, o.Status, o.Reason)
+	return err
+}
+
+// RemoveSandbox finds the sandbox by name, so it also removes one whose creation was never confirmed.
+func (a *Activities) RemoveSandbox(ctx context.Context, id uuid.UUID) error {
+	return a.Sandboxes.Delete(ctx, id)
+}
+
+func (a *Activities) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(a.PollInterval):
+		return nil
+	}
+}
+
+func exitCode(cmd sandboxclient.Command) int {
+	if cmd.ExitCode == nil {
+		return -1
+	}
+	return *cmd.ExitCode
+}
+
+// heartbeat tells Temporal that the worker is alive until the returned function is called, so that
+// another attempt starts soon after a crash. It is also how a running activity learns that it was
+// cancelled.
+func heartbeat(ctx context.Context) (stop func()) {
+	ctx, stop = context.WithCancel(ctx)
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				activity.RecordHeartbeat(ctx)
+			}
+		}
+	}()
+	return stop
+}

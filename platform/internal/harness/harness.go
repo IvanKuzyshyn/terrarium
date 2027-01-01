@@ -1,9 +1,9 @@
-// Package harness knows how to run one turn of Claude Code or Codex inside a sandbox and how to
-// read their JSON event streams. Each turn is one process; later turns resume the harness's own
-// session (plan D6).
+// Package harness knows how to run Claude Code or Codex once inside a sandbox and how to read their
+// JSON event streams.
 package harness
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"terrarium/internal/credentials"
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 )
 
 const (
@@ -41,7 +41,7 @@ func GitHubURL(gw Gateway, secret string) string {
 }
 
 // ContainerEnv is set once at sandbox creation. It holds placeholders only.
-func ContainerEnv(sessionID string, spec session.Spec, gw Gateway, secret string) map[string]string {
+func ContainerEnv(runID string, spec run.Spec, gw Gateway, secret string) map[string]string {
 	proxy := credentials.ProxyURL(gw.ProxyHost, secret)
 	proxyHost, _, _ := strings.Cut(gw.ProxyHost, ":")
 	github := GitHubURL(gw, secret)
@@ -56,26 +56,26 @@ func ContainerEnv(sessionID string, spec session.Spec, gw Gateway, secret string
 		"GIT_CONFIG_VALUE_0":      "https://github.com/",
 		"TERRARIUM_GITHUB_URL":    github,
 		"TERRARIUM_REPO":          spec.Repo,
-		"TERRARIUM_BRANCH_PREFIX": session.BranchPrefix(sessionID),
+		"TERRARIUM_BRANCH_PREFIX": run.BranchPrefix(runID),
 	}
 	if gw.GitName != "" && gw.GitEmail != "" {
 		env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_NAME"] = gw.GitName, gw.GitName
 		env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"] = gw.GitEmail, gw.GitEmail
 	}
 	switch spec.Harness {
-	case session.HarnessClaude:
+	case run.HarnessClaude:
 		// Sent as a bearer token. ANTHROPIC_API_KEY would be sent as x-api-key, which the gateway
 		// does not read.
 		env["ANTHROPIC_AUTH_TOKEN"] = credentials.Placeholder(secret)
 		env["ANTHROPIC_BASE_URL"] = gw.URL + "/anthropic"
 		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-	case session.HarnessCodex:
+	case run.HarnessCodex:
 		env["OPENAI_API_KEY"] = credentials.Placeholder(secret) // named by env_key in config.toml
 	}
 	return env
 }
 
-// File is written into the sandbox before the first turn.
+// File is written into the sandbox before the agent starts.
 type File struct {
 	Path string
 	Data []byte
@@ -96,30 +96,22 @@ required information is unavailable), make the last line of your final reply exa
 Do not add this line when the task is done.
 `
 
-// ReportedFailure finds the outcome marker on the last non-empty line of a final reply. It
-// returns the reason and the reply without the marker line.
-func ReportedFailure(reply string) (reason, rest string, failed bool) {
+// ReportedFailure returns the reason if the last non-empty line of a final reply is the outcome
+// marker.
+func ReportedFailure(reply string) (reason string, failed bool) {
 	trimmed := strings.TrimRight(reply, " \t\r\n")
-	i := strings.LastIndex(trimmed, "\n")
-	last := strings.TrimSpace(trimmed[i+1:])
+	last := strings.TrimSpace(trimmed[strings.LastIndex(trimmed, "\n")+1:])
 	after, ok := strings.CutPrefix(last, OutcomeMarker)
 	if !ok {
-		return "", reply, false
+		return "", false
 	}
-	reason = strings.TrimSpace(strings.TrimLeft(after, " -–—:"))
-	if reason == "" {
-		reason = "no reason given"
-	}
-	if i < 0 {
-		return reason, "", true
-	}
-	return reason, strings.TrimRight(trimmed[:i], " \t\r\n"), true
+	return cmp.Or(strings.TrimSpace(strings.TrimLeft(after, " -–—:")), "no reason given"), true
 }
 
 // agentGuide is the harness's user-level memory file (CLAUDE.md / AGENTS.md): how to report a
-// failed task and, for sessions with a repository, how to publish work within what the gateway
+// failed task and, for runs with a repository, how to publish work within what the gateway
 // allows.
-func agentGuide(spec session.Spec, sessionID string) string {
+func agentGuide(spec run.Spec, runID string) string {
 	if spec.Repo == "" {
 		return outcomeGuide
 	}
@@ -145,17 +137,17 @@ Only when the user asks you to push or open a pull request:
 
 Only %s is reachable, and on GitHub's API only creating pull requests (POST .../pulls);
 other repositories and endpoints are rejected.
-`, session.BranchPrefix(sessionID), spec.Repo)
+`, run.BranchPrefix(runID), spec.Repo)
 }
 
 // SetupFiles returns harness configuration files.
-func SetupFiles(sessionID string, spec session.Spec, gw Gateway) []File {
+func SetupFiles(runID string, spec run.Spec, gw Gateway) []File {
 	path := Home + "/.claude/CLAUDE.md"
-	if spec.Harness == session.HarnessCodex {
+	if spec.Harness == run.HarnessCodex {
 		path = Home + "/.codex/AGENTS.md"
 	}
-	files := []File{{Path: path, Data: []byte(agentGuide(spec, sessionID)), Mode: 0o644}}
-	if spec.Harness != session.HarnessCodex {
+	files := []File{{Path: path, Data: []byte(agentGuide(spec, runID)), Mode: 0o644}}
+	if spec.Harness != run.HarnessCodex {
 		return files
 	}
 	// Custom provider instead of the built-in "openai": plain HTTP SSE, and the key comes from the
@@ -184,10 +176,10 @@ metrics_exporter = "none"
 	return append(files, File{Path: Home + "/.codex/config.toml", Data: []byte(cfg), Mode: 0o600})
 }
 
-// TurnArgv builds the command for one turn. harnessSession is empty for the first turn.
-func TurnArgv(spec session.Spec, prompt, harnessSession string) []string {
+// Argv builds the agent's command.
+func Argv(spec run.Spec, prompt string) []string {
 	switch spec.Harness {
-	case session.HarnessClaude:
+	case run.HarnessClaude:
 		argv := []string{"claude", "-p",
 			"--output-format", "stream-json", "--verbose",
 			"--permission-mode", "bypassPermissions"}
@@ -200,17 +192,10 @@ func TurnArgv(spec session.Spec, prompt, harnessSession string) []string {
 		if spec.Instructions != "" {
 			argv = append(argv, "--append-system-prompt", spec.Instructions)
 		}
-		if harnessSession != "" {
-			argv = append(argv, "--resume", harnessSession)
-		}
 		// "--" stops option parsing so a prompt starting with "-" stays a prompt.
 		return append(argv, "--", prompt)
-	case session.HarnessCodex:
-		argv := []string{"codex", "exec"}
-		if harnessSession != "" {
-			argv = append(argv, "resume", harnessSession)
-		}
-		argv = append(argv, "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check")
+	case run.HarnessCodex:
+		argv := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"}
 		if spec.Model != "" {
 			argv = append(argv, "-m", spec.Model)
 		}
@@ -220,74 +205,31 @@ func TurnArgv(spec session.Spec, prompt, harnessSession string) []string {
 	return nil
 }
 
-// Usage is normalised across harnesses.
-type Usage struct {
-	InputTokens       int64 `json:"input_tokens"`
-	OutputTokens      int64 `json:"output_tokens"`
-	CachedInputTokens int64 `json:"cached_input_tokens"`
-	AgentSteps        int   `json:"agent_steps"`
-	// Codex reports totals for the whole thread on every turn.completed; these keep the totals so
-	// the next turn can be stored as a difference. Zero for Claude, whose usage is per process.
-	ThreadInputTokens       int64 `json:"thread_input_tokens,omitempty"`
-	ThreadOutputTokens      int64 `json:"thread_output_tokens,omitempty"`
-	ThreadCachedInputTokens int64 `json:"thread_cached_input_tokens,omitempty"`
-}
-
-// PerTurn converts thread totals into this turn's usage given the previous turn's usage.
-func (u Usage) PerTurn(prev *Usage) Usage {
-	if u.ThreadInputTokens == 0 && u.ThreadOutputTokens == 0 {
-		return u
-	}
-	var p Usage
-	if prev != nil {
-		p = *prev
-	}
-	u.InputTokens = max(u.ThreadInputTokens-p.ThreadInputTokens, 0)
-	u.OutputTokens = max(u.ThreadOutputTokens-p.ThreadOutputTokens, 0)
-	u.CachedInputTokens = max(u.ThreadCachedInputTokens-p.ThreadCachedInputTokens, 0)
-	return u
-}
-
-// Update is what one event line tells the supervisor.
+// Update is what one event line says about the outcome.
 type Update struct {
-	HarnessSession string // set when the harness announces its session/thread id
-	Message        string // latest assistant message text, if any
-	Final          bool   // the turn has a terminal outcome
-	Failed         bool
-	Error          string
-	Usage          *Usage
+	Message string // latest assistant message text, if any
+	Final   bool   // the agent reported its outcome
+	Failed  bool
+	Error   string
 }
 
-// ParseLine reads one JSON line. ok is false for lines that are not JSON objects.
-func ParseLine(harnessName string, line []byte) (u Update, raw json.RawMessage, ok bool) {
-	var probe map[string]json.RawMessage
-	if json.Unmarshal(line, &probe) != nil {
-		return u, nil, false
-	}
-	raw = json.RawMessage(line)
+// Parse reads one event, a JSON object.
+func Parse(harnessName string, event []byte) Update {
 	switch harnessName {
-	case session.HarnessClaude:
-		u = parseClaude(line)
-	case session.HarnessCodex:
-		u = parseCodex(line)
+	case run.HarnessClaude:
+		return parseClaude(event)
+	case run.HarnessCodex:
+		return parseCodex(event)
 	}
-	return u, raw, true
+	return Update{}
 }
 
 func parseClaude(line []byte) Update {
 	var e struct {
-		Type      string `json:"type"`
-		Subtype   string `json:"subtype"`
-		SessionID string `json:"session_id"`
-		IsError   bool   `json:"is_error"`
-		Result    string `json:"result"`
-		NumTurns  int    `json:"num_turns"`
-		Usage     struct {
-			InputTokens         int64 `json:"input_tokens"`
-			OutputTokens        int64 `json:"output_tokens"`
-			CacheReadTokens     int64 `json:"cache_read_input_tokens"`
-			CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		IsError bool   `json:"is_error"`
+		Result  string `json:"result"`
 		Message struct {
 			Content []struct {
 				Type string `json:"type"`
@@ -298,10 +240,6 @@ func parseClaude(line []byte) Update {
 	_ = json.Unmarshal(line, &e)
 	var u Update
 	switch e.Type {
-	case "system":
-		if e.Subtype == "init" {
-			u.HarnessSession = e.SessionID
-		}
 	case "assistant":
 		var parts []string
 		for _, c := range e.Message.Content {
@@ -312,13 +250,6 @@ func parseClaude(line []byte) Update {
 		u.Message = strings.Join(parts, "\n")
 	case "result":
 		u.Final = true
-		u.HarnessSession = e.SessionID
-		u.Usage = &Usage{
-			InputTokens:       e.Usage.InputTokens + e.Usage.CacheCreationTokens,
-			OutputTokens:      e.Usage.OutputTokens,
-			CachedInputTokens: e.Usage.CacheReadTokens,
-			AgentSteps:        e.NumTurns,
-		}
 		if e.IsError || e.Subtype != "success" {
 			u.Failed = true
 			u.Error = e.Subtype
@@ -334,18 +265,11 @@ func parseClaude(line []byte) Update {
 
 func parseCodex(line []byte) Update {
 	var e struct {
-		Type     string `json:"type"`
-		ThreadID string `json:"thread_id"`
-		Message  string `json:"message"`
-		Item     struct {
+		Type string `json:"type"`
+		Item struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"item"`
-		Usage struct {
-			InputTokens       int64 `json:"input_tokens"`
-			CachedInputTokens int64 `json:"cached_input_tokens"`
-			OutputTokens      int64 `json:"output_tokens"`
-		} `json:"usage"`
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
@@ -353,19 +277,12 @@ func parseCodex(line []byte) Update {
 	_ = json.Unmarshal(line, &e)
 	var u Update
 	switch e.Type {
-	case "thread.started":
-		u.HarnessSession = e.ThreadID
 	case "item.completed":
 		if e.Item.Type == "agent_message" {
 			u.Message = e.Item.Text
 		}
 	case "turn.completed":
 		u.Final = true
-		u.Usage = &Usage{
-			ThreadInputTokens:       e.Usage.InputTokens - e.Usage.CachedInputTokens,
-			ThreadOutputTokens:      e.Usage.OutputTokens,
-			ThreadCachedInputTokens: e.Usage.CachedInputTokens,
-		}
 	case "turn.failed":
 		u.Final = true
 		u.Failed = true

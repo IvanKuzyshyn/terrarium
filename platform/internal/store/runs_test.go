@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -55,7 +56,7 @@ func eventStatuses(t *testing.T, st *store.Store, id uuid.UUID) []string {
 	}
 	var out []string
 	for _, e := range events {
-		out = append(out, testutil.Payload(store.Event{Payload: e.Payload})["status"].(string))
+		out = append(out, testutil.Payload(e)["status"].(string))
 	}
 	return out
 }
@@ -295,4 +296,75 @@ func TestRunEventCursorUnderConcurrentWriters(t *testing.T) {
 	g.Expect(slices.IsSorted(got)).To(BeTrue())
 	g.Expect(slices.Compact(got)).To(HaveLen(writers*each), "repeated events")
 	g.Expect(st.AppendRunEvent(ctx, uuid.New(), store.EventStderr, map[string]string{})).To(MatchError(store.ErrNotFound))
+}
+
+func TestStartRunActivatesTheGatewaySecret(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	st := testutil.NewStore(t)
+	ctx := context.Background()
+	id, hash := createRun(t, st, run.StatusQueued), []byte("hash")
+	_, err := st.GatewayRunBySecretHash(ctx, hash)
+	g.Expect(err).To(MatchError(store.ErrNotFound), "before the run starts")
+	for _, want := range []bool{true, false} { // the second call is a retry after a commit
+		changed, err := st.StartRun(ctx, id, hash)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(changed).To(Equal(want))
+	}
+	gr, err := st.GatewayRunBySecretHash(ctx, hash)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(gr).To(Equal(store.GatewayRun{ID: id, Status: run.StatusRunning, Harness: "codex"}))
+
+	cancelled := createRun(t, st, run.StatusCancelled)
+	changed, err := st.StartRun(ctx, cancelled, []byte("other"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(changed).To(BeFalse())
+	_, err = st.GatewayRunBySecretHash(ctx, []byte("other"))
+	g.Expect(err).To(MatchError(store.ErrNotFound), "a run that never started has no gateway access")
+}
+
+// Two collectors overlap when Temporal gives up on a worker that is still alive.
+func TestRunOutputIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	st := testutil.NewStore(t)
+	ctx := context.Background()
+	id := createRun(t, st, run.StatusRunning)
+	line := []store.NewEvent{{Kind: store.EventStderr, Payload: map[string]string{"line": "x"}}}
+	stderr := func() int {
+		events, err := st.RunEvents(ctx, id, 0, store.EventStderr, 1000)
+		g.Expect(err).NotTo(HaveOccurred())
+		return len(events)
+	}
+
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = st.AppendRunOutput(ctx, id, store.Offsets{}, store.Offsets{Stderr: 2}, line) })
+	}
+	wg.Wait()
+	g.Expect(slices.DeleteFunc(errs, func(err error) bool { return err != nil })).To(HaveLen(1), "collectors that stored the line")
+	g.Expect(stderr()).To(Equal(1))
+
+	g.Expect(st.AppendRunOutput(ctx, id, store.Offsets{Stderr: 2}, store.Offsets{Stdout: 5, Stderr: 4}, line)).To(Succeed())
+	g.Expect(mustRun(t, st, id).Output).To(Equal(store.Offsets{Stdout: 5, Stderr: 4}))
+	_, err := st.TransitionRun(ctx, id, run.StatusCancelled, "x")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(st.AppendRunOutput(ctx, id, store.Offsets{Stdout: 5, Stderr: 4}, store.Offsets{Stdout: 9, Stderr: 9}, line)).NotTo(Succeed(), "output after the end")
+	g.Expect(stderr()).To(Equal(2))
+}
+
+func TestEventsKeepTextThatJSONBRejects(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	st := testutil.NewStore(t)
+	ctx := context.Background()
+	id := createRun(t, st, run.StatusRunning)
+	raw := json.RawMessage(`{"nul":"a\u0000b","cut":"\ud83d","escaped":"\\u0000","big":12345678901234567890}`)
+	g.Expect(st.AppendRunEvent(ctx, id, store.EventHarness, map[string]any{"event": raw})).To(Succeed())
+	g.Expect(st.AppendRunEvent(ctx, id, store.EventStderr, map[string]string{"line": "a\x00b\xff"})).To(Succeed())
+	events, err := st.RunEvents(ctx, id, 0, "", 10)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(events[1].Payload).To(MatchJSON(`{"event":{"nul":"a\ufffdb","cut":"\ufffd","escaped":"\\u0000","big":12345678901234567890}}`))
+	g.Expect(events[2].Payload).To(MatchJSON(`{"line":"a\ufffdb\ufffd"}`))
 }

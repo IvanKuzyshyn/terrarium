@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
-
 	"terrarium/internal/credentials"
 	"terrarium/internal/store"
 )
@@ -44,18 +42,6 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, name)))
 	})
-}
-
-// verifyMCP is the MCP form of the same token check.
-func (s *Server) verifyMCP(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
-	name, err := s.userForToken(ctx, token)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, auth.ErrInvalidToken
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &auth.TokenInfo{UserID: name}, nil
 }
 
 // login creates the user on first use and returns their API token. There is no password, so it

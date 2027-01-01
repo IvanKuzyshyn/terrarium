@@ -4,9 +4,9 @@
 GitHub token. Sandboxes reach it at `gateway:8080`
 (inference) and `gateway:3128` (CONNECT proxy) on the internal `terrarium-sandbox` network.
 
-## Session resolution
+## Run resolution
 
-Every request carries the per-session secret in one of these forms (`platform/internal/credentials`):
+Every request carries the per-run secret in one of these forms (`platform/internal/credentials`):
 
 | Where | Form | Extract with |
 |---|---|---|
@@ -14,10 +14,10 @@ Every request carries the per-session secret in one of these forms (`platform/in
 | CONNECT | `Proxy-Authorization: Basic base64("terrarium:<secret>")` | – |
 | GitHub (`/github/`) | `Authorization: Basic base64("terrarium:<secret>")` | – |
 
-Then `store.GatewaySessionBySecretHash(credentials.Hash(secret))`. Unknown → `403`.
-Inference requires `session.Live(status)`; CONNECT and `/github/` require
-`session.EgressAllowed(status)` (the repository is cloned while provisioning).
-The route's harness must match the session's harness. Never log secrets, bearer values or real
+Then `store.GatewayRunBySecretHash(credentials.Hash(secret))`. Unknown → `403`. The hash is stored
+when the run starts. Every route requires the run to be `running`, which includes provisioning (the
+repository is cloned then); once the run has ended, its secret is refused.
+The route's harness must match the run's harness. Never log secrets, bearer values or real
 keys; log header names only.
 
 Claude Code gets the placeholder in `ANTHROPIC_AUTH_TOKEN`, which it sends as a bearer token, and
@@ -56,8 +56,8 @@ the macOS keychain through a compose secret.
 - Both are `400` because the harnesses retry `503` for up to minutes before showing the message.
 
 **Token budget:** before forwarding inference, if `TokensUsed >= TokenBudget` → `429`
-`{"error":"session token budget exhausted"}` and egress event `denied` reason `budget`. While
-streaming the response through, parse usage and call `store.AddTokensUsed` once per response:
+`{"error":"run token budget exhausted"}` and egress event `denied` reason `budget`. While
+streaming the response through, parse usage and call `store.AddUsage` once per response:
 - Claude SSE: `message_start.message.usage` (`input_tokens` + `cache_creation_input_tokens`) and
   the final `message_delta.usage.output_tokens`; non-streaming JSON: top-level `usage`.
 - Codex SSE: the `response.usage` of the final event (`response.completed`, `.incomplete` or
@@ -76,14 +76,14 @@ drop Unicode format characters, collapse whitespace) and match the rules in
 `internal/gateway/guard.go` (`override`, `prompt_leak`, `mode_switch`, `chat_markup`,
 `outcome_marker`). On a match record egress event `{decision, via: inference, reason: injection,
 rules, excerpt}`: `monitor` → `flagged`, request forwarded unchanged; `block` → `denied`, `403`
-`{"error":"request blocked by injection guard"}`. `off` or empty (older sessions) skips the scan.
+`{"error":"request blocked by injection guard"}`. `off` skips the scan.
 The guard is a tripwire for naive payloads, not a boundary.
 
 ## GitHub route `/github/` (listener `:8080`)
 
 Sandboxes get `GIT_CONFIG_*` env rewriting `https://github.com/` to
 `http://terrarium:<secret>@gateway:8080/github/`, so every git remote goes through the gateway.
-Only the session's `spec.repo` is reachable (case-insensitive, `.git` optional); upstream paths use
+Only the run's `spec.repo` is reachable (case-insensitive, `.git` optional); upstream paths use
 the spec's spelling.
 
 | Route | Upstream | Checks |
@@ -91,7 +91,7 @@ the spec's spelling.
 | `GET /github/{repo}.git/info/refs?service=git-upload-pack` | `https://github.com/{repo}.git/...` | only the `service` query parameter |
 | `POST /github/{repo}.git/git-upload-pack` | same | – |
 | `GET /github/{repo}.git/info/refs?service=git-receive-pack` | same | GitHub token required |
-| `POST /github/{repo}.git/git-receive-pack` | same | Every ref update is a branch (`refs/heads/*`) and not a delete. Existing branches (non-zero old id) may be updated; new branches (zero old id) must be `refs/heads/terrarium/<session-id>/*`. GitHub applies an update only if the old id matches, so a non-zero old id cannot create a branch. Encoded bodies `415` |
+| `POST /github/{repo}.git/git-receive-pack` | same | Every ref update is a branch (`refs/heads/*`) and not a delete. Existing branches (non-zero old id) may be updated; new branches (zero old id) must be `refs/heads/terrarium/<run-id>/*`. GitHub applies an update only if the old id matches, so a non-zero old id cannot create a branch. Encoded bodies `415` |
 | `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON `head` is a branch name of this repository (no `owner:` fork prefix) |
 | anything else | – | `403`, egress event `denied` |
 
@@ -108,12 +108,12 @@ the spec's spelling.
 
 - Only `CONNECT`; anything else `403`. Require `Proxy-Authorization` (`407` with
   `Proxy-Authenticate: Basic` if missing).
-- Allow only port `443` and hosts exactly in the session's `Allow` list.
+- Allow only port `443` and hosts exactly in the run's `Allow` list.
 - Forward bytes already buffered after hijack.
 - Egress event per decision: `{"decision","via":"connect","host"}`.
 
 ## Events
 
-Write egress decisions with `store.AppendEvent(ctx, sessionID, store.EventEgress, nil, payload)`.
+Write egress decisions with `store.AppendRunEvent(ctx, runID, store.EventEgress, payload)`.
 Allowed inference requests are not logged as events (they are visible as harness events); denied
 ones are.

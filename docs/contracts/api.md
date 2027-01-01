@@ -7,11 +7,10 @@ status.
 
 **Auth:** every endpoint except `/healthz` and `/login` requires `Authorization: Bearer <token>`,
 the user's token from `POST /login`. Missing or unknown token → `401`. Every user can list and read
-every session (`GET /sessions`, `/sessions/{id}`, `/events`, `/stats`); only the session's owner (the
-user who created it) can change it: `DELETE`, follow-up turns and stopping a turn by anyone else →
-`403`. Runs follow the same rule: everyone can read them, only the owner can cancel.
+every run; only its owner (the user who created it) can cancel it, anyone else → `403`.
 
-The session operations are also available as MCP tools at `POST /mcp`; see [mcp.md](mcp.md).
+The web UI and MCP do not work with this API yet: the UI still calls the removed session endpoints
+until #33, and MCP tools return in #34.
 
 ## Endpoints
 
@@ -21,161 +20,21 @@ The session operations are also available as MCP tools at `POST /mcp`; see [mcp.
 | `POST` | `/login` | `{"name":"alice"}` | `200 {"name","token","created"}`. Creates the user on first use; the same name always gets the same token. Name: lowercased, 1–39 of `a-z 0-9 . _ -`, starting with a letter or digit (`400` otherwise). No password: answered only when the addressed host (`X-Forwarded-Host` from the web UI, else `Host`) is in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`, which includes `127.0.0.1` and `::1`), else `403` |
 | `GET` | `/whoami` | – | `200 {"name":"alice"}` |
 | `GET` | `/presets` | – | `200 {"presets":[{"name":"default"},{"name":"explore"}]}` |
-| `POST` | `/sessions` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?, "keep_idle":false?}` | `202 Session` |
-| `GET` | `/sessions` | query: see [Listing](#listing) | `200 {"sessions":[Session], "total": <matching count>}` without `turns` |
-| `GET` | `/stats` | query: the filters of [Listing](#listing) (`q`, `owner`, `status`, `harness`; sort and paging ignored) | `200 Stats` for the matching sessions |
-| `GET` | `/sessions/{id}` | – | `200 Session` with `turns` |
-| `POST` | `/sessions/{id}/turns` | `{"prompt":"..."}` | `202 Turn` (status `queued`); `409` if the session is not `pending`/`provisioning`/`idle`/`running` |
-| `POST` | `/sessions/{id}/turns/current/stop` | – | `202 {}`; `409` if no turn is running |
-| `DELETE` | `/sessions/{id}` | – | `202 Session` (status becomes `stopping`, then terminal; see [Lifecycle](#lifecycle)) |
-| `GET` | `/sessions/{id}/events` | query `after`, `kind`, `limit` (default 500, max 1000) | `200 {"events":[Event],"next_after":<id>}` |
-| `GET` | `/sessions/{id}/events` with `Accept: text/event-stream` | query `after` or header `Last-Event-ID` | SSE stream (below) |
 | `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
 | `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` |
 | `GET` | `/runs/{id}` | – | `200 Run` |
 | `POST` | `/runs/{id}/cancel` | – | `200 Run` |
 | `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
 
-`keep_idle: true` overrides every lifecycle rule with `keep_idle`: the sandbox waits for follow-ups
-after each turn until it is deleted or times out. By default (preset rules) a session ends as soon as
-a turn completes or fails with nothing queued; see [Lifecycle](#lifecycle).
-
-Validation: `name` required, 1–120 characters after trimming, not unique (sessions are identified
-by `id` only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (public GitHub repo, cloned into
-`/home/agent/work`). Creating a session beyond the per-engineer active-session cap → `429`.
-
-## Listing
-
-`GET /sessions` query parameters (all optional, combinable):
-
-| Param | Values | Default |
-|---|---|---|
-| `q` | case-insensitive substring of `name` | – |
-| `owner` | user name; only that user's sessions | every user |
-| `status` | comma-separated statuses: `pending`, `provisioning`, `idle`, `running`, `stopping`, `complete`, `failed`, `stopped` | all |
-| `harness` | comma-separated `claude-code`, `codex` | all |
-| `sort` | `created_at`, `duration`, `cost`, `tokens`, `name`, `status` (lifecycle order: pending, provisioning, idle, running, stopping, complete, stopped, failed) | `created_at` |
-| `order` | `asc`, `desc` | `desc` |
-| `limit` | 1–200 | 50 |
-| `offset` | ≥ 0 | 0 |
-
-Unknown values → `400`. `total` is the number of sessions matching the filters (for pagination).
-
-## Lifecycle
-
-`complete`, `failed` and `stopped` are terminal: the sandbox has been destroyed and the session
-accepts no more turns. `stopping` means the sandbox is being destroyed.
-
-When a turn ends and no follow-up is queued, the session's `lifecycle` rule for the outcome applies:
-
-| Turn outcome | Rule | `terminate` → | `keep_idle` → |
-|---|---|---|---|
-| `complete` | `on_complete` | session `complete` | `idle` |
-| `failed`, `limit_exceeded` | `on_failure` | session `failed` (error = turn error) | `idle` |
-| `stopped` (engineer) | `on_stop` | session `stopped` | `idle` |
-
-A harness exits normally even when it could not do the task, so the agent reports that itself:
-every sandbox's `CLAUDE.md` / `AGENTS.md` tells it to end its final reply with
-`TERRARIUM_OUTCOME: failed - <reason>` in that case. A turn whose reply ends with that line is
-`failed` with error `agent reported failure: <reason>`, and the line is removed from `result`.
-This is a convention the agent follows, not a guarantee: an agent can still claim success.
-
-Preset defaults: `on_complete: terminate`, `on_failure: terminate`, `on_stop: keep_idle`. A queued
-follow-up always runs first. A session ended by `DELETE`, idle timeout or TTL gets the outcome of
-its last finished turn (`complete` / `failed`), or `stopped` if none finished. Provisioning
-failures and lost sandboxes end as `failed`.
-
-## Objects
-
-```jsonc
-// Session
-{
-  "id": "uuid",
-  "owner": "alice",
-  "name": "fix flaky test",
-  "status": "pending|provisioning|idle|running|stopping|complete|failed|stopped",
-  "display_status": "...",          // same as status (kept for compatibility)
-  "lifecycle": {"on_complete": "terminate", "on_failure": "terminate", "on_stop": "keep_idle"},
-  "harness": "claude-code|codex",  // codex is experimental: not tested with a real API key
-  "preset": "default",
-  "repo": "owner/name",            // omitted if none
-  "model": "...",                  // omitted if harness default
-  "tokens_used": 12345,
-  "token_budget": 2000000,
-  // Cost estimate in USD, computed by the gateway from API list prices
-  // (platform/config/pricing.yaml). The vendor's invoice is authoritative.
-  "cost_usd": 0.42,
-  // false if some requests used a model missing from the price table (cost_usd is then a lower bound)
-  "cost_complete": true,
-  // seconds from created_at to ended_at, or to now while the session is not stopped
-  "duration_seconds": 312,
-  "error": "...",                  // omitted if none
-  "created_at": "RFC3339", "updated_at": "RFC3339", "expires_at": "RFC3339",
-  "idle_until": "RFC3339",         // omitted if none
-  "ended_at": "RFC3339",           // omitted if none
-  "turn_count": 2,
-  "current_turn": 2,               // seq of the queued/running turn, omitted if none
-  "turns": [Turn]                  // only on GET /sessions/{id}
-}
-
-// Stats (sessions matching the filters)
-{
-  "total": 39,          // all sessions ever created
-  "running": 2,         // status running (a turn is executing)
-  "active": 5,          // not terminal (pending, provisioning, idle, running, stopping)
-  "failed": 3,          // status failed
-  "failure_rate": 0.0769, // failed / ended sessions (complete + failed + stopped); 0 when none ended
-  "total_cost_usd": 12.34, // sum of sessions' cost_usd (estimate)
-  "cost_complete": true    // false if any session used an unpriced model (total is a lower bound)
-}
-
-// Turn
-{
-  "seq": 1,
-  "prompt": "...",
-  "status": "queued|running|complete|failed|stopped|limit_exceeded",
-  "result": "final assistant message",    // omitted until finished
-  "error": "...",                         // omitted if none
-  // Per turn. input_tokens excludes cached tokens for both harnesses. agent_steps is reported by
-  // Claude only (0 for Codex). Codex turns also carry thread_input_tokens, thread_output_tokens and
-  // thread_cached_input_tokens: the thread totals the per-turn values are derived from.
-  "usage": {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "agent_steps": 0},
-  "created_at": "RFC3339", "started_at": "RFC3339", "ended_at": "RFC3339"
-}
-
-// Event
-{"id": 42, "session_id": "uuid", "kind": "lifecycle|harness|stderr|egress|system",
- "turn_seq": 1, "payload": {...}, "ts": "RFC3339"}
-```
-
-### Event payloads
-
-| kind | payload |
-|---|---|
-| `lifecycle` | `{"status":"idle","message":"sandbox ready"}`; turn transitions use `{"turn_status":"running"}` |
-| `harness` | `{"harness":"claude-code"\|"codex","event":<one raw JSON line from the harness>}`. Claude: stream-json (`system/init`, `assistant`, `user` tool results, `result`). Codex: `--json` (`thread.started`, `turn.started`, `item.started`/`item.completed` with `item.type` = `agent_message`/`command_execution`/`file_change`/..., `turn.completed`, `turn.failed`, `error`) |
-| `stderr` | `{"line":"..."}` |
-| `egress` | `{"decision":"allowed"\|"denied","via":"connect"\|"inference","host":"...","method":"...","path":"...","reason":"..."}` |
-| `system` | `{"message":"..."}` |
-
-### SSE
-
-```
-id: 42
-event: harness
-data: {Event JSON}
-
-```
-
-The server sends events with `id > after` in order, then follows new ones (poll interval ≤ 1 s).
-A comment line `: ping` is sent every 15 s. The stream ends when the session is `stopped` and all
-events are flushed. Clients reconnect with `Last-Event-ID`.
+Validation: `name` required, 1–120 characters after trimming, not unique (runs are identified by `id`
+only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (GitHub repository, cloned into
+`/home/agent/work`). Unknown query values → `400`.
 
 ## Runs
 
-A run is one request with at most one outcome. Runs will replace sessions; until they are executed,
-a created run stays `queued`. Input is validated like a session's, and the preset is resolved once,
-at creation, so later preset edits do not affect the run.
+A run is one request with at most one outcome: a fresh sandbox, one agent process, and the sandbox is
+always removed at the end. The preset is resolved once, at creation, so later preset edits do not
+affect the run. A Temporal workflow with the run's id executes it (`platform/internal/orchestration`).
 
 | Status | Can become |
 |---|---|
@@ -183,19 +42,31 @@ at creation, so later preset edits do not affect the run.
 | `running` | `succeeded`, `failed`, `needs_input`, `cancelled` |
 | `succeeded`, `failed`, `needs_input`, `cancelled` | – (terminal) |
 
+| Ends as | When |
+|---|---|
+| `succeeded` | The agent reported success and exited with status 0 |
+| `failed` | Anything else, with the reason in `error`: provisioning failed, the agent failed or exited without a result, the step limit or token budget was reached, the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` |
+| `cancelled` | The owner cancelled it |
+| `needs_input` | Not used yet |
+
+Agents exit normally even when they could not do the task, so they report that themselves: every
+sandbox's `CLAUDE.md` / `AGENTS.md` tells the agent to end its final reply with
+`TERRARIUM_OUTCOME: failed - <reason>` in that case, and the run is then `failed` with error
+`agent reported failure: <reason>`. This is a convention, not a guarantee: an agent can still claim
+success.
+
+**Starting.** `POST /runs` also answers `202` when Temporal is down. The run stays `queued`, and the
+worker starts it within about 30 seconds after Temporal is back. There is no limit on runs at once.
+
 **Idempotency.** With an `Idempotency-Key` header (1–255 printable ASCII characters, no spaces), a
 retry returns the run the first request created, in its current state, even if the preset has changed
 since. The same key with a different body → `409`. Keys are per user and do not expire.
 
-**Cancel.** A queued run becomes `cancelled` at once. A running run gets `cancel_requested: true` and
-may still end with another outcome if it finishes first. Cancelling a finished run changes nothing
+**Cancel.** A queued run becomes `cancelled` at once. A running run gets `cancel_requested: true`;
+its agent gets TERM, then KILL after 10 seconds, its last output is stored, and the sandbox is removed.
+It may still end with another outcome if it finishes first. Cancelling a finished run changes nothing
 and returns it with `200`, so a cancel that loses the race against completion is not an error; check
 `status` for the outcome.
-
-**Events** use the kinds, payloads and SSE format above, with `run_id` instead of `session_id` and
-`turn_seq`. Resuming from the last received id (`after` or `Last-Event-ID`, whichever is larger)
-neither loses nor repeats events. An invalid cursor → `400`. The stream ends once the run has ended
-and its events are sent.
 
 ```jsonc
 // Run
@@ -211,6 +82,12 @@ and its events are sent.
   "model": "...",                  // omitted if harness default
   "prompt": "...",                 // omitted in lists
   "error": "...",                  // why a run failed
+  "tokens_used": 12345,            // uncached input, cache writes and output
+  // Estimate in USD from API list prices (platform/config/pricing.yaml). The vendor's invoice is
+  // authoritative.
+  "cost_usd": 0.42,
+  // false if some requests used a model missing from the price table (cost_usd is then a lower bound)
+  "cost_complete": true,
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts
   "ended_at": "RFC3339"            // omitted until it ends
@@ -219,3 +96,30 @@ and its events are sent.
 // RunEvent
 {"id": 42, "run_id": "uuid", "kind": "lifecycle|harness|stderr|egress|system", "payload": {...}, "ts": "RFC3339"}
 ```
+
+### Events
+
+| kind | payload |
+|---|---|
+| `lifecycle` | `{"status":"running","message":"creating sandbox"}` |
+| `harness` | `{"harness":"claude-code"\|"codex","event":<one raw JSON line from the harness>}`. Claude: stream-json (`system/init`, `assistant`, `user` tool results, `result`). Codex: `--json` (`thread.started`, `turn.started`, `item.started`/`item.completed` with `item.type` = `agent_message`/`command_execution`/`file_change`/..., `turn.completed`, `turn.failed`, `error`) |
+| `stderr` | `{"line":"..."}` |
+| `egress` | `{"decision":"allowed"\|"denied"\|"flagged","via":"connect"\|"inference"\|"github","host":"...","method":"...","path":"...","reason":"..."}` |
+| `system` | `{"message":"..."}` |
+
+NUL characters and broken Unicode in an agent's output are replaced with U+FFFD.
+
+SSE format:
+
+```
+id: 42
+event: harness
+data: {RunEvent JSON}
+
+```
+
+The server sends events with `id > after` in order, then follows new ones (poll interval ≤ 1 s).
+A comment line `: ping` is sent every 15 s. Resuming from the last received id (`after` or
+`Last-Event-ID`, whichever is larger) neither loses nor repeats events. An invalid cursor → `400`. The
+agent's output is stored before the run ends, and the stream ends once the run has ended and its
+events are sent.

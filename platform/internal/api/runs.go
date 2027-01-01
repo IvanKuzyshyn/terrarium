@@ -44,6 +44,9 @@ type runJSON struct {
 	Model           string     `json:"model,omitempty"`
 	Prompt          string     `json:"prompt,omitempty"`
 	Error           string     `json:"error,omitempty"`
+	TokensUsed      int64      `json:"tokens_used"`
+	CostUSD         float64    `json:"cost_usd"`
+	CostComplete    bool       `json:"cost_complete"`
 	CreatedAt       time.Time  `json:"created_at"`
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	EndedAt         *time.Time `json:"ended_at,omitempty"`
@@ -53,7 +56,7 @@ func toRunJSON(r store.Run) runJSON {
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 
@@ -85,8 +88,9 @@ func (s *Server) postRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	// #13: start the run's workflow here, with the run id as the workflow id. Retries with the same
-	// key also get here, which covers a crash between storing the run and starting the workflow.
+	if rn.Status == run.StatusQueued {
+		s.tellWorkflow(r.Context(), "start", rn.ID, s.Workflows.Start)
+	}
 	writeJSON(w, http.StatusAccepted, toRunJSON(rn))
 }
 
@@ -113,7 +117,7 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 			return rn, idempotencyError(err)
 		}
 	}
-	spec, err := s.Catalog.ResolveRun(catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
+	spec, err := s.Catalog.Resolve(catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
 	if err != nil {
 		return store.Run{}, badRequest(err.Error())
 	}
@@ -182,7 +186,20 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if rn.CancelRequestedAt != nil && !run.Terminal(rn.Status) {
+		s.tellWorkflow(r.Context(), "cancel", rn.ID, s.Workflows.Cancel)
+	}
 	writeJSON(w, http.StatusOK, toRunJSON(rn))
+}
+
+// tellWorkflow does not fail the request: the store already holds what was asked for, and the worker
+// repeats calls that did not arrive (orchestration.Reconciler).
+func (s *Server) tellWorkflow(ctx context.Context, what string, id uuid.UUID, call func(context.Context, uuid.UUID) error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := call(ctx, id); err != nil {
+		s.Log.Warn(what+" workflow; the worker will retry", "run", id, "err", err)
+	}
 }
 
 func (s *Server) findRun(ctx context.Context, rawID string) (store.Run, error) {

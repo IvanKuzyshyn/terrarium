@@ -6,11 +6,10 @@ import (
 	"io"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 )
 
@@ -32,97 +31,46 @@ const (
 func Logger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // Spec returns a minimal frozen spec for harness h with generous limits.
-func Spec(h string) session.Spec {
-	return session.Spec{
+func Spec(h string) run.Spec {
+	return run.Spec{
 		Harness: h,
 		Preset:  "default",
 		Image:   "terrarium-agent:test",
-		Limits: session.Limits{
-			MaxAgentSteps:      10,
-			TokenBudget:        1_000_000,
-			IdleTimeoutSeconds: 3600,
-			TTLSeconds:         3600,
-		},
+		Limits:  run.Limits{MaxAgentSteps: 10, TokenBudget: 1_000_000, TTLSeconds: 3600},
 	}
 }
 
-// CreateSession inserts a pending session with turn 1 queued and returns it.
-func CreateSession(t testing.TB, st *store.Store, owner string, spec session.Spec, prompt string) store.Session {
+// CreateRun inserts a queued run.
+func CreateRun(t testing.TB, st *store.Store, spec run.Spec) uuid.UUID {
 	t.Helper()
-	ctx := context.Background()
-	id := uuid.New()
-	err := st.CreateSession(ctx, store.NewSession{
-		ID:                id,
-		Owner:             owner,
-		Name:              "test session",
-		Spec:              spec,
-		SandboxToken:      randomHex(16),
-		GatewaySecretHash: []byte(randomHex(16)),
-		ExpiresAt:         time.Now().Add(time.Duration(spec.Limits.TTLSeconds) * time.Second),
-		Prompt:            prompt,
-	})
+	r, err := st.CreateRun(context.Background(), store.NewRun{Owner: "alice", Name: "test run", Prompt: "say ok", Spec: spec, RequestHash: []byte("h")})
 	if err != nil {
-		t.Fatalf("create session: %v", err)
+		t.Fatalf("create run: %v", err)
 	}
-	return MustSession(t, st, id)
+	return r.ID
 }
 
-func MustSession(t testing.TB, st *store.Store, id uuid.UUID) store.Session {
+func MustRun(t testing.TB, st *store.Store, id uuid.UUID) store.Run {
 	t.Helper()
-	s, err := st.GetSession(context.Background(), id)
+	r, err := st.GetRun(context.Background(), id)
 	if err != nil {
-		t.Fatalf("get session: %v", err)
+		t.Fatalf("get run: %v", err)
 	}
-	return s
+	return r
 }
 
-func MustTurn(t testing.TB, st *store.Store, id uuid.UUID, seq int) store.Turn {
+func MustEvents(t testing.TB, st *store.Store, id uuid.UUID) []store.RunEvent {
 	t.Helper()
-	tn, err := st.GetTurn(context.Background(), id, seq)
-	if err != nil {
-		t.Fatalf("get turn %d: %v", seq, err)
-	}
-	return tn
-}
-
-func MustEvents(t testing.TB, st *store.Store, id uuid.UUID) []store.Event {
-	t.Helper()
-	ev, err := st.Events(context.Background(), id, 0, "", 10000)
+	ev, err := st.RunEvents(context.Background(), id, 0, "", 10000)
 	if err != nil {
 		t.Fatalf("events: %v", err)
 	}
 	return ev
 }
 
-// Payload decodes an event payload into a string map, dropping non-string values.
-func Payload(e store.Event) map[string]any {
+// Payload decodes an event payload.
+func Payload(e store.RunEvent) map[string]any {
 	var m map[string]any
 	_ = json.Unmarshal(e.Payload, &m)
 	return m
-}
-
-// Statuses lists the session statuses recorded by lifecycle events, in order.
-func Statuses(events []store.Event) []string {
-	var out []string
-	for _, e := range events {
-		if e.Kind != store.EventLifecycle {
-			continue
-		}
-		if s, ok := Payload(e)["status"].(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// Eventually polls cond until it holds or the timeout passes.
-func Eventually(t testing.TB, timeout time.Duration, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %s waiting for %s", timeout, what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 }

@@ -1,4 +1,4 @@
-// Package sandboxclient is the supervisor's client for sandboxd, the exec daemon inside each
+// Package sandboxclient is the worker's client for sandboxd, the exec daemon inside each
 // sandbox container. See docs/contracts/sandboxd.md.
 package sandboxclient
 

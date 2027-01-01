@@ -11,17 +11,15 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/log"
 	"golang.org/x/sync/errgroup"
 
 	"terrarium/internal/api"
 	"terrarium/internal/catalog"
 	"terrarium/internal/config"
-	"terrarium/internal/harness"
-	"terrarium/internal/ops"
-	"terrarium/internal/sandbox"
-	"terrarium/internal/sandboxclient"
+	"terrarium/internal/orchestration"
 	"terrarium/internal/store"
-	"terrarium/internal/supervisor"
 )
 
 func runServer(ctx context.Context) error {
@@ -33,12 +31,9 @@ func runServer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("TERRARIUM_SANDBOX_SUBNET: %w", err)
 	}
-	key, err := os.ReadFile(cfg.SessionKeyFile)
+	key, err := readSessionKey(cfg.SessionKeyFile)
 	if err != nil {
-		return fmt.Errorf("session key: %w", err)
-	}
-	if key = []byte(strings.TrimSpace(string(key))); len(key) < 32 {
-		return errors.New("session key must be at least 32 bytes")
+		return err
 	}
 	cat, err := catalog.Load(cfg.PresetsFile)
 	if err != nil {
@@ -49,27 +44,22 @@ func runServer(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
-
-	log := slog.Default()
-	o := &ops.Ops{
-		Store:     st,
-		Sandboxes: sandbox.NewDocker(cfg.DockerSocket, cfg.SandboxNetwork, cfg.Instance),
-		NewClient: func(endpoint, token string) ops.SandboxAPI {
-			return sandboxclient.New(endpoint, token, nil)
-		},
-		Gateway:      harness.Gateway{URL: cfg.GatewayURL, ProxyHost: cfg.GatewayProxy, GitName: cfg.GitUserName, GitEmail: cfg.GitUserEmail},
-		SessionKey:   key,
-		Log:          log,
-		PollInterval: 500 * time.Millisecond,
-		StopGrace:    10 * time.Second,
+	// Lazy: runs are accepted while Temporal is down, and the worker starts them later.
+	tc, err := client.NewLazyClient(client.Options{
+		HostPort: cfg.TemporalAddress,
+		Logger:   log.NewStructuredLogger(slog.Default()),
+	})
+	if err != nil {
+		return fmt.Errorf("temporal: %w", err)
 	}
-	sup := &supervisor.Supervisor{Store: st, Ops: o, Log: log, Interval: 5 * time.Second, IdlePoll: time.Second}
+	defer tc.Close()
+
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: (&api.Server{
-			Store: st, Catalog: cat, SessionKey: key, LoginHosts: cfg.LoginAllowedHosts,
-			MaxActive: cfg.MaxActiveSessionsPerOwner, Log: log, EventPoll: 500 * time.Millisecond,
-			DenyNet: sandboxNet, WebURL: cfg.WebURL,
+			Store: st, Catalog: cat, SessionKey: key, Workflows: orchestration.Runs{Client: tc},
+			LoginHosts: cfg.LoginAllowedHosts, Log: slog.Default(), EventPoll: 500 * time.Millisecond,
+			DenyNet: sandboxNet,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -77,9 +67,8 @@ func runServer(ctx context.Context) error {
 	g, gctx := errgroup.WithContext(ctx)
 	// Request contexts derive from gctx so open SSE streams end when the server shuts down.
 	srv.BaseContext = func(net.Listener) context.Context { return gctx }
-	g.Go(func() error { return sup.Run(gctx) })
 	g.Go(func() error {
-		log.Info("api listening", "addr", cfg.Addr)
+		slog.Info("api listening", "addr", cfg.Addr)
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -92,4 +81,16 @@ func runServer(ctx context.Context) error {
 		return srv.Shutdown(shutdownCtx)
 	})
 	return g.Wait()
+}
+
+func readSessionKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("session key: %w", err)
+	}
+	key := []byte(strings.TrimSpace(string(b)))
+	if len(key) < 32 {
+		return nil, errors.New("session key must be at least 32 bytes")
+	}
+	return key, nil
 }
