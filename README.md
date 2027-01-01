@@ -71,8 +71,8 @@ mise trust && mise install
 | [OpenAI API key](https://platform.openai.com/api-keys), optional | Runs with `"harness": "codex"` | Same, for Codex runs |
 | GitHub (`gh` logged in, or a fine-grained token), optional | Agents pushing branches and opening PRs on your behalf; private repositories | Public repositories still clone; pushes and PRs are refused |
 
-Every request is billed to these keys and there is no limit in dollars yet, so set a monthly spend
-limit in the vendor's console.
+Every request is billed to these keys. A run stops at $2 or 30 minutes by default, but there is no limit
+per user or day yet, so also set a monthly spend limit in the vendor's console.
 
 **Codex is experimental.** It is covered by tests against a fake OpenAI API, but has not been run with
 a real key.
@@ -134,7 +134,7 @@ mise run test
 ```
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
-UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, token budget, lost sandbox,
+UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, lost sandbox,
 orphan cleanup, lost start or cancel), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository and branch checks), sandboxd and the API (auth,
 ownership, idempotency, SSE). It needs Postgres but no Temporal server.

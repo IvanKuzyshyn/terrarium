@@ -18,7 +18,7 @@ func TestUsageTeeSniffsSSEWithoutContentType(t *testing.T) {
 	stream := "event: response.created\ndata: {\"type\":\"response.created\"}\n\n" +
 		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":60},\"output_tokens\":7}}}\n\n"
 	var got int64
-	rc := newUsageTee(io.NopCloser(strings.NewReader(stream)), usageCodex, "", func(u pricing.Usage) { got = u.Input + u.CacheWrite + u.Output })
+	rc := newUsageTee(io.NopCloser(strings.NewReader(stream)), usageCodex, "", func(u pricing.Usage, _ bool) { got = u.Input + u.CacheWrite + u.Output })
 	_, err := io.Copy(io.Discard, rc)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(got).To(Equal(int64(47)), "usage")
@@ -31,8 +31,8 @@ type usageRecorder struct {
 	priced bool
 }
 
-func (u *usageRecorder) AddUsage(_ context.Context, _ uuid.UUID, tokens int64, cost float64, priced bool) (int64, error) {
-	u.tokens, u.cost, u.priced = tokens, cost, priced
+func (u *usageRecorder) AddUsage(_ context.Context, _ uuid.UUID, tokens int64, cost float64, complete bool) (int64, error) {
+	u.tokens, u.cost, u.priced = tokens, cost, complete
 	return tokens, nil
 }
 
@@ -44,16 +44,16 @@ func TestAddUsagePricesByRequestModel(t *testing.T) {
 	gw := &Gateway{Store: rec, Pricing: prices}
 	u := pricing.Usage{Input: 1000, CacheWrite: 2000, CacheRead: 1_000_000, Output: 500}
 
-	gw.addUsage(uuid.New(), requestModel([]byte(`{"model":"claude-sonnet-5-5","max_tokens":10}`)), u)
+	gw.addUsage(uuid.New(), "claude-sonnet-5-5", u, true)
 	want := (1000*2.0 + 2000*2.5 + 1_000_000*0.10 + 500*10.0) / 1e6
 	// Cache reads are cheap and do not count against the token budget.
 	g.Expect(rec.tokens).To(Equal(int64(3500)), "priced tokens")
 	g.Expect(rec.priced).To(BeTrue(), "priced")
 	g.Expect(rec.cost).To(BeNumerically("~", want, 1e-12), "priced cost")
 	// OpenAI bills cache writes at 1.25x the input rate.
-	gw.addUsage(uuid.New(), "gpt-6.1-sol", u)
+	gw.addUsage(uuid.New(), "gpt-6.1-sol", u, true)
 	g.Expect(rec.cost).To(BeNumerically("~", (1000*4.0+2000*5.0+1_000_000*0.20+500*15.0)/1e6, 1e-12), "openai cost at long-context rates")
-	gw.addUsage(uuid.New(), requestModel([]byte(`{"model":"mystery-1"}`)), u)
+	gw.addUsage(uuid.New(), "mystery-1", u, true)
 	g.Expect(rec.priced).To(BeFalse(), "unknown model priced")
 	g.Expect(rec.cost).To(BeZero(), "unknown model cost")
 	g.Expect(rec.tokens).To(Equal(int64(3500)), "unknown model tokens")

@@ -204,13 +204,13 @@ func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err er
 			at = next
 			continue
 		}
-		// The gateway already refuses inference once the budget is spent, but agents retry for minutes.
+		// The gateway already refuses inference once a limit is reached, but agents retry for minutes.
 		if !stopped {
 			cur, err := a.Store.GetRun(ctx, r.ID)
 			if err != nil {
 				return 0, err
 			}
-			if budgetSpent(cur) {
+			if spent(cur) != "" {
 				if err := a.stop(ctx, c); err != nil {
 					return 0, err
 				}
@@ -307,8 +307,8 @@ func (a *Activities) outcome(ctx context.Context, id uuid.UUID, exit int) (Outco
 	}
 	reported, reportedFailure := harness.ReportedFailure(message)
 	switch {
-	case budgetSpent(r) && (final == nil || final.Failed):
-		return failed("token budget exhausted"), nil
+	case spent(r) != "" && (final == nil || final.Failed):
+		return failed(spent(r)), nil
 	case final == nil:
 		return failed(fmt.Sprintf("agent exited %d without a result", exit)), nil
 	case final.Failed && strings.HasPrefix(final.Error, "error_max_turns"):
@@ -323,7 +323,7 @@ func (a *Activities) outcome(ctx context.Context, id uuid.UUID, exit int) (Outco
 	return Outcome{run.StatusSucceeded, "agent finished"}, nil
 }
 
-func budgetSpent(r store.Run) bool { return r.TokensUsed >= r.Spec.Limits.TokenBudget }
+func spent(r store.Run) string { return r.Spec.Limits.Spent(r.TokensUsed, r.CostUSD) }
 
 // StopAgent ends the agent's processes: TERM first, KILL after the grace period.
 func (a *Activities) StopAgent(ctx context.Context, id uuid.UUID) error {

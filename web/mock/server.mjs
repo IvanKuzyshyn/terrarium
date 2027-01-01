@@ -97,7 +97,7 @@ const stepsOf = (r) => (r.harness === "codex" ? codexSteps() : claudeSteps(r));
 function addUsage(r) {
   r.tokens_used += 2000;
   r.cost_usd = Math.round((r.cost_usd + 0.006) * 1e6) / 1e6;
-  // Pretend this model is missing from the price table.
+  // Pretend that a response broke off without reporting its usage.
   if (r.model === "experimental-preview") r.cost_complete = false;
 }
 
@@ -284,7 +284,7 @@ const REPOS = ["acme/payments", "acme/web", undefined, "octo/cli"];
 const FAILURES = [
   'provisioning failed: git clone exited 128: remote: {"error":"route not allowed"}',
   "token budget exhausted",
-  "timed out after 4h0m0s",
+  "timed out after 30m0s",
 ];
 
 function seedPast(i) {

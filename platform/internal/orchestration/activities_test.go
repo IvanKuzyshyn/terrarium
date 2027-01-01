@@ -269,17 +269,33 @@ func TestRunAgentSandboxLost(t *testing.T) {
 	g.Expect(e.runAgent(t, id)).To(Equal(failed("sandbox lost")))
 }
 
-func TestRunAgentTokenBudget(t *testing.T) {
+func TestRunAgentSpendingLimits(t *testing.T) {
 	t.Parallel()
-	g := NewWithT(t)
-	e := newEnv(t)
-	e.agentRuns(testutil.Program{testutil.Line(testutil.ClaudeInit), testutil.WaitSignal(false)})
-	id := e.provisioned(t, testutil.Spec(run.HarnessClaude))
-	_, err := e.st.AddUsage(t.Context(), id, 1_000_000, 0, true)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(e.runAgent(t, id)).To(Equal(failed("token budget exhausted")))
-	cmd, _ := e.fleet.Command(id, agentCommand)
-	g.Expect(cmd.Signals).To(Equal([]string{"TERM"}))
+	for name, c := range map[string]struct {
+		tokens int64
+		cost   float64
+		limit  float64
+		reason string
+	}{
+		"tokens":                     {1_000_000, 0, 2, "token budget exhausted"},
+		"cost":                       {1, 2, 2, "cost limit of $2.00 reached"},
+		"created before cost limits": {0, 0, 0, "no cost limit set: created before cost limits existed, start a new run"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			e := newEnv(t)
+			e.agentRuns(testutil.Program{testutil.Line(testutil.ClaudeInit), testutil.WaitSignal(false)})
+			spec := testutil.Spec(run.HarnessClaude)
+			spec.Limits.CostUSD = c.limit
+			id := e.provisioned(t, spec)
+			_, err := e.st.AddUsage(t.Context(), id, c.tokens, c.cost, true)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(e.runAgent(t, id)).To(Equal(failed(c.reason)))
+			cmd, _ := e.fleet.Command(id, agentCommand)
+			g.Expect(cmd.Signals).To(Equal([]string{"TERM"}))
+		})
+	}
 }
 
 func TestStopAgent(t *testing.T) {

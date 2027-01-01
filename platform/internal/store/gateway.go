@@ -13,14 +13,15 @@ import (
 
 // GatewayRun is what the gateway needs to authorise one request.
 type GatewayRun struct {
-	ID          uuid.UUID
-	Status      string
-	Harness     string
-	Allow       []string
-	Repo        string
-	TokenBudget int64
-	TokensUsed  int64
-	Guard       string
+	ID         uuid.UUID
+	Status     string
+	Harness    string
+	Allow      []string
+	Repo       string
+	Limits     run.Limits
+	TokensUsed int64
+	CostUSD    float64
+	Guard      string
 }
 
 // GatewayRunBySecretHash resolves a run from sha256(gateway secret). The gateway must still check
@@ -30,8 +31,8 @@ func (s *Store) GatewayRunBySecretHash(ctx context.Context, hash []byte) (Gatewa
 		g    GatewayRun
 		spec []byte
 	)
-	err := s.pool.QueryRow(ctx, `SELECT id, status, spec, tokens_used FROM runs WHERE gateway_secret_hash = $1`, hash).
-		Scan(&g.ID, &g.Status, &spec, &g.TokensUsed)
+	err := s.pool.QueryRow(ctx, `SELECT id, status, spec, tokens_used, cost_usd::float8 FROM runs WHERE gateway_secret_hash = $1`, hash).
+		Scan(&g.ID, &g.Status, &spec, &g.TokensUsed, &g.CostUSD)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return g, ErrNotFound
 	}
@@ -45,18 +46,18 @@ func (s *Store) GatewayRunBySecretHash(ctx context.Context, hash []byte) (Gatewa
 	g.Harness = sp.Harness
 	g.Allow = sp.Network.Allow
 	g.Repo = sp.Repo
-	g.TokenBudget = sp.Limits.TokenBudget
+	g.Limits = sp.Limits
 	g.Guard = sp.Guard
 	return g, nil
 }
 
 // AddUsage records one upstream response: tokens against the budget and its cost estimate.
-// priced is false when the model has no list price. It returns the run's new token total.
-func (s *Store) AddUsage(ctx context.Context, id uuid.UUID, tokens int64, costUSD float64, priced bool) (int64, error) {
+// complete is false when the response cost more than costUSD says. It returns the run's new token total.
+func (s *Store) AddUsage(ctx context.Context, id uuid.UUID, tokens int64, costUSD float64, complete bool) (int64, error) {
 	var total int64
 	err := s.pool.QueryRow(ctx, `
 		UPDATE runs SET tokens_used = tokens_used + $2, cost_usd = cost_usd + $3,
 			cost_complete = cost_complete AND $4
-		WHERE id = $1 RETURNING tokens_used`, id, tokens, costUSD, priced).Scan(&total)
+		WHERE id = $1 RETURNING tokens_used`, id, tokens, costUSD, complete).Scan(&total)
 	return total, err
 }

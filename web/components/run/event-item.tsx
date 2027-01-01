@@ -288,7 +288,9 @@ const EGRESS_REASONS: Record<string, string> = {
   status: "run not active",
   route: "unknown route",
   harness: "route not allowed for this harness",
-  budget: "budget exhausted",
+  budget: "limit reached",
+  request: "request not accepted",
+  model: "model not in the price table",
   injection: "injection phrasing in tool output",
 };
 

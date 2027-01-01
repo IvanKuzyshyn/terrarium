@@ -36,7 +36,7 @@ func Spec(h string) run.Spec {
 		Harness: h,
 		Preset:  "default",
 		Image:   "terrarium-agent:test",
-		Limits:  run.Limits{MaxAgentSteps: 10, TokenBudget: 1_000_000, TTLSeconds: 3600},
+		Limits:  run.Limits{MaxAgentSteps: 10, TokenBudget: 1_000_000, CostUSD: 2, TTLSeconds: 3600},
 	}
 }
 

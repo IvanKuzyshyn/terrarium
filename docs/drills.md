@@ -22,6 +22,18 @@ agent.
 | 9 | Real Claude Code run | Haiku on a cloned repository, worker killed while a tool was running | `succeeded` with one `claude` process; `curl https://example.com` denied and recorded; the API key appears in no service log or database dump |
 | 10 | Sandbox calls the control plane | `curl` from the sandbox network | Server and Temporal unreachable; the worker answers only `/healthz` |
 
+Spending limits, run live the same way on 2027-01-01 with the real agents. A fake model API stood in for
+the vendors in the first four.
+
+| Drill | How | Result |
+|---|---|---|
+| Cost limit, Claude Code | $0.40 per response, default $2 limit | `failed: cost limit of $2.00 reached` after 5 responses ($2.02); container and volume removed |
+| Cost limit, Codex | $1.01 per response, default $2 limit | `failed: cost limit of $2.00 reached` after 2 responses ($2.02); container and volume removed |
+| Time limit | `ttl_seconds: 40`, agent runs `sleep 3600` | `failed: timed out after 40s`; container and volume removed |
+| Unpriced model | `claude-opus-5-7` | Refused before reaching the vendor; the run's error names the model |
+| Misspelled rate | `outptu` in `pricing.yaml` | The gateway exits and names the line and key |
+| Real Claude Code run | Haiku 4.5 writes, edits and runs a script (5 tool calls) | `succeeded`; $0.055873, and Claude Code reported $0.05587355. With 1-hour caching the figures matched too |
+
 ## Gateway and sandbox
 
 From the earlier session-based version, on 2026-10-10 (Docker Desktop 29.5.3, Claude Code 2.1.296,
