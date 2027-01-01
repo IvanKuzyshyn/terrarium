@@ -94,7 +94,8 @@ A rejected result says what is wrong: fix it and submit again. The last accepted
 // resultReminder goes into the system prompt. Models treat the guide, which is a memory file, as
 // background, and may answer a simple question without looking at it.
 const resultReminder = "Before you finish, always submit the result of this run with the submit-result command, " +
-	"as your user-level instructions describe. Without it the run counts as failed."
+	"as your user-level instructions describe, also if it failed or you need to ask the user something (needs_input). " +
+	"Without it the run counts as failed."
 
 // agentGuide is the harness's user-level memory file (CLAUDE.md / AGENTS.md): how to submit
 // the result and, for runs with a repository, how to publish work within what the gateway

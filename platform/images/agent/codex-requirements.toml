@@ -1,0 +1,8 @@
+# Managed hooks run without the user's approval, which nobody could give here.
+[hooks]
+managed_dir = "/usr/local/bin"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/usr/local/bin/submit-result stop-hook"

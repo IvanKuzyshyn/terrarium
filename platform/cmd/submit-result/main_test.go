@@ -10,13 +10,31 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+func TestStopHook(t *testing.T) {
+	g := NewWithT(t)
+	path := filepath.Join(t.TempDir(), "result.json")
+	hook := func(in string) string {
+		var out bytes.Buffer
+		cmd := rootCmd(path)
+		cmd.SetArgs([]string{"stop-hook"})
+		cmd.SetIn(strings.NewReader(in))
+		cmd.SetOut(&out)
+		g.Expect(cmd.Execute()).To(Succeed())
+		return out.String()
+	}
+	g.Expect(hook(`{"stop_hook_active":false}`)).To(And(ContainSubstring(`"decision":"block"`), ContainSubstring("needs_input")))
+	g.Expect(hook(`{"stop_hook_active":true}`)).To(BeEmpty(), "asked only once")
+	g.Expect(os.WriteFile(path, []byte("{}"), 0o600)).To(Succeed())
+	g.Expect(hook(`{"stop_hook_active":false}`)).To(BeEmpty(), "submitted")
+}
+
 func TestSubmit(t *testing.T) {
 	g := NewWithT(t)
 	path := filepath.Join(t.TempDir(), "sub", "result.json")
 	submit := func(in string) (string, error) {
 		var out bytes.Buffer
 		cmd := rootCmd(path)
-		cmd.SetArgs(nil)
+		cmd.SetArgs([]string{})
 		cmd.SetIn(strings.NewReader(in))
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)

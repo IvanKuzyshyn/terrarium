@@ -46,6 +46,7 @@ RUN userdel --remove node \
  && install -d -o agent -g agent /home/agent/work
 
 COPY images/agent/managed-settings.json /etc/claude-code/managed-settings.json
+COPY images/agent/codex-requirements.toml /etc/codex/requirements.toml
 COPY --from=build /out/ /usr/local/bin/
 
 USER agent

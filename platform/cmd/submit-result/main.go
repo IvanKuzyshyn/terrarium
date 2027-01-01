@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -44,7 +45,35 @@ func rootCmd(path string) *cobra.Command {
 		},
 	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
+	cmd.AddCommand(stopHookCmd(path))
 	return cmd
+}
+
+// stopHookCmd is what Claude Code and Codex run when the agent wants to finish. Models forget to submit,
+// above all when they end with a question, so an agent without a result is sent back once. Only once: an
+// agent that still does not submit would otherwise go on until a limit of the run stops it.
+func stopHookCmd(path string) *cobra.Command {
+	return &cobra.Command{
+		Use:    "stop-hook",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var in struct {
+				Again bool `json:"stop_hook_active"`
+			}
+			if err := json.NewDecoder(cmd.InOrStdin()).Decode(&in); err != nil {
+				return err
+			}
+			if _, err := os.Stat(path); err == nil || in.Again {
+				return nil
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{
+				"decision": "block",
+				"reason": "You have not submitted a result, so this run would count as failed. Submit one now, with status needs_input if " +
+					"you have a question for the user.\n\n" + run.ResultFormat,
+			})
+		},
+	}
 }
 
 // write replaces the file in one step, so a stopped agent never leaves half a result.
