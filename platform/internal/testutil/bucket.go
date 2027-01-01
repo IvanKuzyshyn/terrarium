@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"io/fs"
 	"iter"
 	"maps"
 	"slices"
@@ -15,6 +16,8 @@ import (
 type Bucket struct {
 	// PutErr, if set, is consulted after an upload has been read and before it is stored.
 	PutErr func() error
+	// GetErr, if set, fails every download.
+	GetErr error
 
 	mu      sync.Mutex
 	objects map[string][]byte
@@ -34,7 +37,14 @@ func (b *Bucket) Put(_ context.Context, key string, content io.ReadSeeker, _ []b
 func (b *Bucket) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return io.NopCloser(bytes.NewReader(b.objects[key])), nil
+	if b.GetErr != nil {
+		return nil, b.GetErr
+	}
+	data, ok := b.objects[key]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 func (b *Bucket) Delete(_ context.Context, key string) error {

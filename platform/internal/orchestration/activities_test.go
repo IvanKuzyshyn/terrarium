@@ -45,7 +45,11 @@ func newEnv(t *testing.T) env {
 	fleet := testutil.NewFleet()
 	bucket := &testutil.Bucket{}
 	homes := t.TempDir()
-	fleet.Home = func(id uuid.UUID) string { return filepath.Join(homes, id.String()) }
+	fleet.Home = func(id uuid.UUID) string {
+		home := filepath.Join(homes, id.String())
+		_ = os.Mkdir(home, 0o755)
+		return home
+	}
 	return env{st: st, fleet: fleet, bucket: bucket, a: &Activities{
 		Store:        st,
 		Sandboxes:    fleet,

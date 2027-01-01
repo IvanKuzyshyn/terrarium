@@ -377,7 +377,10 @@ func (c *Client) PutSnapshot(ctx context.Context, archive io.Reader) error {
 	if _, err := c.box(ctx); err != nil {
 		return err
 	}
-	return snapshot.Extract(c.f.Home(c.id), archive, snapshot.MaxBytes)
+	if err := snapshot.Extract(c.f.Home(c.id), archive, snapshot.MaxBytes); err != nil {
+		return fmt.Errorf("%w: %w", sandboxclient.ErrRefused, err)
+	}
+	return nil
 }
 
 func (c *Client) StartCommand(ctx context.Context, req sandboxclient.CommandRequest) (sandboxclient.Command, error) {

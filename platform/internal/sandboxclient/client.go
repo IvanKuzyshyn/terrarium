@@ -23,6 +23,8 @@ var (
 	ErrUnreadable = errors.New("unreadable file")
 	// ErrExited is returned by Signal when the command has already exited.
 	ErrExited = errors.New("command exited")
+	// ErrRefused is returned by PutSnapshot for an archive that cannot be unpacked completely.
+	ErrRefused = errors.New("archive refused")
 )
 
 // Command states.
@@ -114,14 +116,19 @@ func (c *Client) GetSnapshot(ctx context.Context) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-// PutSnapshot replaces the sandbox's workspace and transcripts with those of a tar archive.
+// PutSnapshot replaces the sandbox's workspace and transcripts with those of a tar archive. After
+// an error their content is incomplete.
 func (c *Client) PutSnapshot(ctx context.Context, archive io.Reader) error {
 	resp, err := c.streaming().do(ctx, http.MethodPut, "/snapshot", nil, archive)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	return expect(resp, http.StatusNoContent)
+	err = expect(resp, http.StatusNoContent)
+	if resp.StatusCode == http.StatusBadRequest {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	return err
 }
 
 // streaming returns a client whose requests are limited by their context only.

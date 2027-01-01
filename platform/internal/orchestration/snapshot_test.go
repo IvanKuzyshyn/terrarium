@@ -96,7 +96,7 @@ func TestSnapshotMissing(t *testing.T) {
 			g.Expect(e.snapshot(t, id)).To(Equal(store.Snapshot{Status: store.SnapshotMissing, Reason: c.reason}))
 			g.Expect(e.bucket.All()).To(BeEmpty())
 			g.Expect(testutil.MustRun(t, e.st, id).Status).To(Equal(run.StatusSucceeded))
-			g.Expect(e.do(t.Context(), e.a.RestoreSnapshot, nil, id, id)).To(MatchError(ContainSubstring("the run has no snapshot")))
+			g.Expect(e.do(t.Context(), e.a.RestoreSnapshot, nil, id, id)).To(MatchError(ContainSubstring("the earlier run has no snapshot: " + c.reason)))
 		})
 	}
 
