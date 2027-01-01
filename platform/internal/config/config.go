@@ -36,14 +36,14 @@ type Gateway struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
 	Addr        string `env:"TERRARIUM_GATEWAY_ADDR" envDefault:":8080"`
 	ProxyAddr   string `env:"TERRARIUM_GATEWAY_PROXY_ADDR" envDefault:":3128"`
-	// File holding the Claude Max OAuth token from `claude setup-token`.
-	ClaudeTokenFile string `env:"TERRARIUM_CLAUDE_TOKEN_FILE" envDefault:"/run/secrets/claude_oauth_token"`
-	// Codex auth.json from a login dedicated to the gateway. Read-write: the gateway is its only refresher.
-	CodexAuthFile string `env:"TERRARIUM_CODEX_AUTH_FILE" envDefault:"/var/lib/terrarium/codex/auth.json"`
+	// Files holding the model API keys. Each is optional: without it, only that provider's harness
+	// is refused.
+	AnthropicKeyFile string `env:"TERRARIUM_ANTHROPIC_API_KEY_FILE" envDefault:"/run/secrets/anthropic_api_key"`
+	OpenAIKeyFile    string `env:"TERRARIUM_OPENAI_API_KEY_FILE" envDefault:"/run/secrets/openai_api_key"`
 	// File holding the GitHub token pushes and PRs are made with. Optional: without it public repos
 	// still clone, but pushes and PRs are refused.
 	GitHubTokenFile string `env:"TERRARIUM_GITHUB_TOKEN_FILE" envDefault:"/run/secrets/github_token"`
-	// List prices for the API-equivalent cost estimate.
+	// List prices for the cost estimate.
 	PricingFile string `env:"TERRARIUM_PRICING_FILE" envDefault:"/etc/terrarium/pricing.yaml"`
 }
 

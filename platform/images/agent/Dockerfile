@@ -1,5 +1,5 @@
 # Sandbox image: Claude Code, Codex and sandboxd. Build context: platform/. The harness versions
-# come from mise.toml (the same pins as the host CLIs): `mise run image-agent`.
+# come from mise.toml: `mise run image-agent`.
 
 FROM golang:1.27-bookworm AS sandboxd
 WORKDIR /src

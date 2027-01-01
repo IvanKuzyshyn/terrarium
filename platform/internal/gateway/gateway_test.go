@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -32,9 +31,8 @@ import (
 )
 
 const (
-	realClaudeToken  = "real-claude-token-SECRET"
-	realCodexRefresh = "real-codex-refresh-SECRET"
-	realAccountID    = "acct-real-SECRET"
+	realAnthropicKey = "real-anthropic-key-SECRET"
+	realOpenAIKey    = "real-openai-key-SECRET"
 )
 
 func TestMain(m *testing.M) {
@@ -134,13 +132,10 @@ type env struct {
 	gw        *Gateway
 	inference *httptest.Server
 	proxy     *httptest.Server
-	authFile  string
 
 	anthropic atomic.Pointer[http.HandlerFunc]
-	codex     atomic.Pointer[http.HandlerFunc]
-	refresh   atomic.Pointer[http.HandlerFunc]
+	openai    atomic.Pointer[http.HandlerFunc]
 	upstreamN atomic.Int64
-	refreshN  atomic.Int64
 }
 
 func delegate(p *atomic.Pointer[http.HandlerFunc], n *atomic.Int64) http.Handler {
@@ -156,71 +151,47 @@ func delegate(p *atomic.Pointer[http.HandlerFunc], n *atomic.Int64) http.Handler
 }
 
 func (e *env) setAnthropic(h http.HandlerFunc) { e.anthropic.Store(&h) }
-func (e *env) setCodex(h http.HandlerFunc)     { e.codex.Store(&h) }
-func (e *env) setRefresh(h http.HandlerFunc)   { e.refresh.Store(&h) }
+func (e *env) setOpenAI(h http.HandlerFunc)    { e.openai.Store(&h) }
 
-func fakeJWT(claims map[string]any) string {
-	b, _ := json.Marshal(claims)
-	enc := base64.RawURLEncoding
-	return enc.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + enc.EncodeToString(b) + ".sig"
-}
-
-func realAccess(name string, exp time.Time) string {
-	return fakeJWT(map[string]any{"exp": exp.Unix(), "n": name})
-}
-
-func writeAuthFile(t *testing.T, path, access string) {
+func writeKey(t *testing.T, path, key string) {
 	t.Helper()
-	doc := map[string]any{
-		"auth_mode":      "chatgpt",
-		"OPENAI_API_KEY": nil,
-		"last_refresh":   "2026-01-01T00:00:00Z",
-		"unknown_top":    map[string]any{"keep": true},
-		"tokens": map[string]any{
-			"id_token":      "old-id-token",
-			"access_token":  access,
-			"refresh_token": realCodexRefresh,
-			"account_id":    realAccountID,
-			"unknown_tok":   "keep-me",
-		},
-	}
-	b, _ := json.Marshal(doc)
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(key), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func newEnv(t *testing.T, st Store, codexAccess string) *env {
+// newEnv configures both API keys. Tests for missing keys use newEnvKeys.
+func newEnv(t *testing.T, st Store) *env {
+	t.Helper()
+	return newEnvKeys(t, st, "  "+realAnthropicKey+"\n", realOpenAIKey)
+}
+
+// newEnvKeys writes the given key files. An empty key leaves an empty file, which is what an unset
+// compose secret looks like.
+func newEnvKeys(t *testing.T, st Store, anthropicKey, openaiKey string) *env {
 	t.Helper()
 	e := &env{t: t}
 	if fs, ok := st.(*fakeStore); ok {
 		e.st = fs
 	}
 	anthropic := httptest.NewServer(delegate(&e.anthropic, &e.upstreamN))
-	codex := httptest.NewServer(delegate(&e.codex, &e.upstreamN))
-	refresh := httptest.NewServer(delegate(&e.refresh, &e.refreshN))
+	openai := httptest.NewServer(delegate(&e.openai, &e.upstreamN))
 	t.Cleanup(anthropic.Close)
-	t.Cleanup(codex.Close)
-	t.Cleanup(refresh.Close)
+	t.Cleanup(openai.Close)
 
 	dir := t.TempDir()
-	claudeFile := filepath.Join(dir, "claude_token")
-	if err := os.WriteFile(claudeFile, []byte("  "+realClaudeToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e.authFile = filepath.Join(dir, "auth.json")
-	if codexAccess != "" {
-		writeAuthFile(t, e.authFile, codexAccess)
-	}
+	anthropicFile := filepath.Join(dir, "anthropic_api_key")
+	openaiFile := filepath.Join(dir, "openai_api_key")
+	writeKey(t, anthropicFile, anthropicKey)
+	writeKey(t, openaiFile, openaiKey)
 
 	echo := echoServer(t)
 	e.gw = &Gateway{
 		Store:            st,
-		ClaudeTokenFile:  claudeFile,
-		CodexAuthFile:    e.authFile,
+		AnthropicKeyFile: anthropicFile,
+		OpenAIKeyFile:    openaiFile,
 		AnthropicBaseURL: anthropic.URL,
-		CodexBaseURL:     codex.URL + "/backend-api/codex",
-		CodexRefreshURL:  refresh.URL + "/oauth/token",
+		OpenAIBaseURL:    openai.URL + "/v1",
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == "example.test:443" {
 				addr = echo
@@ -290,14 +261,13 @@ func assertNoSecrets(t *testing.T, r resp, extra ...string) {
 	for k, v := range r.header {
 		all += k + strings.Join(v, ",")
 	}
-	for _, s := range append([]string{realClaudeToken, realCodexRefresh, realAccountID}, extra...) {
+	for _, s := range append([]string{realAnthropicKey, realOpenAIKey}, extra...) {
 		// Assert on a bool so a failure never prints the secret.
 		g.Expect(strings.Contains(all, s)).To(BeFalse(), "response leaks a real credential")
 	}
 }
 
-func claudeBearer(secret string) string { return "Bearer " + credentials.ClaudeToken(secret) }
-func codexBearer(secret string) string  { return "Bearer " + credentials.CodexAccessToken(secret) }
+func bearer(secret string) string { return "Bearer " + credentials.Placeholder(secret) }
 
 // waitFor polls because usage is reported when the proxy closes the upstream body, which can
 // happen just after the client has read the last byte.
@@ -308,28 +278,48 @@ func waitFor(t *testing.T, cond func() bool) {
 
 func TestHealthz(t *testing.T) {
 	g := NewWithT(t)
-	e := newEnv(t, newFakeStore(), "")
+	e := newEnv(t, newFakeStore())
 	r := e.do("GET", "/healthz", "", "")
 	g.Expect(r.status).To(Equal(200))
 	g.Expect(strings.TrimSpace(r.body)).To(Equal(`{"ok":true}`))
 }
 
+// clientCredentials are headers a sandbox could send to act as someone else upstream.
+func clientCredentials() []string {
+	var hdr []string
+	for _, h := range clientCredentialHeaders {
+		if h != "Authorization" { // carries the placeholder
+			hdr = append(hdr, h, "client-supplied")
+		}
+	}
+	return hdr
+}
+
+// assertNoClientCredentials checks that of all credential headers only the one the gateway sets
+// reached the upstream.
+func assertNoClientCredentials(t *testing.T, r *http.Request, set string) {
+	t.Helper()
+	for _, h := range clientCredentialHeaders {
+		if h != set && r.Header.Get(h) != "" {
+			t.Errorf("%s forwarded", h)
+		}
+	}
+}
+
 func TestClaudeSwapAndJSONUsage(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	e := newEnv(t, st, "")
+	e := newEnv(t, st)
 	secret, id := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/messages" || r.URL.RawQuery != "beta=true" {
 			t.Errorf("upstream got %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
-		if r.Header.Get("Authorization") != "Bearer "+realClaudeToken {
-			t.Error("upstream did not get the real token")
+		if r.Header.Get("X-Api-Key") != realAnthropicKey {
+			t.Error("upstream did not get the real key")
 		}
-		if r.Header.Get("X-Api-Key") != "" {
-			t.Error("X-Api-Key forwarded")
-		}
-		if r.Header.Get("anthropic-beta") != "oauth-2025-04-20,x" {
+		assertNoClientCredentials(t, r, "X-Api-Key")
+		if r.Header.Get("anthropic-beta") != "a,b" {
 			t.Errorf("anthropic-beta = %q", r.Header.Get("anthropic-beta"))
 		}
 		b, _ := io.ReadAll(r.Body)
@@ -339,8 +329,8 @@ func TestClaudeSwapAndJSONUsage(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"type":"message","usage":{"input_tokens":7,"cache_creation_input_tokens":3,"cache_read_input_tokens":100,"output_tokens":5}}`)
 	})
-	r := e.do("POST", "/anthropic/v1/messages?beta=true", claudeBearer(secret), `{"model":"m"}`,
-		"anthropic-beta", "oauth-2025-04-20,x", "X-Api-Key", "sk-ant-bogus")
+	r := e.do("POST", "/anthropic/v1/messages?beta=true", bearer(secret), `{"model":"m"}`,
+		append([]string{"anthropic-beta", "a,b"}, clientCredentials()...)...)
 	g.Expect(r.status).To(Equal(200), "body: %s", r.body)
 	assertNoSecrets(t, r)
 	waitFor(t, func() bool { return st.used(id) == 15 })
@@ -353,7 +343,7 @@ func TestClaudeSwapAndJSONUsage(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"input_tokens":42}`)
 	})
-	g.Expect(e.do("POST", "/anthropic/v1/messages/count_tokens", claudeBearer(secret), `{}`).status).To(Equal(200), "count_tokens status")
+	g.Expect(e.do("POST", "/anthropic/v1/messages/count_tokens", bearer(secret), `{}`).status).To(Equal(200), "count_tokens status")
 	time.Sleep(50 * time.Millisecond)
 	g.Expect(st.used(id)).To(Equal(int64(15)), "count_tokens changed usage")
 }
@@ -361,7 +351,7 @@ func TestClaudeSwapAndJSONUsage(t *testing.T) {
 func TestClaudeSSEUsage(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	e := newEnv(t, st, "")
+	e := newEnv(t, st)
 	secret, id := st.add(session.HarnessClaude, session.StatusIdle, 1000, 0)
 	stream := "event: message_start\n" +
 		`data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":999,"output_tokens":1}}}` + "\r\n\r\n" +
@@ -378,7 +368,7 @@ func TestClaudeSSEUsage(t *testing.T) {
 			io.WriteString(w, stream[i:min(i+7, len(stream))])
 		}
 	})
-	r := e.do("POST", "/anthropic/v1/messages", claudeBearer(secret), `{}`)
+	r := e.do("POST", "/anthropic/v1/messages", bearer(secret), `{}`)
 	g.Expect(r.status).To(Equal(200))
 	// Compare as a bool: the stream holds a line longer than maxSSELine, too large to print.
 	g.Expect(r.body == stream).To(BeTrue(), "stream altered: len %d want %d", len(r.body), len(stream))
@@ -388,7 +378,7 @@ func TestClaudeSSEUsage(t *testing.T) {
 func TestSSEIsNotBuffered(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	e := newEnv(t, st, "")
+	e := newEnv(t, st)
 	secret, _ := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
 	release := make(chan struct{})
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +389,7 @@ func TestSSEIsNotBuffered(t *testing.T) {
 		io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
 	})
 	req, _ := http.NewRequest("POST", e.inference.URL+"/anthropic/v1/messages", strings.NewReader("{}"))
-	req.Header.Set("Authorization", claudeBearer(secret))
+	req.Header.Set("Authorization", bearer(secret))
 	r, err := http.DefaultClient.Do(req)
 	g.Expect(err).NotTo(HaveOccurred())
 	defer r.Body.Close()
@@ -412,50 +402,50 @@ func TestSSEIsNotBuffered(t *testing.T) {
 	close(release)
 }
 
-func TestCodexSwapAndSSEUsage(t *testing.T) {
+func TestCodexSwapAndUsage(t *testing.T) {
 	st := newFakeStore()
-	access := realAccess("a1", time.Now().Add(10*24*time.Hour))
-	e := newEnv(t, st, access)
-	secret, id := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+access || r.Header.Get("ChatGPT-Account-ID") != realAccountID {
-			t.Error("upstream did not get the real codex credentials")
-		}
-		switch r.Method + " " + r.URL.Path {
-		case "GET /backend-api/codex/models":
-			if r.URL.RawQuery != "client_version=0.162.1" {
-				t.Errorf("query %q", r.URL.RawQuery)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"models":[]}`)
-		case "POST /backend-api/codex/responses":
-			b, _ := io.ReadAll(r.Body)
-			if string(b) != `{"input":"hi"}` {
-				t.Errorf("body %q", b)
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\"}\n\n")
-			io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11250,\"input_tokens_details\":{\"cached_tokens\":9600},\"output_tokens\":5}}}\n\n")
-		default:
-			t.Errorf("unexpected upstream %s %s", r.Method, r.URL.Path)
-		}
-	})
-	g := NewWithT(t)
-	r := e.do("GET", "/openai/models?client_version=0.162.1", codexBearer(secret), "", "ChatGPT-Account-ID", credentials.CodexAccountID)
-	g.Expect(r.status).To(Equal(200), "models: %s", r.body)
-	assertNoSecrets(t, r, access)
-	r = e.do("POST", "/openai/responses", codexBearer(secret), `{"input":"hi"}`, "ChatGPT-Account-ID", credentials.CodexAccountID)
-	g.Expect(r.status).To(Equal(200), "responses: %s", r.body)
-	assertNoSecrets(t, r, access)
-	waitFor(t, func() bool { return st.used(id) == 1655 })
+	e := newEnv(t, st)
+	usage := `"usage":{"input_tokens":11250,"input_tokens_details":{"cached_tokens":9600,"cache_write_tokens":1000},"output_tokens":5}`
+	for _, c := range []struct{ name, contentType, body string }{
+		{"completed", "text/event-stream", "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"usage\":null}}\n\n" +
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{" + usage + "}}\n\n"},
+		{"incomplete", "text/event-stream", "data: {\"type\":\"response.incomplete\",\"response\":{" + usage + "}}\n\n"},
+		{"failed", "text/event-stream", "data: {\"type\":\"response.failed\",\"response\":{" + usage + "}}\n\n"},
+		{"not streamed", "application/json", `{"object":"response","status":"completed",` + usage + `}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := NewWithT(t)
+			secret, id := st.add(session.HarnessCodex, session.StatusRunning, 10000, 0)
+			e.setOpenAI(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.URL.Path != "/v1/responses" {
+					t.Errorf("unexpected upstream %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("Authorization") != "Bearer "+realOpenAIKey {
+					t.Error("upstream did not get the real key")
+				}
+				assertNoClientCredentials(t, r, "Authorization")
+				b, _ := io.ReadAll(r.Body)
+				if string(b) != `{"input":"hi"}` {
+					t.Errorf("body %q", b)
+				}
+				w.Header().Set("Content-Type", c.contentType)
+				io.WriteString(w, c.body)
+			})
+			r := e.do("POST", "/openai/responses", bearer(secret), `{"input":"hi"}`, clientCredentials()...)
+			g.Expect(r.status).To(Equal(200), "body: %s", r.body)
+			g.Expect(r.body).To(Equal(c.body), "response altered")
+			assertNoSecrets(t, r)
+			waitFor(t, func() bool { return st.used(id) == 1655 })
+		})
+	}
 }
 
 func TestDenials(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	e := newEnv(t, st, realAccess("a1", time.Now().Add(240*time.Hour)))
+	e := newEnv(t, st)
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) { t.Errorf("upstream reached: %s", r.URL.Path) })
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) { t.Errorf("upstream reached: %s", r.URL.Path) })
+	e.setOpenAI(func(w http.ResponseWriter, r *http.Request) { t.Errorf("upstream reached: %s", r.URL.Path) })
 	claude, claudeID := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
 	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
 	stopped, stoppedID := st.add(session.HarnessClaude, session.StatusStopped, 1000, 0)
@@ -464,27 +454,40 @@ func TestDenials(t *testing.T) {
 	cases := []struct {
 		name, method, path, auth string
 	}{
-		{"unknown secret", "POST", "/anthropic/v1/messages", claudeBearer(credentials.NewSecret())},
-		{"foreign bearer", "POST", "/anthropic/v1/messages", "Bearer sk-ant-oat01-somethingelse"},
+		{"unknown secret", "POST", "/anthropic/v1/messages", bearer(credentials.NewSecret())},
+		{"foreign bearer", "POST", "/anthropic/v1/messages", "Bearer sk-ant-api03-somethingelse"},
 		{"no auth", "POST", "/anthropic/v1/messages", ""},
-		{"non-live stopped", "POST", "/anthropic/v1/messages", claudeBearer(stopped)},
-		{"non-live provisioning", "POST", "/anthropic/v1/messages", claudeBearer(prov)},
-		{"claude session on codex route", "POST", "/openai/responses", claudeBearer(claude)},
-		{"codex session on claude route", "POST", "/anthropic/v1/messages", codexBearer(codex)},
-		{"unknown route", "GET", "/anthropic/api/oauth/profile", claudeBearer(claude)},
-		{"create api key", "POST", "/anthropic/api/oauth/claude_cli/create_api_key", claudeBearer(claude)},
-		{"wrong method", "GET", "/anthropic/v1/messages", claudeBearer(claude)},
-		{"wrong method codex", "POST", "/openai/models", codexBearer(codex)},
-		{"encoded slash", "POST", "/anthropic/v1/messages%2F..%2F..%2Fapi%2Foauth%2Fprofile", claudeBearer(claude)},
-		{"encoded char", "POST", "/anthropic/v1/m%65ssages", claudeBearer(claude)},
-		{"dot segments", "POST", "/anthropic/v1/messages/../../api/oauth/profile", claudeBearer(claude)},
-		{"dot segment to allowed", "POST", "/anthropic/v1/x/../messages", claudeBearer(claude)},
-		{"trailing slash", "POST", "/anthropic/v1/messages/", claudeBearer(claude)},
-		{"chatgpt route", "GET", "/chatgpt/api/codex/accounts/check", codexBearer(codex)},
+		{"non-live stopped", "POST", "/anthropic/v1/messages", bearer(stopped)},
+		{"non-live provisioning", "POST", "/anthropic/v1/messages", bearer(prov)},
+		{"claude session on codex route", "POST", "/openai/responses", bearer(claude)},
+		{"codex session on claude route", "POST", "/anthropic/v1/messages", bearer(codex)},
+		{"placeholder only in x-api-key", "POST", "/anthropic/v1/messages", ""},
+		{"account route", "GET", "/anthropic/api/oauth/profile", bearer(claude)},
+		{"models", "GET", "/anthropic/v1/models", bearer(claude)},
+		{"files", "GET", "/anthropic/v1/files", bearer(claude)},
+		{"batches", "POST", "/anthropic/v1/messages/batches", bearer(claude)},
+		{"admin api", "GET", "/anthropic/v1/organizations/api_keys", bearer(claude)},
+		{"wrong method", "GET", "/anthropic/v1/messages", bearer(claude)},
+		{"wrong method codex", "GET", "/openai/responses", bearer(codex)},
+		{"codex models", "GET", "/openai/models", bearer(codex)},
+		{"codex stored response", "GET", "/openai/responses/resp_1", bearer(codex)},
+		{"codex files", "GET", "/openai/files", bearer(codex)},
+		{"codex chat completions", "POST", "/openai/chat/completions", bearer(codex)},
+		{"encoded slash", "POST", "/anthropic/v1/messages%2F..%2F..%2Fv1%2Ffiles", bearer(claude)},
+		{"encoded char", "POST", "/anthropic/v1/m%65ssages", bearer(claude)},
+		{"dot segments", "POST", "/anthropic/v1/messages/../files", bearer(claude)},
+		{"dot segment to allowed", "POST", "/anthropic/v1/x/../messages", bearer(claude)},
+		{"trailing slash", "POST", "/anthropic/v1/messages/", bearer(claude)},
+		{"chatgpt route", "GET", "/chatgpt/api/codex/accounts/check", bearer(codex)},
+		{"oauth refresh", "POST", "/oauth/token", bearer(codex)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := e.do(c.method, c.path, c.auth, "{}")
+			var hdr []string
+			if c.name == "placeholder only in x-api-key" {
+				hdr = []string{"X-Api-Key", credentials.Placeholder(claude)}
+			}
+			r := e.do(c.method, c.path, c.auth, "{}", hdr...)
 			NewWithT(t).Expect(r.status).To(Equal(http.StatusForbidden), "body: %s", r.body)
 		})
 	}
@@ -504,12 +507,12 @@ func TestDenials(t *testing.T) {
 func TestBudgetExhausted(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	e := newEnv(t, st, realAccess("a1", time.Now().Add(240*time.Hour)))
+	e := newEnv(t, st)
 	claude, claudeID := st.add(session.HarnessClaude, session.StatusRunning, 100, 100)
 	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 100, 150)
 	for _, c := range []struct{ path, auth string }{
-		{"/anthropic/v1/messages", claudeBearer(claude)},
-		{"/openai/responses", codexBearer(codex)},
+		{"/anthropic/v1/messages", bearer(claude)},
+		{"/openai/responses", bearer(codex)},
 	} {
 		r := e.do("POST", c.path, c.auth, "{}")
 		g.Expect(r.status).To(Equal(http.StatusTooManyRequests), c.path)
@@ -524,248 +527,81 @@ func TestBudgetExhausted(t *testing.T) {
 func TestEventWriteFailureDoesNotFailRequest(t *testing.T) {
 	st := newFakeStore()
 	st.failApp = true
-	e := newEnv(t, st, "")
+	e := newEnv(t, st)
 	claude, _ := st.add(session.HarnessClaude, session.StatusRunning, 100, 100)
-	NewWithT(t).Expect(e.do("POST", "/anthropic/v1/messages", claudeBearer(claude), "{}").status).To(Equal(http.StatusTooManyRequests))
+	NewWithT(t).Expect(e.do("POST", "/anthropic/v1/messages", bearer(claude), "{}").status).To(Equal(http.StatusTooManyRequests))
 }
 
-func TestMissingCredentialIsPerHarness(t *testing.T) {
-	g := NewWithT(t)
-	st := newFakeStore()
-	e := newEnv(t, st, "") // no codex auth.json
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	claude, _ := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
-	g.Expect(e.do("POST", "/openai/responses", codexBearer(codex), "{}").status).To(Equal(http.StatusServiceUnavailable), "codex status")
-	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	g.Expect(e.do("POST", "/anthropic/v1/messages", claudeBearer(claude), "{}").status).To(Equal(200), "claude status")
-
-	// Credential provisioned later is picked up without restart.
-	writeAuthFile(t, e.authFile, realAccess("a1", time.Now().Add(240*time.Hour)))
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	g.Expect(e.do("POST", "/openai/responses", codexBearer(codex), "{}").status).To(Equal(200), "codex after provisioning")
-
-	// Missing Claude token: 503 for Claude only.
-	e2 := newEnv(t, st, "")
-	os.Remove(e2.gw.ClaudeTokenFile)
-	e2.gw.claude.token = "" // drop the copy loaded at startup
-	g.Expect(e2.do("POST", "/anthropic/v1/messages", claudeBearer(claude), "{}").status).To(Equal(http.StatusServiceUnavailable), "claude without token")
-}
-
-func TestOAuthTokenPlaceholder(t *testing.T) {
-	g := NewWithT(t)
-	st := newFakeStore()
-	e := newEnv(t, st, realAccess("a1", time.Now().Add(240*time.Hour)))
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	claude, _ := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
-	for _, body := range []string{
-		`{"client_id":"app_x","grant_type":"refresh_token","refresh_token":"terrarium-refresh-` + codex + `"}`,
-		"grant_type=refresh_token&refresh_token=terrarium-refresh-" + codex,
-	} {
-		r := e.do("POST", "/oauth/token", "", body)
-		g.Expect(r.status).To(Equal(200), "body: %s", r.body)
-		assertNoSecrets(t, r)
-		var got map[string]string
-		g.Expect(json.Unmarshal([]byte(r.body), &got)).To(Succeed())
-		g.Expect(got).To(HaveKeyWithValue("refresh_token", "terrarium-refresh-"+codex))
-		g.Expect(got).To(HaveKeyWithValue("access_token", credentials.CodexAccessToken(codex)))
-		g.Expect(got["id_token"]).NotTo(BeEmpty())
+func TestMissingKeyNamesTheProvider(t *testing.T) {
+	routes := map[string]struct{ harness, path string }{
+		"Anthropic": {session.HarnessClaude, "/anthropic/v1/messages"},
+		"OpenAI":    {session.HarnessCodex, "/openai/responses"},
 	}
-	g.Expect(e.refreshN.Load()).To(BeZero(), "real refresh called")
-	g.Expect(e.do("POST", "/oauth/token", "", `{"refresh_token":"terrarium-refresh-`+claude+`"}`).status).To(Equal(403), "claude session refresh")
-	g.Expect(e.do("POST", "/oauth/token", "", `{"refresh_token":"`+realCodexRefresh+`"}`).status).To(Equal(403), "foreign refresh")
-}
-
-// refreshHandler issues access tokens named r1, r2, ... and checks the request matches Codex's.
-func refreshHandler(t *testing.T, e *env, delay time.Duration) http.HandlerFunc {
-	var n atomic.Int64
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/oauth/token" || r.Header.Get("Content-Type") != "application/json" {
-			t.Errorf("refresh request %s %s %s", r.Method, r.URL.Path, r.Header.Get("Content-Type"))
-		}
-		var body map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		want := map[string]string{"client_id": codexClientID, "grant_type": "refresh_token", "refresh_token": realCodexRefresh}
-		if fmt.Sprint(body) != fmt.Sprint(want) && body["refresh_token"] != "rotated-refresh-1" {
-			t.Errorf("refresh body %v", body)
-		}
-		time.Sleep(delay)
-		i := n.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
-			"id_token":      fmt.Sprintf("new-id-%d", i),
-			"access_token":  realAccess(fmt.Sprintf("r%d", i), time.Now().Add(240*time.Hour)),
-			"refresh_token": fmt.Sprintf("rotated-refresh-%d", i),
+	for _, c := range []struct{ name, anthropic, openai string }{
+		{"only anthropic", realAnthropicKey, ""},
+		{"only openai", "", realOpenAIKey},
+		{"none", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := NewWithT(t)
+			st := newFakeStore()
+			e := newEnvKeys(t, st, c.anthropic, c.openai)
+			ok := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }
+			e.setAnthropic(ok)
+			e.setOpenAI(ok)
+			g.Expect(e.do("GET", "/healthz", "", "").status).To(Equal(200), "gateway must start without keys")
+			for provider, key := range map[string]string{"Anthropic": c.anthropic, "OpenAI": c.openai} {
+				rt := routes[provider]
+				secret, _ := st.add(rt.harness, session.StatusRunning, 1000, 0)
+				before := e.upstreamN.Load()
+				r := e.do("POST", rt.path, bearer(secret), "{}")
+				if key != "" {
+					g.Expect(r.status).To(Equal(200), provider)
+					continue
+				}
+				g.Expect(r.status).To(Equal(http.StatusBadRequest), provider)
+				g.Expect(r.body).To(ContainSubstring(provider+" API key is not configured"), provider)
+				g.Expect(e.upstreamN.Load()).To(Equal(before), "upstream reached without a key")
+			}
 		})
 	}
 }
 
-func jwtName(token string) string {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	b, _ := base64.RawURLEncoding.DecodeString(parts[1])
-	var c struct {
-		N string `json:"n"`
-	}
-	_ = json.Unmarshal(b, &c)
-	return c.N
-}
-
-// checkWriteBack asserts auth.json holds the rotated tokens (access token named wantAccess) and
-// every other field unchanged.
-func checkWriteBack(t *testing.T, path, wantAccess string) {
-	t.Helper()
-	g := NewWithT(t)
-	fi, err := os.Stat(path)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(fi.Mode().Perm()).To(Equal(os.FileMode(0o600)), "mode")
-	b, _ := os.ReadFile(path)
-	var doc struct {
-		AuthMode string          `json:"auth_mode"`
-		APIKey   json.RawMessage `json:"OPENAI_API_KEY"`
-		Unknown  map[string]any  `json:"unknown_top"`
-		LastRefr string          `json:"last_refresh"`
-		Tokens   map[string]any  `json:"tokens"`
-	}
-	g.Expect(json.Unmarshal(b, &doc)).To(Succeed())
-	g.Expect(doc.AuthMode).To(Equal("chatgpt"), "top-level fields not preserved")
-	g.Expect(string(doc.APIKey)).To(Equal("null"), "top-level fields not preserved")
-	g.Expect(doc.Unknown).To(HaveKeyWithValue("keep", true), "top-level fields not preserved")
-	g.Expect(doc.Tokens).To(HaveKeyWithValue("unknown_tok", "keep-me"), "token fields not preserved")
-	g.Expect(doc.Tokens).To(HaveKeyWithValue("account_id", realAccountID), "token fields not preserved")
-	access, _ := doc.Tokens["access_token"].(string)
-	g.Expect(jwtName(access)).To(Equal(wantAccess), "tokens not rotated")
-	g.Expect(doc.Tokens).To(HaveKeyWithValue("refresh_token", "rotated-refresh-1"), "tokens not rotated")
-	g.Expect(doc.Tokens).To(HaveKeyWithValue("id_token", "new-id-1"), "tokens not rotated")
-	g.Expect(doc.LastRefr).NotTo(Equal("2026-01-01T00:00:00Z"), "last_refresh not updated")
-	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".auth.json.tmp-*"))
-	g.Expect(matches).To(BeEmpty(), "temp files left")
-}
-
-func TestCodexProactiveRefresh(t *testing.T) {
+func TestKeyProvisionedLaterIsPickedUp(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	old := realAccess("old", time.Now().Add(30*time.Minute))
-	e := newEnv(t, st, old)
-	e.setRefresh(refreshHandler(t, e, 0))
-	var seen atomic.Value
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) {
-		seen.Store(jwtName(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
-		w.WriteHeader(200)
-	})
+	e := newEnvKeys(t, st, realAnthropicKey, "")
 	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	g.Expect(e.do("POST", "/openai/responses", codexBearer(codex), "{}").status).To(Equal(200))
-	g.Expect(e.refreshN.Load()).To(Equal(int64(1)), "refreshes")
-	g.Expect(seen.Load()).To(Equal("r1"), "upstream saw token")
-	checkWriteBack(t, e.authFile, "r1")
-	// Fresh token: no further refresh.
-	e.do("POST", "/openai/responses", codexBearer(codex), "{}")
-	g.Expect(e.refreshN.Load()).To(Equal(int64(1)), "refreshes")
+	g.Expect(e.do("POST", "/openai/responses", bearer(codex), "{}").status).To(Equal(http.StatusBadRequest))
+	writeKey(t, e.gw.OpenAIKeyFile, realOpenAIKey)
+	e.setOpenAI(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	g.Expect(e.do("POST", "/openai/responses", bearer(codex), "{}").status).To(Equal(200))
 }
 
-func TestCodexRefreshOn401Retries(t *testing.T) {
-	g := NewWithT(t)
+// OpenAI's 401 quotes the first and last characters of the key, so the body must not reach the
+// sandbox.
+func TestRejectedKeyHidesUpstreamBody(t *testing.T) {
 	st := newFakeStore()
-	old := realAccess("old", time.Now().Add(240*time.Hour))
-	e := newEnv(t, st, old)
-	e.setRefresh(refreshHandler(t, e, 0))
-	var calls atomic.Int64
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		b, _ := io.ReadAll(r.Body)
-		if string(b) != `{"input":"replay me"}` {
-			t.Errorf("body %q", b)
-		}
-		if r.Header.Get("Authorization") == "Bearer "+old {
-			http.Error(w, `{"error":"token expired"}`, http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"ok":true}`)
-	})
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	r := e.do("POST", "/openai/responses", codexBearer(codex), `{"input":"replay me"}`)
-	g.Expect(r.status).To(Equal(200))
-	g.Expect(calls.Load()).To(Equal(int64(2)), "upstream calls")
-	g.Expect(e.refreshN.Load()).To(Equal(int64(1)), "refreshes")
-	checkWriteBack(t, e.authFile, "r1")
-
-	// Refresh failure returns the original 401 and leaks nothing.
-	e.setRefresh(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"error":"invalid_grant","refresh_token":"`+realCodexRefresh+`"}`, 400)
-	})
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-	})
-	r = e.do("POST", "/openai/responses", codexBearer(codex), `{"input":"replay me"}`)
-	g.Expect(r.status).To(Equal(401))
-	assertNoSecrets(t, r, "invalid_grant", "rotated-refresh")
-}
-
-func TestCodexRefreshSingleFlight(t *testing.T) {
-	st := newFakeStore()
-	old := realAccess("old", time.Now().Add(240*time.Hour))
-	e := newEnv(t, st, old)
-	e.setRefresh(refreshHandler(t, e, 50*time.Millisecond))
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "Bearer "+old {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.WriteHeader(200)
-	})
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	const n = 10
-	var wg sync.WaitGroup
-	statuses := make(chan int, n)
-	start := make(chan struct{})
-	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			req, _ := http.NewRequest("POST", e.inference.URL+"/openai/responses", strings.NewReader("{}"))
-			req.Header.Set("Authorization", codexBearer(codex))
-			r, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			r.Body.Close()
-			statuses <- r.StatusCode
-		}()
+	e := newEnv(t, st)
+	reject := func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":{"message":"Incorrect API key provided: real-ope***********CRET"}}`, http.StatusUnauthorized)
 	}
-	close(start)
-	wg.Wait()
-	close(statuses)
-	g := NewWithT(t)
-	for s := range statuses {
-		g.Expect(s).To(Equal(200))
+	e.setAnthropic(reject)
+	e.setOpenAI(reject)
+	for _, c := range []struct{ provider, harness, path string }{
+		{"Anthropic", session.HarnessClaude, "/anthropic/v1/messages"},
+		{"Anthropic", session.HarnessClaude, "/anthropic/v1/messages/count_tokens"},
+		{"OpenAI", session.HarnessCodex, "/openai/responses"},
+	} {
+		t.Run(c.path, func(t *testing.T) {
+			g := NewWithT(t)
+			secret, _ := st.add(c.harness, session.StatusRunning, 1000, 0)
+			r := e.do("POST", c.path, bearer(secret), "{}")
+			g.Expect(r.status).To(Equal(http.StatusBadRequest))
+			g.Expect(r.body).To(ContainSubstring(c.provider + " rejected the configured API key"))
+			assertNoSecrets(t, r, "CRET")
+		})
 	}
-	g.Expect(e.refreshN.Load()).To(Equal(int64(1)), "refreshes")
-}
-
-func TestCodexProactiveRefreshSingleFlight(t *testing.T) {
-	st := newFakeStore()
-	e := newEnv(t, st, realAccess("old", time.Now().Add(10*time.Minute)))
-	e.setRefresh(refreshHandler(t, e, 50*time.Millisecond))
-	e.setCodex(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			req, _ := http.NewRequest("GET", e.inference.URL+"/openai/models", nil)
-			req.Header.Set("Authorization", codexBearer(codex))
-			if r, err := http.DefaultClient.Do(req); err == nil {
-				r.Body.Close()
-			}
-		}()
-	}
-	wg.Wait()
-	NewWithT(t).Expect(e.refreshN.Load()).To(Equal(int64(1)), "refreshes")
 }
 
 // connect sends a raw CONNECT with early bytes after the headers.
@@ -803,7 +639,7 @@ func basic(secret string) string {
 func TestConnectProxy(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
-	e := newEnv(t, st, "")
+	e := newEnv(t, st)
 	secret, id := st.add(session.HarnessClaude, session.StatusProvisioning, 1000, 0, "example.test")
 	stopped, stoppedID := st.add(session.HarnessClaude, session.StatusStopped, 1000, 0, "example.test")
 

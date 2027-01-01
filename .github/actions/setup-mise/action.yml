@@ -5,7 +5,7 @@ inputs:
   tools:
     description: >-
       Space-separated tools from mise.toml to install (e.g. "go" or "node"). Empty installs none,
-      for jobs that only need the [env] versions. Installing all would pull Claude Code and Codex.
+      for jobs that only need the [env] versions.
     required: false
     default: ""
 

@@ -2,7 +2,7 @@ import type { Harness } from "@/lib/types";
 
 export const HARNESS_LABELS: Record<Harness, string> = {
   "claude-code": "Claude Code",
-  codex: "Codex",
+  codex: "Codex (experimental)",
 };
 
 // Vendor marks from @lobehub/icons (MIT): the Claude starburst for Claude Code, the OpenAI logo for

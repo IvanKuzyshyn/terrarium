@@ -64,12 +64,13 @@ func ContainerEnv(sessionID string, spec session.Spec, gw Gateway, secret string
 	}
 	switch spec.Harness {
 	case session.HarnessClaude:
-		env["CLAUDE_CODE_OAUTH_TOKEN"] = credentials.ClaudeToken(secret)
+		// Sent as a bearer token. ANTHROPIC_API_KEY would be sent as x-api-key, which the gateway
+		// does not read.
+		env["ANTHROPIC_AUTH_TOKEN"] = credentials.Placeholder(secret)
 		env["ANTHROPIC_BASE_URL"] = gw.URL + "/anthropic"
 		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 	case session.HarnessCodex:
-		env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = gw.URL + "/oauth/token"
-		env["CODEX_REVOKE_TOKEN_URL_OVERRIDE"] = gw.URL + "/oauth/revoke"
+		env["OPENAI_API_KEY"] = credentials.Placeholder(secret) // named by env_key in config.toml
 	}
 	return env
 }
@@ -147,8 +148,8 @@ other repositories and endpoints are rejected.
 `, session.BranchPrefix(sessionID), spec.Repo)
 }
 
-// SetupFiles returns harness configuration files. lastRefresh is an RFC3339 timestamp.
-func SetupFiles(sessionID string, spec session.Spec, gw Gateway, secret, lastRefresh string) []File {
+// SetupFiles returns harness configuration files.
+func SetupFiles(sessionID string, spec session.Spec, gw Gateway) []File {
 	path := Home + "/.claude/CLAUDE.md"
 	if spec.Harness == session.HarnessCodex {
 		path = Home + "/.codex/AGENTS.md"
@@ -157,28 +158,30 @@ func SetupFiles(sessionID string, spec session.Spec, gw Gateway, secret, lastRef
 	if spec.Harness != session.HarnessCodex {
 		return files
 	}
-	// Custom provider instead of the built-in "openai": plain HTTP SSE and no
-	// /wham/accounts/check preflight (spikes/s2-codex-swap).
+	// Custom provider instead of the built-in "openai": plain HTTP SSE, and the key comes from the
+	// environment. Plugins and apps call chatgpt.com, which the egress proxy refuses. Web search runs
+	// on OpenAI's side, past the egress allowlist, and is billed per call, which the gateway cannot
+	// count.
 	cfg := fmt.Sprintf(`model_provider = "terrarium"
-chatgpt_base_url = %q
-cli_auth_credentials_store = "file"
+web_search = "disabled"
 
 [model_providers.terrarium]
 name = "terrarium"
 base_url = %q
 wire_api = "responses"
-requires_openai_auth = true
+env_key = "OPENAI_API_KEY"
+
+[features]
+apps = false
+plugins = false
 
 [analytics]
 enabled = false
 
 [otel]
 metrics_exporter = "none"
-`, gw.URL+"/chatgpt/", gw.URL+"/openai")
-	return append(files,
-		File{Path: Home + "/.codex/config.toml", Data: []byte(cfg), Mode: 0o600},
-		File{Path: Home + "/.codex/auth.json", Data: credentials.CodexAuthJSON(secret, lastRefresh), Mode: 0o600},
-	)
+`, gw.URL+"/openai")
+	return append(files, File{Path: Home + "/.codex/config.toml", Data: []byte(cfg), Mode: 0o600})
 }
 
 // TurnArgv builds the command for one turn. harnessSession is empty for the first turn.

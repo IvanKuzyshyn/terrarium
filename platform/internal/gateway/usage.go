@@ -51,7 +51,7 @@ func newUsageTee(rc io.ReadCloser, kind usageKind, contentType string, report fu
 		t.sse = true
 	case strings.Contains(ct, "json"):
 	case ct == "":
-		// chatgpt.com/backend-api/codex/responses streams SSE without a Content-Type header.
+		// Sniffed so that a response without the header is still counted.
 		t.sniff = true
 	default:
 		return rc
@@ -140,31 +140,46 @@ func (u claudeUsage) toUsage() pricing.Usage {
 		CacheRead: u.CacheReadInputTokens, Output: u.OutputTokens}
 }
 
-type usageEvent struct {
+type claudeEvent struct {
 	Type    string       `json:"type"`
 	Usage   *claudeUsage `json:"usage"`
 	Message *struct {
 		Usage *claudeUsage `json:"usage"`
 	} `json:"message"`
+}
+
+// openAIUsage counts cached and cache-written tokens in input_tokens too.
+type openAIUsage struct {
+	InputTokens        int64 `json:"input_tokens"`
+	InputTokensDetails struct {
+		CachedTokens     int64 `json:"cached_tokens"`
+		CacheWriteTokens int64 `json:"cache_write_tokens"`
+	} `json:"input_tokens_details"`
+	OutputTokens int64 `json:"output_tokens"`
+}
+
+func (u openAIUsage) toUsage() pricing.Usage {
+	d := u.InputTokensDetails
+	return pricing.Usage{Input: max(u.InputTokens-d.CachedTokens-d.CacheWriteTokens, 0),
+		CacheWrite: d.CacheWriteTokens, CacheRead: d.CachedTokens, Output: u.OutputTokens}
+}
+
+type openAIEvent struct {
+	Type     string       `json:"type"`
+	Usage    *openAIUsage `json:"usage"`
 	Response *struct {
-		Usage *struct {
-			InputTokens        int64 `json:"input_tokens"`
-			InputTokensDetails *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-			OutputTokens int64 `json:"output_tokens"`
-		} `json:"usage"`
+		Usage *openAIUsage `json:"usage"`
 	} `json:"response"`
 }
 
 // event applies one SSE data payload or a whole JSON body. Malformed data is ignored.
 func (t *usageTee) event(data []byte) {
-	var e usageEvent
-	if json.Unmarshal(data, &e) != nil {
-		return
-	}
 	switch t.kind {
 	case usageClaude:
+		var e claudeEvent
+		if json.Unmarshal(data, &e) != nil {
+			return
+		}
 		switch {
 		case e.Type == "message_start" && e.Message != nil && e.Message.Usage != nil:
 			t.usage = e.Message.Usage.toUsage()
@@ -175,13 +190,16 @@ func (t *usageTee) event(data []byte) {
 			t.usage = e.Usage.toUsage()
 		}
 	case usageCodex:
-		if e.Type == "response.completed" && e.Response != nil && e.Response.Usage != nil {
-			u := e.Response.Usage
-			var cached int64
-			if u.InputTokensDetails != nil {
-				cached = u.InputTokensDetails.CachedTokens
-			}
-			t.usage = pricing.Usage{Input: max(u.InputTokens-cached, 0), CacheRead: cached, Output: u.OutputTokens}
+		var e openAIEvent
+		if json.Unmarshal(data, &e) != nil {
+			return
+		}
+		switch {
+		case e.Response != nil && e.Response.Usage != nil:
+			// completed, incomplete and failed all carry usage, and all are billed.
+			t.usage = e.Response.Usage.toUsage()
+		case !t.sse && e.Usage != nil:
+			t.usage = e.Usage.toUsage()
 		}
 	}
 }

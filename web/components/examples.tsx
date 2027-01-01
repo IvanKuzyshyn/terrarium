@@ -34,7 +34,7 @@ function savedCollapsed(): string {
   return localStorage.getItem(COLLAPSED_KEY) ?? "";
 }
 
-// One harness choice drives every example: most people have only one subscription configured, so
+// One harness choice drives every example: most people have only one API key configured, so
 // they pick once and it is remembered. Collapsed examples are remembered too, to mark the ones
 // already tried.
 export function Examples({ api }: { api: string }) {
@@ -95,7 +95,8 @@ export function Examples({ api }: { api: string }) {
                   className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-xs ${h === harness ? "bg-panel text-fg" : "text-muted hover:text-fg"}`}
                 >
                   <HarnessIcon harness={h} size={16} />
-                  {HARNESS_LABELS[h]}
+                  {/* Narrow screens have room for the icon only; it carries the label for screen readers. */}
+                  <span className="hidden sm:inline">{HARNESS_LABELS[h]}</span>
                 </button>
               ))}
             </div>

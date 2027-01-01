@@ -31,7 +31,7 @@ var mcpWaitPoll = time.Second
 
 func (s *Server) mcpHandler() http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "terrarium", Version: "v1"}, &mcp.ServerOptions{
-		Instructions: "Terrarium runs coding agents (Claude Code or Codex) in disposable sandboxes. " +
+		Instructions: "Terrarium runs coding agents (Claude Code, or Codex, which is experimental) in disposable sandboxes. " +
 			"Call list_options first, create_session to start one, wait_for_session until it settles, " +
 			"then get_session for turns and results. Sessions end by themselves when the agent finishes " +
 			"unless keep_idle is set; terminate_session ends one early.",
@@ -128,7 +128,7 @@ type mcpSession struct {
 	Error           string            `json:"error,omitempty"`
 	TokensUsed      int64             `json:"tokens_used"`
 	TokenBudget     int64             `json:"token_budget"`
-	CostUSD         float64           `json:"cost_usd" jsonschema:"API-equivalent cost estimate"`
+	CostUSD         float64           `json:"cost_usd" jsonschema:"cost estimate from API list prices"`
 	DurationSeconds int64             `json:"duration_seconds"`
 	CreatedAt       time.Time         `json:"created_at"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty"`
@@ -198,7 +198,7 @@ func (s *Server) mcpListOptions(_ context.Context, _ *mcp.CallToolRequest, _ str
 
 type createIn struct {
 	Name     string `json:"name" jsonschema:"short human-readable name; need not be unique"`
-	Harness  string `json:"harness" jsonschema:"claude-code or codex"`
+	Harness  string `json:"harness" jsonschema:"claude-code or codex (experimental)"`
 	Prompt   string `json:"prompt" jsonschema:"the task for the agent"`
 	Repo     string `json:"repo,omitempty" jsonschema:"public GitHub repository owner/name to clone into the sandbox"`
 	Preset   string `json:"preset,omitempty" jsonschema:"preset from list_options; default 'default'"`

@@ -68,10 +68,8 @@ services:
     <<: *control-plane
     command: ["gateway"]
     restart: unless-stopped
-    secrets: [claude_oauth_token, github_token]
+    secrets: [anthropic_api_key, openai_api_key, github_token]
     volumes:
-      # Dedicated Codex login owned by the gateway (`make codex-login`). Never the host's ~/.codex.
-      - ${HOME}/.terrarium/codex:/var/lib/terrarium/codex
       - ../platform/config/pricing.yaml:/etc/terrarium/pricing.yaml:ro
     networks: [default, sandbox]
     depends_on: { postgres: { condition: service_healthy } }
@@ -168,11 +166,14 @@ secrets:
   session_key:
     # Derives per-session gateway secrets; created once by `make up`.
     file: ${HOME}/.terrarium/session.key
-  claude_oauth_token:
-    # Filled from the macOS keychain by the Makefile; never written to disk in the repo.
-    environment: TERRARIUM_CLAUDE_OAUTH_TOKEN
+  # `mise run up` fills these from the macOS keychain; they are never written to disk in the repo.
+  # Empty: requests for that provider are refused with an error naming the key.
+  anthropic_api_key:
+    environment: TERRARIUM_ANTHROPIC_API_KEY
+  openai_api_key:
+    environment: TERRARIUM_OPENAI_API_KEY
   github_token:
-    # From the keychain item `make credentials` writes. Empty: public clones only, no push or PR.
+    # From the keychain item `mise run credentials` writes. Empty: public clones only, no push or PR.
     environment: TERRARIUM_GITHUB_TOKEN
 
 networks:

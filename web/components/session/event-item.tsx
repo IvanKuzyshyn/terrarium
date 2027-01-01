@@ -159,7 +159,7 @@ function ClaudeEvent({ ev, e, hideResultText }: { ev: SessionEvent; e: Obj; hide
             <span className={isErr ? "text-red-300" : "text-emerald-300"}>{str(e.subtype) || "result"}</span>
             {num(e.num_turns) !== undefined && <span>{num(e.num_turns)} {num(e.num_turns) === 1 ? "step" : "steps"}</span>}
             <span>{usageLine(obj(e.usage), "claude-code")}</span>
-            {cost !== undefined && <span title="Client-side estimate; not billed on a subscription">${cost.toFixed(3)} API-equiv</span>}
+            {cost !== undefined && <span title="Claude Code's own estimate; see the session cost for the gateway's">≈ ${cost.toFixed(3)}</span>}
           </div>
           {str(e.result) && (isErr || !hideResultText) && <Text>{str(e.result)}</Text>}
         </div>

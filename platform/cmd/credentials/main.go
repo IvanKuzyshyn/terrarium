@@ -1,6 +1,6 @@
-// Command credentials sets up the host-side credentials the gateway uses: the Claude token and
-// GitHub token in the macOS keychain, and the gateway's own Codex login. It runs on the host,
-// never in a container, because it needs the browser, the keychain and the vendor CLIs.
+// Command credentials stores the credentials the gateway uses in the macOS keychain: the Anthropic
+// and OpenAI API keys and the GitHub token. It runs on the host, never in a container, because it
+// needs the keychain, the browser and gh.
 package main
 
 import (
@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/huh"
@@ -16,26 +15,31 @@ import (
 )
 
 const (
-	claudeKeychain = "terrarium-claude-oauth"
-	githubKeychain = "terrarium-github"
-	githubPATURL   = "https://github.com/settings/personal-access-tokens/new"
+	anthropicKeychain = "terrarium-anthropic-api-key"
+	openaiKeychain    = "terrarium-openai-api-key"
+	githubKeychain    = "terrarium-github"
+
+	anthropicKeysURL = "https://platform.claude.com/settings/keys"
+	openaiKeysURL    = "https://platform.openai.com/api-keys"
+	githubPATURL     = "https://github.com/settings/personal-access-tokens/new"
 )
 
 type tool struct {
-	name       string
-	configured func() bool
-	setup      func() error
+	name     string
+	keychain string
+	selected bool // preselected in the menu
+	setup    func() error
 }
 
 func main() {
 	cmd := &cobra.Command{
 		Use:   "credentials",
-		Short: "Set up the Claude, Codex and GitHub credentials the Terrarium gateway uses",
-		Long: "Pick the tools to configure, then follow each login:\n" +
-			"  Claude  claude setup-token, token stored in the keychain as " + claudeKeychain + "\n" +
-			"  Codex   codex login with CODEX_HOME=~/.terrarium/codex (separate from ~/.codex)\n" +
-			"  GitHub  the gh login's token (or a pasted fine-grained token) in the keychain as " + githubKeychain + "\n" +
-			"Run on the host (make credentials); it needs a terminal, a browser and the macOS keychain.",
+		Short: "Store the API keys and GitHub token the Terrarium gateway uses",
+		Long: "Pick what to configure. Everything is stored in the macOS keychain:\n" +
+			"  Anthropic  API key for Claude Code, as " + anthropicKeychain + "\n" +
+			"  OpenAI     API key for Codex (experimental, optional), as " + openaiKeychain + "\n" +
+			"  GitHub     the gh login's token or a pasted fine-grained token (optional), as " + githubKeychain + "\n" +
+			"Run on the host (mise run credentials); it needs a terminal and the macOS keychain.",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         func(*cobra.Command, []string) error { return configure() },
@@ -50,13 +54,13 @@ var errSetupFailed = errors.New("some credentials were not configured")
 
 func configure() error {
 	tools := []tool{
-		{"Claude", func() bool { return keychainHas(claudeKeychain) }, setupClaude},
-		{"Codex", codexConfigured, setupCodex},
-		{"GitHub", func() bool { return keychainHas(githubKeychain) }, setupGitHub},
+		{"Anthropic", anthropicKeychain, true, setupAnthropic},
+		{"OpenAI (experimental)", openaiKeychain, false, setupOpenAI},
+		{"GitHub", githubKeychain, true, setupGitHub},
 	}
 	var options []huh.Option[int]
 	for i, t := range tools {
-		options = append(options, huh.NewOption(t.name, i).Selected(true))
+		options = append(options, huh.NewOption(t.name, i).Selected(t.selected))
 	}
 	var selected []int
 	if err := huh.NewMultiSelect[int]().
@@ -71,7 +75,7 @@ func configure() error {
 	for _, i := range selected {
 		t := tools[i]
 		fmt.Printf("\n== %s ==\n", t.name)
-		if t.configured() {
+		if keychainHas(t.keychain) {
 			again := false
 			if err := huh.NewConfirm().Title(t.name + " is already configured. Set it up again?").Value(&again).Run(); err != nil {
 				return err
@@ -93,50 +97,29 @@ func configure() error {
 	return nil
 }
 
-func setupClaude() error {
-	if err := requireCLI("claude", "install Claude Code: https://docs.claude.com/claude-code"); err != nil {
-		return err
-	}
-	fmt.Println("Opening the Claude login. Copy the token it prints at the end.")
-	if err := run(exec.Command("claude", "setup-token")); err != nil {
-		return err
-	}
-	token, err := askSecret("Paste the Claude token")
+func setupAnthropic() error {
+	fmt.Printf("Create a key at %s\n", anthropicKeysURL)
+	key, err := askSecret("Paste the Anthropic API key")
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(token, "sk-ant-oat01-") {
-		return errors.New("not a Claude OAuth token (expected sk-ant-oat01-...)")
+	// Subscription tokens (sk-ant-oat...) and admin keys (sk-ant-admin...) do not work here.
+	if !strings.HasPrefix(key, "sk-ant-api") {
+		return errors.New("not an Anthropic API key (expected sk-ant-api...)")
 	}
-	return keychainSet(claudeKeychain, token)
+	return keychainSet(anthropicKeychain, key)
 }
 
-func codexHome() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".terrarium", "codex")
-}
-
-func codexConfigured() bool {
-	_, err := os.Stat(filepath.Join(codexHome(), "auth.json"))
-	return err == nil
-}
-
-// setupCodex logs in with a dedicated CODEX_HOME so the gateway owns its refresh token and never
-// shares it with the host's ~/.codex.
-func setupCodex() error {
-	if err := requireCLI("codex", "install Codex: brew install codex"); err != nil {
+func setupOpenAI() error {
+	fmt.Printf("Create a key at %s\n", openaiKeysURL)
+	key, err := askSecret("Paste the OpenAI API key")
+	if err != nil {
 		return err
 	}
-	dir := codexHome()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if !strings.HasPrefix(key, "sk-") || strings.HasPrefix(key, "sk-ant-") {
+		return errors.New("not an OpenAI API key (expected sk-...)")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("cli_auth_credentials_store = \"file\"\n"), 0o600); err != nil {
-		return err
-	}
-	cmd := exec.Command("codex", "login", "--device-auth")
-	cmd.Env = append(os.Environ(), "CODEX_HOME="+dir)
-	return run(cmd)
+	return keychainSet(openaiKeychain, key)
 }
 
 // setupGitHub copies the gh login's token into the keychain; without gh it falls back to a pasted
@@ -167,13 +150,6 @@ func setupGitHub() error {
 		return errors.New("empty token")
 	}
 	return keychainSet(githubKeychain, token)
-}
-
-func requireCLI(name, hint string) error {
-	if _, err := exec.LookPath(name); err != nil {
-		return fmt.Errorf("%s CLI not found; %s", name, hint)
-	}
-	return nil
 }
 
 func run(cmd *exec.Cmd) error {

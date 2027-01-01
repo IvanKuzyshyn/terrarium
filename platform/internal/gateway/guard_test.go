@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -192,26 +191,22 @@ func TestGuardModes(t *testing.T) {
 		t.Run("mode "+c.mode, func(t *testing.T) {
 			g := NewWithT(t)
 			st := newFakeStore()
-			e := newEnv(t, st, realAccess("a1", time.Now().Add(240*time.Hour)))
+			e := newEnv(t, st)
 			ok := func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				w.Header().Set("Content-Type", "application/json")
 				io.WriteString(w, `{}`)
 			}
 			e.setAnthropic(ok)
-			e.setCodex(ok)
+			e.setOpenAI(ok)
 			for _, h := range []struct{ harness, path, body string }{
 				{session.HarnessClaude, "/anthropic/v1/messages", claudeBody(payload)},
 				{session.HarnessCodex, "/openai/responses", codexBody(payload)},
 			} {
 				secret, id := st.add(h.harness, session.StatusRunning, 1000, 0)
 				st.setGuard(id, c.mode)
-				auth := claudeBearer(secret)
-				if h.harness == session.HarnessCodex {
-					auth = codexBearer(secret)
-				}
 				before := e.upstreamN.Load()
-				r := e.do("POST", h.path, auth, h.body)
+				r := e.do("POST", h.path, bearer(secret), h.body)
 				g.Expect(r.status).To(Equal(c.status), "%s body: %s", h.harness, r.body)
 				g.Expect(e.upstreamN.Load()-before).To(Equal(map[bool]int64{true: 0, false: 1}[c.status == http.StatusForbidden]), "%s upstream calls", h.harness)
 				ev := st.eventsFor(id)

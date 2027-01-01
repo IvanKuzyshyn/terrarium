@@ -13,22 +13,6 @@ import (
 	"terrarium/internal/pricing"
 )
 
-func TestExpectedCodexChatter(t *testing.T) {
-	for path, want := range map[string]bool{
-		"/chatgpt/ps/plugins/installed":         true,
-		"/chatgpt/api/codex/accounts/check":     true,
-		"/chatgpt/api/codex/settings/user":      true,
-		"/chatgpt/backend-api/me":               false,
-		"/chatgpt/api/codex/tasks":              false,
-		"/anthropic/api/oauth/profile":          false,
-		"/chatgpt/ps/pluginsx/../../wham/usage": false,
-	} {
-		t.Run(path, func(t *testing.T) {
-			NewWithT(t).Expect(expectedCodexChatter(path)).To(Equal(want))
-		})
-	}
-}
-
 func TestUsageTeeSniffsSSEWithoutContentType(t *testing.T) {
 	g := NewWithT(t)
 	stream := "event: response.created\ndata: {\"type\":\"response.created\"}\n\n" +
@@ -66,6 +50,9 @@ func TestAddUsagePricesByRequestModel(t *testing.T) {
 	g.Expect(rec.tokens).To(Equal(int64(3500)), "priced tokens")
 	g.Expect(rec.priced).To(BeTrue(), "priced")
 	g.Expect(rec.cost).To(BeNumerically("~", want, 1e-12), "priced cost")
+	// OpenAI bills cache writes at 1.25x the input rate.
+	gw.addUsage(uuid.New(), "gpt-6.1-sol", u)
+	g.Expect(rec.cost).To(BeNumerically("~", (1000*4.0+2000*5.0+1_000_000*0.20+500*15.0)/1e6, 1e-12), "openai cost at long-context rates")
 	gw.addUsage(uuid.New(), requestModel([]byte(`{"model":"mystery-1"}`)), u)
 	g.Expect(rec.priced).To(BeFalse(), "unknown model priced")
 	g.Expect(rec.cost).To(BeZero(), "unknown model cost")
