@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	"go.temporal.io/sdk/client"
@@ -16,6 +14,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"terrarium/internal/api"
+	"terrarium/internal/auth"
 	"terrarium/internal/catalog"
 	"terrarium/internal/config"
 	"terrarium/internal/orchestration"
@@ -31,10 +30,6 @@ func runServer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("TERRARIUM_SANDBOX_SUBNET: %w", err)
 	}
-	key, err := readSessionKey(cfg.SessionKeyFile)
-	if err != nil {
-		return err
-	}
 	cat, err := catalog.Load(cfg.PresetsFile)
 	if err != nil {
 		return err
@@ -44,6 +39,10 @@ func runServer(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
+	passwords, err := auth.NewPassword(st)
+	if err != nil {
+		return err
+	}
 	// Lazy: runs are accepted while Temporal is down, and the worker starts them later.
 	tc, err := client.NewLazyClient(client.Options{
 		HostPort: cfg.TemporalAddress,
@@ -57,7 +56,8 @@ func runServer(ctx context.Context) error {
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: (&api.Server{
-			Store: st, Catalog: cat, SessionKey: key, Workflows: orchestration.Runs{Client: tc},
+			Store: st, Catalog: cat, Workflows: orchestration.Runs{Client: tc},
+			Providers: map[string]auth.Provider{"password": passwords}, Passwords: passwords, AuthRecheck: 10 * time.Second,
 			LoginHosts: cfg.LoginAllowedHosts, Log: slog.Default(), EventPoll: 500 * time.Millisecond,
 			DenyNet: sandboxNet, Repos: cfg.GitHubRepos,
 		}).Handler(),
@@ -81,16 +81,4 @@ func runServer(ctx context.Context) error {
 		return srv.Shutdown(shutdownCtx)
 	})
 	return g.Wait()
-}
-
-func readSessionKey(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("session key: %w", err)
-	}
-	key := []byte(strings.TrimSpace(string(b)))
-	if len(key) < 32 {
-		return nil, errors.New("session key must be at least 32 bytes")
-	}
-	return key, nil
 }

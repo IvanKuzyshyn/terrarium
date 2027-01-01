@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"go.temporal.io/sdk/client"
@@ -133,4 +135,16 @@ func ping(ctx context.Context, c client.Client) error {
 		return err
 	}
 	return run.Get(ctx, nil)
+}
+
+func readSessionKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("session key: %w", err)
+	}
+	key := []byte(strings.TrimSpace(string(b)))
+	if len(key) < 32 {
+		return nil, errors.New("session key must be at least 32 bytes")
+	}
+	return key, nil
 }
