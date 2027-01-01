@@ -18,6 +18,7 @@ type GatewayRun struct {
 	Harness    string
 	Allow      []string
 	Repo       string
+	Branch     string // the earlier run's branch that a follow-up may push to, or ""
 	Limits     run.Limits
 	TokensUsed int64
 	CostUSD    float64
@@ -31,8 +32,8 @@ func (s *Store) GatewayRunBySecretHash(ctx context.Context, hash []byte) (Gatewa
 		g    GatewayRun
 		spec []byte
 	)
-	err := s.pool.QueryRow(ctx, `SELECT id, status, spec, tokens_used, cost_usd::float8 FROM runs WHERE gateway_secret_hash = $1`, hash).
-		Scan(&g.ID, &g.Status, &spec, &g.TokensUsed, &g.CostUSD)
+	err := s.pool.QueryRow(ctx, `SELECT id, status, spec, coalesce(branch,''), tokens_used, cost_usd::float8 FROM runs WHERE gateway_secret_hash = $1`, hash).
+		Scan(&g.ID, &g.Status, &spec, &g.Branch, &g.TokensUsed, &g.CostUSD)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return g, ErrNotFound
 	}

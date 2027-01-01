@@ -48,6 +48,8 @@ type Run struct {
 	// sandbox and for runs from before it was recorded.
 	Runtime  string
 	Snapshot Snapshot
+	// FollowUp is nil unless the run continues an earlier one.
+	FollowUp *run.FollowUp
 	// Output says how much of the agent's output is already stored as events.
 	Output Offsets
 }
@@ -60,6 +62,9 @@ type NewRun struct {
 	Name   string
 	Prompt string
 	Spec   run.Spec
+	// FollowUpOf is the ended run that this one continues, if any.
+	FollowUpOf *uuid.UUID
+	StartClean bool
 	// IdempotencyKey is unique per owner; empty means the request is never deduplicated.
 	IdempotencyKey string
 	RequestHash    []byte
@@ -75,23 +80,31 @@ type RunEvent struct {
 
 const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), result, created_at, started_at, ended_at,
 	tokens_used, cost_usd::float8, cost_complete, coalesce(runtime,''), stdout_offset, stderr_offset,
-	coalesce(snapshot_status,''), coalesce(snapshot_reason,''), coalesce(snapshot_bytes,0), snapshot_sha256, snapshot_expires_at`
+	coalesce(snapshot_status,''), coalesce(snapshot_reason,''), coalesce(snapshot_bytes,0), snapshot_sha256, snapshot_expires_at,
+	follow_up_of, start_clean, coalesce(branch,''), coalesce(inherited,''), coalesce(inherited_reason,'')`
 
 // scanRun scans runCols, then any extra columns selected after them.
 func scanRun(row pgx.Row, extra ...any) (Run, error) {
 	var (
 		r    Run
 		spec []byte
+		of   *uuid.UUID
+		f    run.FollowUp
 	)
 	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error, &r.Result,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
 		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Runtime, &r.Output.Stdout, &r.Output.Stderr,
-		&r.Snapshot.Status, &r.Snapshot.Reason, &r.Snapshot.Bytes, &r.Snapshot.SHA256, &r.Snapshot.ExpiresAt}, extra...)...)
+		&r.Snapshot.Status, &r.Snapshot.Reason, &r.Snapshot.Bytes, &r.Snapshot.SHA256, &r.Snapshot.ExpiresAt,
+		&of, &f.StartClean, &f.Branch, &f.Inherited, &f.Reason}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, ErrNotFound
 	}
 	if err != nil {
 		return r, err
+	}
+	if of != nil {
+		f.Of = *of
+		r.FollowUp = &f
 	}
 	return r, json.Unmarshal(spec, &r.Spec)
 }
@@ -105,12 +118,18 @@ func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
 	}
 	var r Run
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var branch string
+		if n.FollowUpOf != nil {
+			if branch, err = publishedBranch(ctx, tx, *n.FollowUpOf); err != nil {
+				return err
+			}
+		}
 		// The unique constraint makes a concurrent insert of the same key wait for this one.
 		r, err = scanRun(tx.QueryRow(ctx, `
-			INSERT INTO runs (id, owner, name, prompt, spec, idempotency_key, request_hash)
-			VALUES ($1, $2, $3, $4, $5, nullif($6, ''), $7)
+			INSERT INTO runs (id, owner, name, prompt, spec, idempotency_key, request_hash, follow_up_of, start_clean, branch)
+			VALUES ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''))
 			ON CONFLICT (owner, idempotency_key) DO NOTHING RETURNING `+runCols,
-			uuid.New(), n.Owner, n.Name, n.Prompt, spec, n.IdempotencyKey, n.RequestHash))
+			uuid.New(), n.Owner, n.Name, n.Prompt, spec, n.IdempotencyKey, n.RequestHash, n.FollowUpOf, n.StartClean, branch))
 		if err != nil {
 			return err
 		}
