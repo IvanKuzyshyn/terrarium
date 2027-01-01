@@ -28,6 +28,9 @@ func runWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if cfg.MaxRuns < 1 {
+		return errors.New("TERRARIUM_MAX_RUNS must be at least 1")
+	}
 	runtime, err := sandbox.ParseRuntime(cfg.SandboxRuntime)
 	if err != nil {
 		return err
@@ -89,6 +92,7 @@ func runWorker(ctx context.Context) error {
 		StopGrace:    10 * time.Second,
 		// Each may take up snapshot.MaxBytes.
 		SnapshotSlots: make(chan struct{}, 2),
+		Limits:        store.Limits{MaxRuns: cfg.MaxRuns, DailyUSD: float64(cfg.UserDailyLimit)},
 	})
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("start worker: %w", err)
@@ -112,7 +116,8 @@ func runWorker(ctx context.Context) error {
 	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	defer srv.Close()
 	go func() {
-		slog.Info("worker ready", "taskQueue", orchestration.TaskQueue, "addr", srv.Addr, "sandboxRuntime", cfg.SandboxRuntime)
+		slog.Info("worker ready", "taskQueue", orchestration.TaskQueue, "addr", srv.Addr, "sandboxRuntime", cfg.SandboxRuntime,
+			"maxRuns", cfg.MaxRuns, "userDailyLimitUSD", cfg.UserDailyLimit)
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			errc <- err
 		}

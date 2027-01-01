@@ -56,9 +56,15 @@ type runJSON struct {
 	FollowUp        *followJSON `json:"follow_up,omitempty" jsonschema:"only if the run continues an earlier one"`
 	FollowUps       []string    `json:"follow_ups,omitempty" jsonschema:"the runs that continue this one, oldest first; omitted in lists"`
 	AllowedActions  []string    `json:"allowed_actions" jsonschema:"what you may do with the run, if its status allows it: cancel, follow_up and download_snapshot (HTTP API and web UI only)"`
+	Queue           *queueJSON  `json:"queue,omitempty" jsonschema:"why a queued run has not started; omitted in lists"`
 	CreatedAt       time.Time   `json:"created_at"`
 	StartedAt       *time.Time  `json:"started_at,omitempty"`
 	EndedAt         *time.Time  `json:"ended_at,omitempty"`
+}
+
+type queueJSON struct {
+	WaitsFor string `json:"waits_for" jsonschema:"slot (its turn), snapshot (the earlier run's is still being saved) or daily_limit (the owner's running runs may use up the rest of today's limit)"`
+	Position int    `json:"position,omitempty" jsonschema:"place among the runs that wait for a slot; 1 is next"`
 }
 
 type snapJSON struct {
@@ -76,7 +82,7 @@ type followJSON struct {
 	Reason     string `json:"reason,omitempty" jsonschema:"why it is less than the conversation although start_clean is false"`
 }
 
-// toRunJSON shows a run to the caller. It leaves out FollowUps (see oneRun).
+// toRunJSON shows a run to the caller. It leaves out FollowUps and Queue (see oneRun).
 func (s *Server) toRunJSON(ctx context.Context, r store.Run) runJSON {
 	allowed := []string{}
 	for _, action := range authz.Actions {
@@ -105,6 +111,14 @@ func (s *Server) oneRun(ctx context.Context, r store.Run) (runJSON, error) {
 	for _, id := range ids {
 		out.FollowUps = append(out.FollowUps, id.String())
 	}
+	if err != nil || r.Status != run.StatusQueued {
+		return out, err
+	}
+	w, err := s.Store.Waiting(ctx, r.ID, s.DailyLimitUSD)
+	if errors.Is(err, store.ErrNotFound) { // it has started since r was read
+		return out, nil
+	}
+	out.Queue = &queueJSON{w.For, w.Position}
 	return out, err
 }
 
@@ -229,12 +243,21 @@ func (s *Server) storeRun(ctx context.Context, request any, n store.NewRun, c ca
 		return store.Run{}, err
 	}
 	hash := sha256.Sum256(b)
+	// Read before looking for an earlier attempt: that one may use up the limit, and its retry must still succeed.
+	spent, err := s.Store.Spending(ctx, n.Owner, s.DailyLimitUSD)
+	if err != nil {
+		return store.Run{}, err
+	}
 	if n.IdempotencyKey != "" {
 		// Before looking at the preset and the repository, so a retry still works if they were removed meanwhile.
 		rn, err := s.Store.RunByIdempotencyKey(ctx, n.Owner, n.IdempotencyKey, hash[:])
 		if !errors.Is(err, store.ErrNotFound) {
 			return rn, idempotencyError(err)
 		}
+	}
+	// Only an early answer. What counts is the check when the run starts, because other runs can spend until then.
+	if spent.Reached() {
+		return store.Run{}, &clientError{http.StatusTooManyRequests, spent.Refusal(n.Owner)}
 	}
 	if c.Repo != "" && !s.Repos.Allows(c.Repo) {
 		return store.Run{}, badRequest(s.repoRefusal(c.Repo))

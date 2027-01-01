@@ -269,7 +269,7 @@ func TestFollowUpWaitsForThePendingSnapshot(t *testing.T) {
 	var app *temporal.ApplicationError
 	g.Expect(errors.As(err, &app)).To(BeTrue())
 	g.Expect(app.NonRetryable()).To(BeFalse())
-	g.Expect(app.NextRetryDelay()).To(Equal(pendingInterval), "not the default, which grows to minutes")
+	g.Expect(app.NextRetryDelay()).To(Equal(queueInterval), "not the default, which grows to minutes")
 	g.Expect(testutil.MustRun(t, e.st, id).Status).To(Equal(run.StatusQueued), "its time has not started")
 
 	var timeout time.Duration
@@ -281,7 +281,11 @@ func TestFollowUpWaitsForThePendingSnapshot(t *testing.T) {
 	g.Expect(timeout).To(BeZero())
 
 	late := e.followUp(t, before, false)
-	g.Expect(e.do(t.Context(), e.a.Provision, nil, late)).To(Succeed(), "Begin has given up waiting")
+	_, err = e.st.Pool().Exec(t.Context(), `UPDATE runs SET created_at = created_at - interval '16 minutes' WHERE id = $1`, late)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(e.do(t.Context(), e.a.Begin, &timeout, late)).To(Succeed())
+	g.Expect(timeout).NotTo(BeZero(), "it has given up waiting")
+	g.Expect(e.do(t.Context(), e.a.Provision, nil, late)).To(Succeed())
 	g.Expect(testutil.MustRun(t, e.st, late).FollowUp.Reason).To(Equal("the snapshot was not ready in time"))
 
 	_, err = e.st.Pool().Exec(t.Context(), `UPDATE runs SET snapshot_status = 'available' WHERE id = $1`, before)

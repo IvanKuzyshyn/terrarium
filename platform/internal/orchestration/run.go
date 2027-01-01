@@ -42,7 +42,13 @@ func RunWorkflow(ctx workflow.Context, id uuid.UUID) error {
 
 	var a *Activities
 	var timeout time.Duration
-	if err := workflow.ExecuteActivity(always, a.Begin, id).Get(always, &timeout); err != nil || timeout == 0 {
+	begin := workflow.WithActivityOptions(always, workflow.ActivityOptions{
+		// A queued run that is next in line holds a place, so a lost worker or a database that was down must not
+		// keep it waiting for long.
+		StartToCloseTimeout: 30 * time.Second,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumInterval: 10 * time.Second},
+	})
+	if err := workflow.ExecuteActivity(begin, a.Begin, id).Get(always, &timeout); err != nil || timeout == 0 {
 		return err
 	}
 	outcome := execute(ctx, always, id, timeout)

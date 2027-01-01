@@ -30,6 +30,8 @@ const (
 	cloneTimeout       = 10 * time.Minute
 	maxChunk           = 1 << 20
 	maxStderrLineBytes = 4096
+	// queueInterval is how often a queued run checks whether it may start.
+	queueInterval = 2 * time.Second
 
 	// Commands are started at most once per id in a sandbox.
 	cloneCommand = "clone"
@@ -65,30 +67,30 @@ type Activities struct {
 	StopGrace time.Duration
 	// SnapshotSlots limits, by its capacity, how many snapshots take up temporary disk space at once.
 	SnapshotSlots chan struct{}
+	Limits        store.Limits
 }
 
 func (a *Activities) client(sb sandbox.Sandbox) SandboxAPI {
 	return a.NewClient(sb.Endpoint, credentials.SandboxToken(a.SessionKey, sb.RunID.String()))
 }
 
-// Begin marks the run as running and returns how long it may take, or 0 if it has already ended.
+// Begin marks the run as running and returns how long it may take, or 0 if it has already ended. While the run
+// has to stay queued, Begin returns an error that is worth another attempt, so waiting takes none of its time.
 func (a *Activities) Begin(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+	secret := credentials.GatewaySecret(a.SessionKey, id.String())
+	waits, err := a.Store.StartRun(ctx, id, credentials.Hash(secret), a.Limits)
+	if err != nil {
+		return 0, err
+	}
+	if waits {
+		return 0, temporal.NewApplicationErrorWithOptions("the run has to wait", "",
+			temporal.ApplicationErrorOptions{NextRetryDelay: queueInterval})
+	}
+	// A retry after a committed attempt changes nothing either, so the status decides.
 	r, err := a.Store.GetRun(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return 0, temporal.NewNonRetryableApplicationError("run not found", "", err)
 	}
-	if err == nil {
-		err = a.waitForSnapshot(ctx, r)
-	}
-	if err != nil {
-		return 0, err
-	}
-	secret := credentials.GatewaySecret(a.SessionKey, id.String())
-	if _, err := a.Store.StartRun(ctx, id, credentials.Hash(secret)); err != nil {
-		return 0, err
-	}
-	// A retry after a committed attempt changes nothing either, so the status decides.
-	r, err = a.Store.GetRun(ctx, id)
 	if err != nil || r.Status != run.StatusRunning {
 		return 0, err
 	}

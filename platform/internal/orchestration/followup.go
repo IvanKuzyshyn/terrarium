@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 
 	"terrarium/internal/harness"
@@ -21,11 +20,6 @@ import (
 )
 
 const (
-	// maxPendingWait is how long a follow-up waits for the earlier run's snapshot: longer than that run
-	// tries to make one.
-	maxPendingWait  = snapshotTimeout + 5*time.Minute
-	pendingInterval = 2 * time.Second
-
 	maxEarlierRuns = 10
 
 	transcriptCommand = "transcript"
@@ -45,23 +39,6 @@ func (a *Activities) source(ctx context.Context, f run.FollowUp) (store.Run, err
 }
 
 func agentStarted(r store.Run) bool { return r.Output.Stdout > 0 }
-
-// waitForSnapshot returns an error that is worth another attempt while the earlier run's snapshot is still
-// being made. The follow-up stays queued meanwhile, so waiting takes none of its time.
-func (a *Activities) waitForSnapshot(ctx context.Context, r store.Run) error {
-	if r.Status != run.StatusQueued || r.FollowUp == nil || r.FollowUp.StartClean {
-		return nil
-	}
-	from, err := a.source(ctx, *r.FollowUp)
-	if err != nil {
-		return err
-	}
-	if from.Snapshot.Status != store.SnapshotPending || time.Since(activity.GetInfo(ctx).ScheduledTime) > maxPendingWait {
-		return nil
-	}
-	return temporal.NewApplicationErrorWithOptions("the earlier run's snapshot is not ready", "",
-		temporal.ApplicationErrorOptions{NextRetryDelay: pendingInterval})
-}
 
 // inherit fills the new sandbox of a follow-up from the earlier run and records what that was.
 func (a *Activities) inherit(ctx context.Context, c SandboxAPI, r store.Run) error {

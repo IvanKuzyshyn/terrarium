@@ -103,7 +103,7 @@ func TestFollowUpRefused(t *testing.T) {
 	g := NewWithT(t)
 	cat, err := catalog.Load(filepath.Join("..", "..", "config", "presets.yaml"))
 	g.Expect(err).NotTo(HaveOccurred())
-	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, Repos: run.Repos{"octo/other"}, Log: testutil.Logger()}).Handler())
+	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, DailyLimitUSD: dailyLimit, Repos: run.Repos{"octo/other"}, Log: testutil.Logger()}).Handler())
 	t.Cleanup(srv.Close)
 	e.srv = srv
 	code, body := e.do(t, http.MethodPost, "/runs/"+ended.String()+"/follow-up", alice, prompt)

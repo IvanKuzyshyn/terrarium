@@ -189,21 +189,6 @@ func (s *Store) ListRuns(ctx context.Context, statuses []string, limit, offset i
 	return out, total, rows.Err()
 }
 
-// StartRun moves a queued run to running and lets its sandbox use the gateway with the secret that
-// hashes to secretHash. Like TransitionRun, it reports whether the run changed.
-func (s *Store) StartRun(ctx context.Context, id uuid.UUID, secretHash []byte) (bool, error) {
-	var changed bool
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		if changed, err = transitionRun(ctx, tx, id, run.StatusRunning, "creating sandbox"); err != nil || !changed {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE runs SET gateway_secret_hash = $2 WHERE id = $1`, id, secretHash)
-		return err
-	})
-	return changed, err
-}
-
 // SetRunRuntime records the runtime that the run's sandbox was created with.
 func (s *Store) SetRunRuntime(ctx context.Context, id uuid.UUID, runtime string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE runs SET runtime = $2 WHERE id = $1`, id, runtime)

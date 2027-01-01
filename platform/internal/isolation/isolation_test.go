@@ -105,6 +105,7 @@ func TestIsolation(t *testing.T) {
 					PollInterval: 200 * time.Millisecond,
 
 					SnapshotSlots: make(chan struct{}, 1),
+					Limits:        store.Limits{MaxRuns: 1000, DailyUSD: 1000},
 				}
 			}
 			create := func(p sandbox.Provider) *box { return newBox(t, spec, activities(p)) }
