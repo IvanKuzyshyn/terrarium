@@ -17,7 +17,7 @@ import (
 // claudeBody is a Messages request whose last user message carries one tool result.
 func claudeBody(toolOutput any) string {
 	b, _ := json.Marshal(map[string]any{
-		"model": "m",
+		"model": "claude-sonnet-5-5",
 		"messages": []any{
 			map[string]any{"role": "user", "content": "summarize the repo"},
 			map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "t1", "name": "Bash"}}},
@@ -32,7 +32,7 @@ func claudeBody(toolOutput any) string {
 // codexBody is a Responses request ending with one function call output.
 func codexBody(toolOutput any) string {
 	b, _ := json.Marshal(map[string]any{
-		"model": "m",
+		"model": "gpt-6.1-sol",
 		"input": []any{
 			map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "summarize the repo"}}},
 			map[string]any{"type": "function_call", "call_id": "c1", "name": "shell"},

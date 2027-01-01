@@ -33,6 +33,9 @@ import (
 const (
 	realAnthropicKey = "real-anthropic-key-SECRET"
 	realOpenAIKey    = "real-openai-key-SECRET"
+
+	claudeRequest = `{"model":"claude-sonnet-5-5"}`
+	codexRequest  = `{"model":"gpt-6.1-sol"}`
 )
 
 func TestMain(m *testing.M) {
@@ -49,6 +52,9 @@ type fakeStore struct {
 	runs    map[string]*store.GatewayRun
 	events  []fakeEvent
 	failApp bool
+	// failUsage is how many more times AddUsage fails.
+	failUsage  int
+	incomplete bool
 }
 
 type fakeEvent struct {
@@ -69,12 +75,18 @@ func (f *fakeStore) GatewayRunBySecretHash(_ context.Context, hash []byte) (stor
 	return *s, nil
 }
 
-func (f *fakeStore) AddUsage(_ context.Context, id uuid.UUID, n int64, _ float64, _ bool) (int64, error) {
+func (f *fakeStore) AddUsage(_ context.Context, id uuid.UUID, n int64, cost float64, complete bool) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failUsage > 0 {
+		f.failUsage--
+		return 0, fmt.Errorf("db down")
+	}
 	for _, s := range f.runs {
 		if s.ID == id {
 			s.TokensUsed += n
+			s.CostUSD += cost
+			f.incomplete = f.incomplete || !complete
 			return s.TokensUsed, nil
 		}
 	}
@@ -97,7 +109,7 @@ func (f *fakeStore) add(harness, status string, budget, used int64, allow ...str
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runs[string(credentials.Hash(secret))] = &store.GatewayRun{
-		ID: id, Status: status, Harness: harness, Allow: allow, TokenBudget: budget, TokensUsed: used,
+		ID: id, Status: status, Harness: harness, Allow: allow, Limits: run.Limits{TokenBudget: budget, CostUSD: 1}, TokensUsed: used,
 	}
 	return secret, id
 }
@@ -171,6 +183,10 @@ func newEnv(t *testing.T, st Store) *env {
 func newEnvKeys(t *testing.T, st Store, anthropicKey, openaiKey string) *env {
 	t.Helper()
 	e := &env{t: t}
+	prices, err := pricing.Load(filepath.Join("..", "..", "config", "pricing.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if fs, ok := st.(*fakeStore); ok {
 		e.st = fs
 	}
@@ -188,6 +204,7 @@ func newEnvKeys(t *testing.T, st Store, anthropicKey, openaiKey string) *env {
 	echo := echoServer(t)
 	e.gw = &Gateway{
 		Store:            st,
+		Pricing:          prices,
 		AnthropicKeyFile: anthropicFile,
 		OpenAIKeyFile:    openaiFile,
 		AnthropicBaseURL: anthropic.URL,
@@ -323,13 +340,13 @@ func TestClaudeSwapAndJSONUsage(t *testing.T) {
 			t.Errorf("anthropic-beta = %q", r.Header.Get("anthropic-beta"))
 		}
 		b, _ := io.ReadAll(r.Body)
-		if string(b) != `{"model":"m"}` {
+		if string(b) != claudeRequest {
 			t.Errorf("body = %q", b)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"type":"message","usage":{"input_tokens":7,"cache_creation_input_tokens":3,"cache_read_input_tokens":100,"output_tokens":5}}`)
 	})
-	r := e.do("POST", "/anthropic/v1/messages?beta=true", bearer(secret), `{"model":"m"}`,
+	r := e.do("POST", "/anthropic/v1/messages?beta=true", bearer(secret), claudeRequest,
 		append([]string{"anthropic-beta", "a,b"}, clientCredentials()...)...)
 	g.Expect(r.status).To(Equal(200), "body: %s", r.body)
 	assertNoSecrets(t, r)
@@ -356,7 +373,7 @@ func TestClaudeSSEUsage(t *testing.T) {
 	stream := "event: message_start\n" +
 		`data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":999,"output_tokens":1}}}` + "\r\n\r\n" +
 		"data: {not json\n\n" +
-		"data: " + strings.Repeat("x", maxSSELine+10) + "\n\n" +
+		"data: " + strings.Repeat("x", 1<<20) + "\n\n" +
 		`data: {"type":"content_block_delta","delta":{"text":"hi"}}` + "\n\n" +
 		`data: {"type":"message_delta","usage":{"output_tokens":12}}` + "\n\n" +
 		`data: {"type":"message_delta","usage":{"output_tokens":20}}` + "\n\n" +
@@ -364,13 +381,13 @@ func TestClaudeSSEUsage(t *testing.T) {
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		// Odd-sized writes split lines across reads.
-		for i := 0; i < len(stream); i += 7 {
-			io.WriteString(w, stream[i:min(i+7, len(stream))])
+		for i := 0; i < len(stream); i += 7001 {
+			io.WriteString(w, stream[i:min(i+7001, len(stream))])
 		}
 	})
-	r := e.do("POST", "/anthropic/v1/messages", bearer(secret), `{}`)
+	r := e.do("POST", "/anthropic/v1/messages", bearer(secret), claudeRequest)
 	g.Expect(r.status).To(Equal(200))
-	// Compare as a bool: the stream holds a line longer than maxSSELine, too large to print.
+	// Compare as a bool: the stream holds a line that is too large to print.
 	g.Expect(r.body == stream).To(BeTrue(), "stream altered: len %d want %d", len(r.body), len(stream))
 	waitFor(t, func() bool { return st.used(id) == 35 })
 }
@@ -388,7 +405,7 @@ func TestSSEIsNotBuffered(t *testing.T) {
 		<-release
 		io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
 	})
-	req, _ := http.NewRequest("POST", e.inference.URL+"/anthropic/v1/messages", strings.NewReader("{}"))
+	req, _ := http.NewRequest("POST", e.inference.URL+"/anthropic/v1/messages", strings.NewReader(claudeRequest))
 	req.Header.Set("Authorization", bearer(secret))
 	r, err := http.DefaultClient.Do(req)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -425,13 +442,13 @@ func TestCodexSwapAndUsage(t *testing.T) {
 				}
 				assertNoClientCredentials(t, r, "Authorization")
 				b, _ := io.ReadAll(r.Body)
-				if string(b) != `{"input":"hi"}` {
+				if string(b) != `{"model":"gpt-6.1-sol","input":"hi"}` {
 					t.Errorf("body %q", b)
 				}
 				w.Header().Set("Content-Type", c.contentType)
 				io.WriteString(w, c.body)
 			})
-			r := e.do("POST", "/openai/responses", bearer(secret), `{"input":"hi"}`, clientCredentials()...)
+			r := e.do("POST", "/openai/responses", bearer(secret), `{"model":"gpt-6.1-sol","input":"hi"}`, clientCredentials()...)
 			g.Expect(r.status).To(Equal(200), "body: %s", r.body)
 			g.Expect(r.body).To(Equal(c.body), "response altered")
 			assertNoSecrets(t, r)
@@ -533,9 +550,9 @@ func TestEventWriteFailureDoesNotFailRequest(t *testing.T) {
 }
 
 func TestMissingKeyNamesTheProvider(t *testing.T) {
-	routes := map[string]struct{ harness, path string }{
-		"Anthropic": {run.HarnessClaude, "/anthropic/v1/messages"},
-		"OpenAI":    {run.HarnessCodex, "/openai/responses"},
+	routes := map[string]struct{ harness, path, body string }{
+		"Anthropic": {run.HarnessClaude, "/anthropic/v1/messages", claudeRequest},
+		"OpenAI":    {run.HarnessCodex, "/openai/responses", codexRequest},
 	}
 	for _, c := range []struct{ name, anthropic, openai string }{
 		{"only anthropic", realAnthropicKey, ""},
@@ -554,7 +571,7 @@ func TestMissingKeyNamesTheProvider(t *testing.T) {
 				rt := routes[provider]
 				secret, _ := st.add(rt.harness, run.StatusRunning, 1000, 0)
 				before := e.upstreamN.Load()
-				r := e.do("POST", rt.path, bearer(secret), "{}")
+				r := e.do("POST", rt.path, bearer(secret), rt.body)
 				if key != "" {
 					g.Expect(r.status).To(Equal(200), provider)
 					continue
@@ -575,7 +592,7 @@ func TestKeyProvisionedLaterIsPickedUp(t *testing.T) {
 	g.Expect(e.do("POST", "/openai/responses", bearer(codex), "{}").status).To(Equal(http.StatusBadRequest))
 	writeKey(t, e.gw.OpenAIKeyFile, realOpenAIKey)
 	e.setOpenAI(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	g.Expect(e.do("POST", "/openai/responses", bearer(codex), "{}").status).To(Equal(200))
+	g.Expect(e.do("POST", "/openai/responses", bearer(codex), codexRequest).status).To(Equal(200))
 }
 
 // OpenAI's 401 quotes the first and last characters of the key, so the body must not reach the
@@ -588,15 +605,15 @@ func TestRejectedKeyHidesUpstreamBody(t *testing.T) {
 	}
 	e.setAnthropic(reject)
 	e.setOpenAI(reject)
-	for _, c := range []struct{ provider, harness, path string }{
-		{"Anthropic", run.HarnessClaude, "/anthropic/v1/messages"},
-		{"Anthropic", run.HarnessClaude, "/anthropic/v1/messages/count_tokens"},
-		{"OpenAI", run.HarnessCodex, "/openai/responses"},
+	for _, c := range []struct{ provider, harness, path, body string }{
+		{"Anthropic", run.HarnessClaude, "/anthropic/v1/messages", claudeRequest},
+		{"Anthropic", run.HarnessClaude, "/anthropic/v1/messages/count_tokens", "{}"},
+		{"OpenAI", run.HarnessCodex, "/openai/responses", codexRequest},
 	} {
 		t.Run(c.path, func(t *testing.T) {
 			g := NewWithT(t)
 			secret, _ := st.add(c.harness, run.StatusRunning, 1000, 0)
-			r := e.do("POST", c.path, bearer(secret), "{}")
+			r := e.do("POST", c.path, bearer(secret), c.body)
 			g.Expect(r.status).To(Equal(http.StatusBadRequest))
 			g.Expect(r.body).To(ContainSubstring(c.provider + " rejected the configured API key"))
 			assertNoSecrets(t, r, "CRET")
@@ -700,7 +717,7 @@ func TestUsageTeeMalformed(t *testing.T) {
 	g := NewWithT(t)
 	for _, body := range []string{"", "{", "null", `{"usage":"x"}`, `{"usage":{"input_tokens":"a"}}`, "\x00\xff"} {
 		var reported int64
-		tee := newUsageTee(io.NopCloser(strings.NewReader(body)), usageClaude, "application/json", func(u pricing.Usage) { reported = u.Input + u.CacheWrite + u.Output })
+		tee := newUsageTee(io.NopCloser(strings.NewReader(body)), usageClaude, "application/json", func(u pricing.Usage, _ bool) { reported = u.Input + u.CacheWrite + u.Output })
 		b, err := io.ReadAll(tee)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(string(b)).To(Equal(body), "body altered")
@@ -708,7 +725,7 @@ func TestUsageTeeMalformed(t *testing.T) {
 		g.Expect(reported).To(BeZero(), "reported for %q", body)
 	}
 	var calls int
-	tee := newUsageTee(io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":2,"output_tokens":3}}`)), usageClaude, "application/json", func(pricing.Usage) { calls++ })
+	tee := newUsageTee(io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":2,"output_tokens":3}}`)), usageClaude, "application/json", func(pricing.Usage, bool) { calls++ })
 	io.ReadAll(tee)
 	tee.Close()
 	tee.Close()

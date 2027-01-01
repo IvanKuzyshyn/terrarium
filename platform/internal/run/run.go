@@ -1,6 +1,8 @@
 // Package run holds the run domain: one request with a frozen Spec and at most one outcome.
 package run
 
+import "fmt"
+
 // Harness identifiers.
 const (
 	HarnessClaude = "claude-code"
@@ -82,6 +84,22 @@ type Limits struct {
 	MaxAgentSteps int `json:"max_agent_steps"`
 	// TokenBudget caps input and output tokens; the gateway enforces it.
 	TokenBudget int64 `json:"token_budget"`
+	// CostUSD caps the estimated cost; the gateway enforces it. Runs created before this limit
+	// existed have 0, which allows no model requests.
+	CostUSD float64 `json:"cost_usd"`
 	// TTLSeconds is how long a run may take, from creating the sandbox to the agent's exit.
 	TTLSeconds int `json:"ttl_seconds"`
+}
+
+// Spent says which spending limit a run has reached; empty means it may go on.
+func (l Limits) Spent(tokens int64, costUSD float64) string {
+	switch {
+	case l.CostUSD <= 0:
+		return "no cost limit set: created before cost limits existed, start a new run"
+	case costUSD >= l.CostUSD:
+		return fmt.Sprintf("cost limit of $%.2f reached", l.CostUSD)
+	case tokens >= l.TokenBudget:
+		return "token budget exhausted"
+	}
+	return ""
 }

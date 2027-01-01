@@ -40,7 +40,7 @@ type Run struct {
 	EndedAt           *time.Time
 	TokensUsed        int64
 	CostUSD           float64
-	// CostComplete is false if some requests used a model without a list price.
+	// CostComplete is false if CostUSD is only a lower bound.
 	CostComplete bool
 	// Output says how much of the agent's output is already stored as events.
 	Output Offsets

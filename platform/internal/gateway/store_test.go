@@ -25,7 +25,7 @@ func insertRun(t *testing.T, st *store.Store, harness, status string, budget, us
 	spec, _ := json.Marshal(run.Spec{
 		Harness: harness,
 		Network: run.Network{Allow: allow},
-		Limits:  run.Limits{TokenBudget: budget},
+		Limits:  run.Limits{TokenBudget: budget, CostUSD: 1},
 	})
 	_, err := st.Pool().Exec(context.Background(), `
 		INSERT INTO runs (id, owner, name, prompt, status, spec, request_hash, gateway_secret_hash, tokens_used)
@@ -69,14 +69,14 @@ func TestStoreBacked(t *testing.T) {
 			io.WriteString(w, `data: {"type":"message_start","message":{"usage":{"input_tokens":20,"cache_creation_input_tokens":5,"output_tokens":1}}}`+"\n\n")
 			io.WriteString(w, `data: {"type":"message_delta","usage":{"output_tokens":30}}`+"\n\n")
 		})
-		r := e.do("POST", "/anthropic/v1/messages", bearer(secret), "{}")
+		r := e.do("POST", "/anthropic/v1/messages", bearer(secret), claudeRequest)
 		g.Expect(r.status).To(Equal(200))
 		assertNoSecrets(t, r)
 		waitFor(t, func() bool {
 			gs, err := st.GatewayRunBySecretHash(context.Background(), credentials.Hash(secret))
 			return err == nil && gs.TokensUsed == 55
 		})
-		r = e.do("POST", "/anthropic/v1/messages", bearer(secret), "{}")
+		r = e.do("POST", "/anthropic/v1/messages", bearer(secret), claudeRequest)
 		g.Expect(r.status).To(Equal(http.StatusTooManyRequests))
 		g.Expect(r.body).To(ContainSubstring("run token budget exhausted"))
 		evs := egressEvents(t, st, id)
@@ -86,6 +86,32 @@ func TestStoreBacked(t *testing.T) {
 			HaveKeyWithValue("reason", "budget"),
 			HaveKeyWithValue("via", "inference"),
 		))
+	})
+
+	t.Run("cost accumulates then the limit denies", func(t *testing.T) {
+		g := NewWithT(t)
+		secret, id := insertRun(t, st, run.HarnessClaude, run.StatusRunning, 1_000_000, 0)
+		e.setAnthropic(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"usage":{"input_tokens":10,"output_tokens":60000}}`)
+		})
+		for range 2 { // $0.60 each, against $1
+			g.Expect(e.do("POST", "/anthropic/v1/messages", bearer(secret), claudeRequest).status).To(Equal(200))
+		}
+		r := e.do("POST", "/anthropic/v1/messages", bearer(secret), claudeRequest)
+		g.Expect(r.status).To(Equal(http.StatusTooManyRequests))
+		g.Expect(r.body).To(ContainSubstring("run cost limit of $1.00 reached"))
+		g.Expect(egressEvents(t, st, id)).To(HaveExactElements(HaveKeyWithValue("reason", "budget")))
+	})
+
+	t.Run("run created before cost limits", func(t *testing.T) {
+		g := NewWithT(t)
+		secret, id := insertRun(t, st, run.HarnessClaude, run.StatusRunning, 1000, 0)
+		_, err := st.Pool().Exec(context.Background(), `UPDATE runs SET spec = spec #- '{limits,cost_usd}' WHERE id = $1`, id)
+		g.Expect(err).NotTo(HaveOccurred())
+		r := e.do("POST", "/anthropic/v1/messages", bearer(secret), claudeRequest)
+		g.Expect(r.status).To(Equal(http.StatusTooManyRequests))
+		g.Expect(r.body).To(ContainSubstring("no cost limit set"))
 	})
 
 	t.Run("guard mode comes from the spec", func(t *testing.T) {
@@ -115,7 +141,7 @@ func TestStoreBacked(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			io.WriteString(w, `data: {"type":"response.completed","response":{"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"output_tokens":7}}}`+"\n\n")
 		})
-		g.Expect(e.do("POST", "/openai/responses", bearer(secret), "{}").status).To(Equal(200))
+		g.Expect(e.do("POST", "/openai/responses", bearer(secret), codexRequest).status).To(Equal(200))
 		waitFor(t, func() bool {
 			gs, err := st.GatewayRunBySecretHash(context.Background(), credentials.Hash(secret))
 			return err == nil && gs.TokensUsed == 47
