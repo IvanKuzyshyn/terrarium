@@ -29,7 +29,8 @@ var (
 	eventKinds = map[string]bool{"": true, store.EventLifecycle: true, store.EventHarness: true,
 		store.EventStderr: true, store.EventEgress: true, store.EventSystem: true}
 
-	errRunNotFound = &clientError{http.StatusNotFound, "run not found"}
+	errRunNotFound    = &clientError{http.StatusNotFound, "run not found"}
+	errIdempotencyKey = badRequest("Idempotency-Key must be 1-255 printable ASCII characters without spaces")
 )
 
 type runJSON struct {
@@ -61,21 +62,21 @@ func toRunJSON(r store.Run) runJSON {
 }
 
 // createRunRequest is hashed to recognise a retry, so optional fields must be omitempty: a new one
-// then leaves the hashes of earlier requests unchanged.
+// then leaves the hashes of earlier requests unchanged. The jsonschema tags are for start_run (mcp.go).
 type createRunRequest struct {
-	Name    string `json:"name"`
-	Harness string `json:"harness"`
-	Prompt  string `json:"prompt"`
-	Repo    string `json:"repo,omitempty"`
-	Preset  string `json:"preset,omitempty"`
-	Model   string `json:"model,omitempty"`
+	Name    string `json:"name" jsonschema:"short label for people, 1-120 characters, need not be unique"`
+	Harness string `json:"harness" jsonschema:"claude-code, or codex (experimental)"`
+	Prompt  string `json:"prompt" jsonschema:"the whole task, at most 100 KB; the agent sees nothing else from you and cannot ask questions"`
+	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, cloned into the agent's working directory"`
+	Preset  string `json:"preset,omitempty" jsonschema:"a preset from list_options; default: default"`
+	Model   string `json:"model,omitempty" jsonschema:"model for the harness; default: the harness's own"`
 }
 
 func (s *Server) postRun(w http.ResponseWriter, r *http.Request) {
 	var key string
 	if keys := r.Header.Values("Idempotency-Key"); len(keys) > 0 {
 		if key = keys[0]; len(keys) > 1 || !idempotencyKeyPattern.MatchString(key) {
-			writeError(w, http.StatusBadRequest, "Idempotency-Key must be 1-255 printable ASCII characters without spaces")
+			s.fail(w, errIdempotencyKey)
 			return
 		}
 	}
@@ -83,15 +84,20 @@ func (s *Server) postRun(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	rn, err := s.createRun(r.Context(), owner(r.Context()), key, req)
+	rn, err := s.startRun(r.Context(), owner(r.Context()), key, req)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if rn.Status == run.StatusQueued {
-		s.tellWorkflow(r.Context(), "start", rn.ID, s.Workflows.Start)
-	}
 	writeJSON(w, http.StatusAccepted, toRunJSON(rn))
+}
+
+func (s *Server) startRun(ctx context.Context, who, key string, req createRunRequest) (store.Run, error) {
+	rn, err := s.createRun(ctx, who, key, req)
+	if err == nil && rn.Status == run.StatusQueued {
+		s.tellWorkflow(ctx, "start", rn.ID, s.Workflows.Start)
+	}
+	return rn, err
 }
 
 func (s *Server) createRun(ctx context.Context, who, key string, req createRunRequest) (store.Run, error) {
@@ -174,22 +180,26 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
-	who := owner(r.Context())
-	rn, err := s.findRun(r.Context(), r.PathValue("id"))
-	if err == nil && rn.Owner != who {
-		err = &clientError{http.StatusForbidden, "only " + rn.Owner + ", who started this run, can cancel it"}
-	}
-	if err == nil {
-		rn, err = s.Store.CancelRun(r.Context(), rn.ID, who)
-	}
+	rn, err := s.stopRun(r.Context(), owner(r.Context()), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if rn.CancelRequestedAt != nil && !run.Terminal(rn.Status) {
-		s.tellWorkflow(r.Context(), "cancel", rn.ID, s.Workflows.Cancel)
-	}
 	writeJSON(w, http.StatusOK, toRunJSON(rn))
+}
+
+func (s *Server) stopRun(ctx context.Context, who, rawID string) (store.Run, error) {
+	rn, err := s.findRun(ctx, rawID)
+	if err == nil && rn.Owner != who {
+		err = &clientError{http.StatusForbidden, "only " + rn.Owner + ", who started this run, can cancel it"}
+	}
+	if err == nil {
+		rn, err = s.Store.CancelRun(ctx, rn.ID, who)
+	}
+	if err == nil && rn.CancelRequestedAt != nil && !run.Terminal(rn.Status) {
+		s.tellWorkflow(ctx, "cancel", rn.ID, s.Workflows.Cancel)
+	}
+	return rn, err
 }
 
 // tellWorkflow does not fail the request: the store already holds what was asked for, and the worker

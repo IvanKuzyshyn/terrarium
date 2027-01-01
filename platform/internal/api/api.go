@@ -1,4 +1,4 @@
-// Package api is the HTTP control surface (docs/contracts/api.md). Handlers read and
+// Package api is the HTTP and MCP control surface (docs/contracts/{api,mcp}.md). Handlers read and
 // write the store and start or cancel workflows; the worker performs every sandbox action.
 package api
 
@@ -79,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 			authed.HandleFunc(rt.pattern, rt.handler)
 		}
 	}
+	authed.Handle("/mcp", s.mcpHandler())
 	mux.HandleFunc("GET /openapi.yaml", serveSpec)
 	mux.HandleFunc("GET /docs", serveDocs)
 	mux.Handle("/", s.middleware(authed))
