@@ -139,7 +139,7 @@ func (d *Docker) CheckRuntime(ctx context.Context) error {
 	}
 	return errors.New(problem + ". Either install gVisor (https://gvisor.dev/docs/user_guide/install/), register it with" +
 		" `sudo runsc install` and restart Docker; or set TERRARIUM_SANDBOX_RUNTIME=unsafe-runc to run agents in plain" +
-		" containers, which share the host's kernel. Docker Desktop cannot run gVisor; see the README")
+		" containers, which share the host's kernel. Docker Desktop cannot run gVisor; see docs/operations.md")
 }
 
 type ulimit struct {

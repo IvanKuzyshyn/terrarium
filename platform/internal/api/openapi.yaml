@@ -8,6 +8,7 @@ info:
     Create an API token in the web UI, under Account, and send it as `Authorization: Bearer <token>`.
     Every user can read every run; only its owner, the user who started it, and admins can cancel it, follow
     up on it or download its snapshot. Statuses and events: `docs/contracts/api.md`.
+    Every operation can also answer `500` with an `Error`.
 servers:
   - url: /
 security:
@@ -162,6 +163,7 @@ paths:
               properties:
                 name: { type: string, description: 1-100 characters; not unique. }
                 expires_in_hours: { type: integer, minimum: 1, maximum: 8784, description: Without it the token does not expire. }
+            example: { name: laptop }
       responses:
         "201":
           description: The token, whose secret is not shown again
@@ -247,7 +249,8 @@ paths:
         - name: status
           in: query
           description: "Comma-separated statuses, e.g. `queued,running`."
-          schema: { type: string }
+          explode: false
+          schema: { type: array, items: { $ref: "#/components/schemas/RunStatus" } }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
@@ -285,6 +288,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/CreateRun" }
+            example: { name: first run, harness: claude-code, repo: octocat/Hello-World, prompt: "What is in this repository?" }
       responses:
         "202":
           description: The queued run, or the current state of the run created earlier with this key
@@ -361,6 +365,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/FollowUpRequest" }
+            example: { prompt: Make the answer shorter. }
       responses:
         "202":
           description: The queued run, or the current state of the run created earlier with this key
@@ -402,6 +407,7 @@ paths:
           description: The archive, as an attachment
           headers:
             Content-Disposition:
+              required: true
               schema: { type: string }
           content:
             application/gzip:
@@ -515,6 +521,7 @@ components:
       description: Too many failed attempts; nothing was checked
       headers:
         Retry-After:
+          required: true
           description: Seconds to wait
           schema: { type: integer }
       content:
@@ -546,7 +553,7 @@ components:
       additionalProperties: false
       required: [name, password]
       properties:
-        name: { type: string, description: Not case-sensitive., examples: [ivan.kuzyshyn] }
+        name: { type: string, description: Not case-sensitive., examples: [alice] }
         password: { type: string }
         previous_token:
           type: string
@@ -580,6 +587,10 @@ components:
       type: string
       enum: [claude-code, codex]
       description: "`codex` is experimental: it has not been tested with a real API key."
+
+    RunStatus:
+      type: string
+      enum: [queued, running, succeeded, failed, needs_input, cancelled]
 
     EventKind:
       type: string
@@ -621,9 +632,7 @@ components:
         id: { type: string, format: uuid }
         owner: { type: string, description: The user who started it. }
         name: { type: string }
-        status:
-          type: string
-          enum: [queued, running, succeeded, failed, needs_input, cancelled]
+        status: { $ref: "#/components/schemas/RunStatus" }
         cancel_requested: { type: boolean, description: True once a running run was asked to stop. }
         harness: { $ref: "#/components/schemas/Harness" }
         preset: { type: string }

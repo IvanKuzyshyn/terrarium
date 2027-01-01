@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"net/url"
 	"os"
@@ -29,8 +30,17 @@ var (
 )
 
 // Main runs the package's tests and drops the template database afterwards. Use it from TestMain.
-func Main(m *testing.M) {
+// If all of the package's tests ran and passed, each of after can still fail them.
+func Main(m *testing.M, after ...func() error) {
 	code := m.Run()
+	all := flag.Lookup("test.run").Value.String() == "" && flag.Lookup("test.skip").Value.String() == "" &&
+		flag.Lookup("test.list").Value.String() == "" && os.Getenv(EnvDatabaseURL) != ""
+	for _, check := range after {
+		if err := check(); code == 0 && all && err != nil {
+			fmt.Fprintln(os.Stderr, "FAIL:", err)
+			code = 1
+		}
+	}
 	tmplMu.Lock()
 	if tmplName != "" {
 		if err := adminExec(context.Background(), `DROP DATABASE IF EXISTS `+pgx.Identifier{tmplName}.Sanitize()+` WITH (FORCE)`); err != nil {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	. "github.com/onsi/gomega"
@@ -29,6 +30,22 @@ func TestFailuresSlowDown(t *testing.T) {
 	}
 	f.reset("alice")
 	g.Expect(f.add("alice", now)).To(BeZero(), "after a success")
+}
+
+// Hashing takes seconds on a busy machine.
+func TestWaitStartsWhenTheAttemptHasEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := NewWithT(t)
+		l := newLane()
+		slow := func() error { time.Sleep(3 * time.Second); return ErrRefused }
+		for range freeAttempts {
+			g.Expect(l.attempt(t.Context(), "alice", slow)).To(MatchError(ErrRefused))
+		}
+		g.Expect(l.attempt(t.Context(), "alice", slow)).To(Equal(&ThrottledError{time.Second}))
+		time.Sleep(time.Second)
+		g.Expect(l.attempt(t.Context(), "alice", slow)).To(MatchError(ErrRefused), "after waiting")
+		g.Expect(l.attempt(t.Context(), "alice", slow)).To(Equal(&ThrottledError{2 * time.Second}))
+	})
 }
 
 func TestUndoneAttemptsDoNotCount(t *testing.T) {

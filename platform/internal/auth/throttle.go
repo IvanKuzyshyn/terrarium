@@ -54,7 +54,10 @@ func (l *lane) attempt(ctx context.Context, key string, check func() error) erro
 	switch {
 	case err == nil:
 		l.failures.reset(key)
-	case !errors.Is(err, ErrRefused):
+	case errors.Is(err, ErrRefused):
+		// On a busy machine the check can take longer than the wait.
+		l.failures.restartWait(key, time.Now())
+	default:
 		l.failures.undo(key)
 	}
 	return err
@@ -90,11 +93,22 @@ func (f *failures) add(key string, now time.Time) time.Duration {
 		b.count = 0
 	}
 	b.count++
+	b.wait(now)
+	return 0
+}
+
+// restartWait makes the next attempt wait from now on, not from when the last one began.
+func (f *failures) restartWait(key string, now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bucket(key).wait(now)
+}
+
+func (b *bucket) wait(now time.Time) {
 	b.next = now
 	if over := b.count - freeAttempts; over >= 0 {
 		b.next = now.Add(min(time.Second<<min(over, 10), maxDelay))
 	}
-	return 0
 }
 
 // undo takes back an attempt that was not checked.

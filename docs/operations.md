@@ -1,0 +1,196 @@
+# Operating Terrarium
+
+Reference for whoever runs a deployment. Start with the [quick start](../README.md#quick-start).
+
+`mise tasks` lists all commands. Settings go to `mise.local.toml`, which git ignores, and apply after the next `mise run up`:
+
+```bash
+mise set --file mise.local.toml TERRARIUM_MAX_RUNS=1
+```
+
+## Addresses
+
+| Address | What |
+|---|---|
+| http://127.0.0.1:3000 | Web UI |
+| http://127.0.0.1:8080 | [HTTP API](contracts/api.md), with interactive docs at `/docs` and the spec at `/openapi.yaml`; [MCP](contracts/mcp.md) at `/mcp` |
+| http://127.0.0.1:8233 | Temporal UI, without a login. A run's workflow has the run's id |
+| `127.0.0.1:7233` | Temporal API, without a login |
+| `127.0.0.1:55432` | Postgres, with a fixed password |
+
+Never publish these ports on a public interface: there is no HTTPS, so passwords and tokens would be
+readable on the way.
+
+## Credentials
+
+```bash
+mise run credentials
+```
+
+Pick what you have and paste each key. They go to the macOS keychain, and from there only to the
+gateway. After changing one, run `mise run up` again.
+
+| Credential | Enables | Without it |
+|---|---|---|
+| [Anthropic API key](https://platform.claude.com/settings/keys) | Runs with `"harness": "claude-code"` | Those runs fail with an error naming the missing key |
+| [OpenAI API key](https://platform.openai.com/api-keys) | Runs with `"harness": "codex"` | Same, for Codex runs |
+| [GitHub fine-grained token](https://github.com/settings/personal-access-tokens/new), see [GitHub](#github) | Agents pushing branches and opening draft PRs; private repositories | Public repositories still clone; pushes and PRs are refused |
+
+Every request is billed to these keys. Also set a monthly spend limit in the vendor's console.
+
+**Codex is experimental.** It is covered by tests against a fake OpenAI API, but has not been run with
+a real key.
+
+## Sandbox runtime
+
+Sandboxes run under [gVisor](https://gvisor.dev), which keeps agents away from the
+host's kernel. The worker refuses to start without it.
+
+### macOS
+
+Docker Desktop has no gVisor, so `mise run vm-create` creates a Linux VM that has it. It downloads about 1 GB the first
+time and then takes under a minute. It writes `DOCKER_HOST` to
+`mise.local.toml`, so only this checkout uses the VM; your Docker context does not change. The stack's
+ports open on the Mac's 127.0.0.1 only, and the VM sees no files of the Mac.
+
+- **After restarting the Mac**, run `mise run vm-create` again to start the existing VM, then
+  `mise run up`. `limactl stop terrarium` stops the VM and keeps the data.
+- **Memory:** the VM has 4 CPUs and 8 GB, and holds on to all 8 GB until it stops. The idle stack needs
+  about 1.3 GB and each run may use up to 4 GB, so for two heavy runs at once, the default limit, give it more: stop it,
+  then `limactl edit --memory 12 terrarium`.
+- **Disk:** about 10 GB after the first `mise run up`, growing to at most 40 GB, plus 1 GB for the download.
+- **Removing it:** `mise run vm-delete` asks first, because it also deletes the database: all users, runs
+  and their history.
+- **If you used Docker Desktop before**, run `mise run down` before `vm-create`, or the ports clash, and
+  delete `TERRARIUM_SANDBOX_RUNTIME` from `mise.local.toml`. Existing users and runs are not moved.
+
+### Plain containers
+
+To use plain containers on Docker Desktop instead of the VM, accept the weaker isolation once:
+
+```bash
+mise set --file mise.local.toml TERRARIUM_SANDBOX_RUNTIME=unsafe-runc
+```
+
+On Docker Desktop an escape from a plain container ends in Docker's VM, next to all your other
+containers; on Linux it ends on the host. The web UI marks every run that used a plain container.
+
+### Linux
+
+No VM is needed: [install gVisor](https://gvisor.dev/docs/user_guide/install/), run
+`sudo runsc install` and restart Docker. `mise run credentials` works only on macOS. On Linux, set `TERRARIUM_ANTHROPIC_API_KEY`,
+`TERRARIUM_OPENAI_API_KEY` and `TERRARIUM_GITHUB_TOKEN` in the environment of `mise run up`; without them the stack starts, but
+runs fail.
+
+## GitHub
+
+Runs can use only the repositories you list, public ones included. The list is empty at first:
+
+```bash
+mise set --file mise.local.toml TERRARIUM_GITHUB_REPOS=octocat/Hello-World,expressjs/cors
+```
+
+Separate them with commas, and run `mise run up` after a change. Without a GitHub token this is all you need
+to clone public repositories.
+
+The token is used for public repositories too, so an expired or revoked one makes every clone fail with
+`Authentication failed`.
+
+To let agents push and open draft pull requests, create a [fine-grained
+token](https://github.com/settings/personal-access-tokens/new) and store it with `mise run credentials`:
+
+- **Repository access:** only the repositories on your list that agents should change.
+- **Permissions:** *Contents* and *Pull requests*, both read and write. GitHub adds *Metadata*, read-only.
+  Nothing else, above all not *Workflows*: with it, an agent could push a workflow that runs with the
+  repository's secrets.
+- **All users act through this one token.** Every user of this deployment can have agents read and change
+  these repositories, whatever access they have themselves, and GitHub shows the token's owner as the
+  author of every pull request. A separate GitHub account for it makes this visible.
+
+A run can push only to new branches of its own, `terrarium/<run-id>/...`, and a follow-up also to the branch of the run it
+continues. It can open only draft pull requests from them. It cannot merge, approve or change a pull request. Still protect important branches on GitHub:
+this keeps them safe if the gateway has a bug or the token leaks. Workflows that start on a push or a pull
+request also run for the agent's code, so check what they can access. Private repositories need a GitHub
+plan that has draft pull requests.
+
+If you stored your `gh` login's token with an earlier version, replace it: it reaches all your repositories.
+
+## Users
+
+There is no sign-up and no default password. Whoever can use Docker on the machine manages the users:
+
+| Command | Effect |
+|---|---|
+| `mise run users add bob` | Prints the password once. `add --admin` makes an admin |
+| `mise run users reset-password bob` | Prints a new password once and ends bob's web sessions |
+| `mise run users disable bob` | Ends bob's web sessions and deletes bob's API tokens |
+| `mise run users enable bob` | Lets bob log in again |
+| `mise run users list` | Lists all users |
+
+If an account may be compromised, disable it, enable it and reset the password: a reset alone leaves API
+tokens working.
+
+Every user can see every run. Only the user who started a run and admins can cancel it, follow up on it or download its
+snapshot. A follow-up belongs to whoever starts it: an admin who continues someone else's run pays for it from their own
+daily limit. An admin cannot manage users in the web UI or the API.
+
+Users change their password and manage their API tokens in the web UI under **Account**.
+
+**Another host name.** Login works only on `localhost` and the loopback addresses. To reach the web UI by another
+name, for example over a private network, add it to the comma-separated `TERRARIUM_LOGIN_ALLOWED_HOSTS`. The
+list keeps a malicious website that points its own name at 127.0.0.1 (DNS rebinding) from trying
+passwords through your browser.
+
+## Limits
+
+| Setting | Default | Limits |
+|---|---|---|
+| `TERRARIUM_MAX_RUNS` | 2 | Runs at work at once, of all users. Others wait in a queue and start in order. Each may use 4 GB of memory |
+| `TERRARIUM_USER_DAILY_LIMIT_USD` | 10 | What the runs that a user starts on one day (UTC) may cost. Then the user cannot start more until midnight UTC, and the user's queued runs fail |
+| `limits` in `platform/config/presets.yaml` | $2, 30 minutes | Each run |
+
+Admins have the same daily limit. It can be exceeded by one run's cost limit and a few requests; the
+[contract](contracts/api.md#daily-limit) has the worst case.
+
+Presets (`platform/config/presets.yaml`) set the limits and the hosts a sandbox may reach. Run `mise run up` after
+changing them.
+
+With `"preset": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
+downloads the browser first, which takes up to a minute; see
+[A headless browser](contracts/sandboxd.md#a-headless-browser).
+
+## Snapshots
+
+The owner of a run and admins can download its snapshot in the web UI, under **Details**, or from
+`GET /runs/<id>/snapshot`. **Do not trust what is in it:** an agent wrote it, links in it can point outside the directory
+you unpack it in, and git hooks, project settings and scripts can run commands. Unpack it in an empty directory
+inside a container or VM.
+
+Snapshots of ended runs go to `storage`, a local S3-compatible service
+([VersityGW](https://github.com/versity/versitygw)) without a published port. Each can take up to 1 GiB for 30
+days. If it is down, runs work as usual and only their snapshots are missing. The server reads them for downloads through
+`storage-read`, a second, read-only service on the same files with its own key.
+
+To use Amazon S3 instead, set
+`TERRARIUM_SNAPSHOT_ENDPOINT` to an empty value, and `TERRARIUM_SNAPSHOT_BUCKET` and
+`TERRARIUM_SNAPSHOT_REGION`; the credentials then come from the instance's role. The server only needs
+`s3:GetObject`; the worker also writes, lists and deletes. Never share a bucket between two
+deployments: each deletes the snapshots it does not know.
+
+## Temporal's database
+
+Temporal keeps its state in two databases, `temporal` and `temporal_visibility`, on the same
+Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
+another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
+allowed to create databases.
+
+## Upgrading from a version without passwords
+
+`mise run up` ends every login and API token from before. Nobody
+can log in until you run `mise run users add <name>` for them, with `--admin` for yourself; `up` lists the
+names. They keep their runs. Then create new API tokens for your MCP clients and scripts.
+
+## Stopping and deleting
+
+`mise run down` stops everything and keeps the data. `mise run reset` also deletes the databases and snapshots, without
+asking. `mise run vm-delete` deletes the whole VM.
