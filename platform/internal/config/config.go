@@ -10,26 +10,12 @@ type Server struct {
 	// Host names login is served on. Login has no password, so it stays on localhost unless
 	// deliberately widened (comma-separated; "localhost" includes the loopback addresses).
 	LoginAllowedHosts []string `env:"TERRARIUM_LOGIN_ALLOWED_HOSTS" envDefault:"localhost" envSeparator:","`
-	// Docker network the sandboxes join. Internal: no route to the internet.
-	SandboxNetwork string `env:"TERRARIUM_SANDBOX_NETWORK" envDefault:"terrarium-sandbox"`
-	// The server joins the sandbox network to reach sandboxd; requests from it are refused.
+	// Requests from the sandbox network are refused, in case the server is ever attached to it.
 	SandboxSubnet string `env:"TERRARIUM_SANDBOX_SUBNET" envDefault:"172.31.250.0/24"`
-	// Label value that scopes orphan cleanup to this deployment's sandboxes.
-	Instance string `env:"TERRARIUM_INSTANCE" envDefault:"local"`
-	// Base URL of the gateway's inference listener as seen from a sandbox.
-	GatewayURL string `env:"TERRARIUM_GATEWAY_URL" envDefault:"http://gateway:8080"`
-	// host:port of the gateway's CONNECT proxy as seen from a sandbox.
-	GatewayProxy string `env:"TERRARIUM_GATEWAY_PROXY" envDefault:"gateway:3128"`
-	// Web UI base URL as the engineer reaches it, for session links returned over MCP.
-	WebURL string `env:"TERRARIUM_WEB_URL" envDefault:"http://127.0.0.1:3000"`
-	// Commit identity for work agents push to GitHub; empty leaves git's default.
-	GitUserName  string `env:"TERRARIUM_GIT_USER_NAME"`
-	GitUserEmail string `env:"TERRARIUM_GIT_USER_EMAIL"`
-	// Key that derives each session's gateway secret (credentials.DeriveSecret).
+	// Key that derives user API tokens.
 	SessionKeyFile string `env:"TERRARIUM_SESSION_KEY_FILE" envDefault:"/run/secrets/session_key"`
-	DockerSocket   string `env:"TERRARIUM_DOCKER_SOCKET" envDefault:"/var/run/docker.sock"`
-	// Max sessions an engineer may have that are not stopped.
-	MaxActiveSessionsPerOwner int `env:"TERRARIUM_MAX_ACTIVE_SESSIONS" envDefault:"4"`
+	// host:port of the Temporal frontend.
+	TemporalAddress string `env:"TERRARIUM_TEMPORAL_ADDRESS" envDefault:"temporal:7233"`
 }
 
 type Gateway struct {
@@ -48,10 +34,25 @@ type Gateway struct {
 }
 
 type Worker struct {
+	DatabaseURL string `env:"DATABASE_URL,required"`
 	// Serves /healthz only.
 	Addr string `env:"TERRARIUM_WORKER_ADDR" envDefault:":8080"`
 	// host:port of the Temporal frontend.
 	TemporalAddress string `env:"TERRARIUM_TEMPORAL_ADDRESS" envDefault:"temporal:7233"`
+	DockerSocket    string `env:"TERRARIUM_DOCKER_SOCKET" envDefault:"/var/run/docker.sock"`
+	// Docker network the sandboxes join. Internal: no route to the internet.
+	SandboxNetwork string `env:"TERRARIUM_SANDBOX_NETWORK" envDefault:"terrarium-sandbox"`
+	// Label value that scopes orphan cleanup to this deployment's sandboxes.
+	Instance string `env:"TERRARIUM_INSTANCE" envDefault:"local"`
+	// Base URL of the gateway's inference listener as seen from a sandbox.
+	GatewayURL string `env:"TERRARIUM_GATEWAY_URL" envDefault:"http://gateway:8080"`
+	// host:port of the gateway's CONNECT proxy as seen from a sandbox.
+	GatewayProxy string `env:"TERRARIUM_GATEWAY_PROXY" envDefault:"gateway:3128"`
+	// Commit identity for work agents push to GitHub; empty leaves git's default.
+	GitUserName  string `env:"TERRARIUM_GIT_USER_NAME"`
+	GitUserEmail string `env:"TERRARIUM_GIT_USER_EMAIL"`
+	// Key that derives each run's gateway secret and sandboxd token.
+	SessionKeyFile string `env:"TERRARIUM_SESSION_KEY_FILE" envDefault:"/run/secrets/session_key"`
 }
 
 type Migrate struct {

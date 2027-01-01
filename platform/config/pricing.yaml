@@ -1,4 +1,4 @@
-# API list prices, USD per 1M tokens, used to estimate what each session costs. The vendor's invoice
+# API list prices, USD per 1M tokens, used to estimate what each run costs. The vendor's invoice
 # is authoritative.
 # Sources: https://platform.claude.com/docs/en/about-claude/pricing,
 #          https://developers.openai.com/api/docs/pricing — checked 2027-01-01.

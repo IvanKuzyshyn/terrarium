@@ -1,4 +1,4 @@
-// Command sandboxd is the exec daemon inside each sandbox container. The supervisor drives the
+// Command sandboxd is the exec daemon inside each sandbox container. The worker drives the
 // sandbox through its HTTP API. See docs/contracts/sandboxd.md.
 package main
 
@@ -31,7 +31,7 @@ func rootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sandboxd",
 		Short: "Exec daemon inside a Terrarium sandbox",
-		Long: "sandboxd is the first process of every sandbox container. It serves the supervisor's HTTP API\n" +
+		Long: "sandboxd is the first process of every sandbox container. It serves the worker's HTTP API\n" +
 			"(files, commands, logs, signals; docs/contracts/sandboxd.md), authenticated with the token in\n" +
 			tokenEnv + ", which it removes from its environment before starting any command.",
 		Args: cobra.NoArgs,

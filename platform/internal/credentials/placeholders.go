@@ -1,6 +1,6 @@
-// Package credentials derives the per-session placeholders a sandbox holds and lets the gateway
-// map them back to a session. A session has one random secret; the sandbox only ever sees forms
-// derived from it, and the database stores only its sha256.
+// Package credentials derives the per-run placeholders a sandbox holds and lets the gateway map them
+// back to a run. A run has one secret; the sandbox only ever sees forms derived from it, and the
+// database stores only its sha256.
 package credentials
 
 import (
@@ -34,7 +34,7 @@ func Hash(secret string) []byte {
 // from being mistaken for a real one.
 func Placeholder(secret string) string { return placeholderPrefix + secret }
 
-// SecretFromBearer extracts the session secret from a placeholder sent as a bearer token.
+// SecretFromBearer extracts the run secret from a placeholder sent as a bearer token.
 func SecretFromBearer(authorization string) (string, bool) {
 	s, ok := strings.CutPrefix(authorization, "Bearer "+placeholderPrefix)
 	return s, ok && validSecret(s)
@@ -53,18 +53,22 @@ func validSecret(s string) bool {
 	return err == nil
 }
 
-// DeriveSecret computes a session's gateway secret from the server key, so the supervisor can
-// rebuild placeholders after a restart while the database stores only the hash.
-func DeriveSecret(key []byte, sessionID string) string {
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte("gateway-secret:" + sessionID))
-	return hex.EncodeToString(m.Sum(nil))
-}
+// GatewaySecret is the secret a run's sandbox authenticates to the gateway with. Deriving it from
+// the server key lets a worker rebuild it after a crash while the database stores only the hash.
+func GatewaySecret(key []byte, runID string) string { return derive(key, "gateway-secret:"+runID) }
+
+// SandboxToken authenticates the worker to the sandboxd of a run's sandbox. Derived for the same
+// reason; it is not stored at all.
+func SandboxToken(key []byte, runID string) string { return derive(key, "sandbox-token:"+runID) }
 
 // UserToken is a user's API token, derived from the server key so it can be shown again at any
 // login while the database stores only its hash.
 func UserToken(key []byte, name string) string {
+	return "trm_" + derive(key, "user-token:"+name)
+}
+
+func derive(key []byte, purpose string) string {
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte("user-token:" + name))
-	return "trm_" + hex.EncodeToString(m.Sum(nil))
+	m.Write([]byte(purpose))
+	return hex.EncodeToString(m.Sum(nil))
 }

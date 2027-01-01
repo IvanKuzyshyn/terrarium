@@ -21,11 +21,11 @@ import (
 // commands, like removing the container would.
 type Fleet struct {
 	// Program decides what a newly started command does. Nil runs every command as "exit 0".
-	Program func(sessionID uuid.UUID, req sandboxclient.CommandRequest) Program
+	Program func(runID uuid.UUID, req sandboxclient.CommandRequest) Program
 	// CreateErr, if set, is consulted on every Create call (1-based); a non-nil error fails it.
 	CreateErr func(call int) error
 	// OnLogs runs before every Logs call, outside the fleet lock.
-	OnLogs func(ctx context.Context, sessionID uuid.UUID, id, stream string, offset int64)
+	OnLogs func(ctx context.Context, runID uuid.UUID, id, stream string, offset int64)
 
 	mu      sync.Mutex
 	boxes   map[uuid.UUID]*Box
@@ -70,13 +70,13 @@ func (f *Fleet) Create(_ context.Context, req sandbox.CreateRequest) (sandbox.Sa
 			return sandbox.Sandbox{}, err
 		}
 	}
-	b, ok := f.boxes[req.SessionID]
+	b, ok := f.boxes[req.RunID]
 	if !ok {
 		b = &Box{Req: req, Files: map[string][]byte{}, cmds: map[string]*Cmd{}}
-		f.boxes[req.SessionID] = b
+		f.boxes[req.RunID] = b
 	}
 	b.Running = true
-	return f.view(req.SessionID, b), nil
+	return f.view(req.RunID, b), nil
 }
 
 func (f *Fleet) Get(_ context.Context, id uuid.UUID) (sandbox.Sandbox, error) {
@@ -107,7 +107,7 @@ func (f *Fleet) List(context.Context) ([]sandbox.Sandbox, error) {
 }
 
 func (f *Fleet) view(id uuid.UUID, b *Box) sandbox.Sandbox {
-	return sandbox.Sandbox{SessionID: id, ContainerID: "c-" + id.String(), Endpoint: f.endpoint(id), Running: b.Running}
+	return sandbox.Sandbox{RunID: id, ContainerID: "c-" + id.String(), Endpoint: f.endpoint(id), Running: b.Running}
 }
 
 func (f *Fleet) endpoint(id uuid.UUID) string { return fmt.Sprintf("http://%s:7777", f.Name(id)) }
@@ -137,7 +137,7 @@ func (f *Fleet) Count() int {
 // Lose makes the sandbox vanish, as if the container was removed behind the platform's back.
 func (f *Fleet) Lose(id uuid.UUID) { f.Delete(context.Background(), id) } //nolint:errcheck
 
-// AddOrphan creates a running sandbox without going through any session.
+// AddOrphan creates a running sandbox that belongs to no run.
 func (f *Fleet) AddOrphan(id uuid.UUID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -145,10 +145,10 @@ func (f *Fleet) AddOrphan(id uuid.UUID) {
 }
 
 // Command returns a copy of the command's argv and signals, and whether it was started.
-func (f *Fleet) Command(sessionID uuid.UUID, id string) (Cmd, bool) {
+func (f *Fleet) Command(runID uuid.UUID, id string) (Cmd, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	b, ok := f.boxes[sessionID]
+	b, ok := f.boxes[runID]
 	if !ok {
 		return Cmd{}, false
 	}
@@ -159,20 +159,20 @@ func (f *Fleet) Command(sessionID uuid.UUID, id string) (Cmd, bool) {
 	return Cmd{Argv: append([]string(nil), c.Argv...), Signals: append([]string(nil), c.Signals...)}, true
 }
 
-// Starts counts processes actually launched in the session's sandbox (idempotent re-starts excluded).
-func (f *Fleet) Starts(sessionID uuid.UUID) int {
+// Starts counts processes actually launched in the run's sandbox (idempotent re-starts excluded).
+func (f *Fleet) Starts(runID uuid.UUID) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if b, ok := f.boxes[sessionID]; ok {
+	if b, ok := f.boxes[runID]; ok {
 		return len(b.cmds)
 	}
 	return 0
 }
 
-func (f *Fleet) File(sessionID uuid.UUID, path string) ([]byte, bool) {
+func (f *Fleet) File(runID uuid.UUID, path string) ([]byte, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	b, ok := f.boxes[sessionID]
+	b, ok := f.boxes[runID]
 	if !ok {
 		return nil, false
 	}
@@ -180,7 +180,7 @@ func (f *Fleet) File(sessionID uuid.UUID, path string) ([]byte, bool) {
 	return d, ok
 }
 
-// Client returns the sandboxd client for an endpoint built from Name. It satisfies ops.SandboxAPI.
+// Client returns the sandboxd client for an endpoint built from Name. It satisfies orchestration.SandboxAPI.
 func (f *Fleet) Client(endpoint, _ string) *Client {
 	u, err := url.Parse(endpoint)
 	if err != nil {

@@ -40,6 +40,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The worker derives secrets from this key; `mise run up` creates it on a developer machine.
+      - run: mkdir -p ~/.terrarium && openssl rand -hex 32 > ~/.terrarium/session.key
+      - run: docker compose -f deploy/compose.yaml run --rm --build migrate
       - run: docker compose -f deploy/compose.yaml run --rm temporal-schema
       - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui worker
 

@@ -25,7 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"terrarium/internal/credentials"
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 	"terrarium/internal/testutil"
 )
@@ -45,26 +45,26 @@ func TestMain(m *testing.M) {
 
 // fakeStore is an in-memory Store.
 type fakeStore struct {
-	mu       sync.Mutex
-	sessions map[string]*store.GatewaySession
-	events   []fakeEvent
-	failApp  bool
+	mu      sync.Mutex
+	runs    map[string]*store.GatewayRun
+	events  []fakeEvent
+	failApp bool
 }
 
 type fakeEvent struct {
-	session uuid.UUID
+	run     uuid.UUID
 	kind    string
 	payload map[string]any
 }
 
-func newFakeStore() *fakeStore { return &fakeStore{sessions: map[string]*store.GatewaySession{}} }
+func newFakeStore() *fakeStore { return &fakeStore{runs: map[string]*store.GatewayRun{}} }
 
-func (f *fakeStore) GatewaySessionBySecretHash(_ context.Context, hash []byte) (store.GatewaySession, error) {
+func (f *fakeStore) GatewayRunBySecretHash(_ context.Context, hash []byte) (store.GatewayRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s, ok := f.sessions[string(hash)]
+	s, ok := f.runs[string(hash)]
 	if !ok {
-		return store.GatewaySession{}, store.ErrNotFound
+		return store.GatewayRun{}, store.ErrNotFound
 	}
 	return *s, nil
 }
@@ -72,7 +72,7 @@ func (f *fakeStore) GatewaySessionBySecretHash(_ context.Context, hash []byte) (
 func (f *fakeStore) AddUsage(_ context.Context, id uuid.UUID, n int64, _ float64, _ bool) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, s := range f.sessions {
+	for _, s := range f.runs {
 		if s.ID == id {
 			s.TokensUsed += n
 			return s.TokensUsed, nil
@@ -81,7 +81,7 @@ func (f *fakeStore) AddUsage(_ context.Context, id uuid.UUID, n int64, _ float64
 	return 0, store.ErrNotFound
 }
 
-func (f *fakeStore) AppendEvent(_ context.Context, id uuid.UUID, kind string, _ *int, payload any) error {
+func (f *fakeStore) AppendRunEvent(_ context.Context, id uuid.UUID, kind string, payload any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failApp {
@@ -96,7 +96,7 @@ func (f *fakeStore) add(harness, status string, budget, used int64, allow ...str
 	id := uuid.New()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sessions[string(credentials.Hash(secret))] = &store.GatewaySession{
+	f.runs[string(credentials.Hash(secret))] = &store.GatewayRun{
 		ID: id, Status: status, Harness: harness, Allow: allow, TokenBudget: budget, TokensUsed: used,
 	}
 	return secret, id
@@ -105,7 +105,7 @@ func (f *fakeStore) add(harness, status string, budget, used int64, allow ...str
 func (f *fakeStore) used(id uuid.UUID) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, s := range f.sessions {
+	for _, s := range f.runs {
 		if s.ID == id {
 			return s.TokensUsed
 		}
@@ -118,7 +118,7 @@ func (f *fakeStore) eventsFor(id uuid.UUID) []map[string]any {
 	defer f.mu.Unlock()
 	var out []map[string]any
 	for _, e := range f.events {
-		if e.session == id && e.kind == store.EventEgress {
+		if e.run == id && e.kind == store.EventEgress {
 			out = append(out, e.payload)
 		}
 	}
@@ -310,7 +310,7 @@ func TestClaudeSwapAndJSONUsage(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
 	e := newEnv(t, st)
-	secret, id := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
+	secret, id := st.add(run.HarnessClaude, run.StatusRunning, 1000, 0)
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/messages" || r.URL.RawQuery != "beta=true" {
 			t.Errorf("upstream got %s?%s", r.URL.Path, r.URL.RawQuery)
@@ -352,7 +352,7 @@ func TestClaudeSSEUsage(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
 	e := newEnv(t, st)
-	secret, id := st.add(session.HarnessClaude, session.StatusIdle, 1000, 0)
+	secret, id := st.add(run.HarnessClaude, run.StatusRunning, 1000, 0)
 	stream := "event: message_start\n" +
 		`data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":999,"output_tokens":1}}}` + "\r\n\r\n" +
 		"data: {not json\n\n" +
@@ -379,7 +379,7 @@ func TestSSEIsNotBuffered(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
 	e := newEnv(t, st)
-	secret, _ := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
+	secret, _ := st.add(run.HarnessClaude, run.StatusRunning, 1000, 0)
 	release := make(chan struct{})
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -415,7 +415,7 @@ func TestCodexSwapAndUsage(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := NewWithT(t)
-			secret, id := st.add(session.HarnessCodex, session.StatusRunning, 10000, 0)
+			secret, id := st.add(run.HarnessCodex, run.StatusRunning, 10000, 0)
 			e.setOpenAI(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || r.URL.Path != "/v1/responses" {
 					t.Errorf("unexpected upstream %s %s", r.Method, r.URL.Path)
@@ -446,10 +446,10 @@ func TestDenials(t *testing.T) {
 	e := newEnv(t, st)
 	e.setAnthropic(func(w http.ResponseWriter, r *http.Request) { t.Errorf("upstream reached: %s", r.URL.Path) })
 	e.setOpenAI(func(w http.ResponseWriter, r *http.Request) { t.Errorf("upstream reached: %s", r.URL.Path) })
-	claude, claudeID := st.add(session.HarnessClaude, session.StatusRunning, 1000, 0)
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
-	stopped, stoppedID := st.add(session.HarnessClaude, session.StatusStopped, 1000, 0)
-	prov, _ := st.add(session.HarnessClaude, session.StatusProvisioning, 1000, 0)
+	claude, claudeID := st.add(run.HarnessClaude, run.StatusRunning, 1000, 0)
+	codex, _ := st.add(run.HarnessCodex, run.StatusRunning, 1000, 0)
+	stopped, stoppedID := st.add(run.HarnessClaude, run.StatusSucceeded, 1000, 0)
+	queued, _ := st.add(run.HarnessClaude, run.StatusQueued, 1000, 0)
 
 	cases := []struct {
 		name, method, path, auth string
@@ -458,9 +458,9 @@ func TestDenials(t *testing.T) {
 		{"foreign bearer", "POST", "/anthropic/v1/messages", "Bearer sk-ant-api03-somethingelse"},
 		{"no auth", "POST", "/anthropic/v1/messages", ""},
 		{"non-live stopped", "POST", "/anthropic/v1/messages", bearer(stopped)},
-		{"non-live provisioning", "POST", "/anthropic/v1/messages", bearer(prov)},
-		{"claude session on codex route", "POST", "/openai/responses", bearer(claude)},
-		{"codex session on claude route", "POST", "/anthropic/v1/messages", bearer(codex)},
+		{"non-live queued", "POST", "/anthropic/v1/messages", bearer(queued)},
+		{"claude run on codex route", "POST", "/openai/responses", bearer(claude)},
+		{"codex run on claude route", "POST", "/anthropic/v1/messages", bearer(codex)},
 		{"placeholder only in x-api-key", "POST", "/anthropic/v1/messages", ""},
 		{"account route", "GET", "/anthropic/api/oauth/profile", bearer(claude)},
 		{"models", "GET", "/anthropic/v1/models", bearer(claude)},
@@ -500,23 +500,23 @@ func TestDenials(t *testing.T) {
 		}
 		return m
 	}
-	g.Expect(reasons(claudeID)).To(And(HaveKey("route"), HaveKey("harness")), "claude session events")
-	g.Expect(reasons(stoppedID)).To(HaveKey("status"), "stopped session events")
+	g.Expect(reasons(claudeID)).To(And(HaveKey("route"), HaveKey("harness")), "claude run events")
+	g.Expect(reasons(stoppedID)).To(HaveKey("status"), "stopped run events")
 }
 
 func TestBudgetExhausted(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
 	e := newEnv(t, st)
-	claude, claudeID := st.add(session.HarnessClaude, session.StatusRunning, 100, 100)
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 100, 150)
+	claude, claudeID := st.add(run.HarnessClaude, run.StatusRunning, 100, 100)
+	codex, _ := st.add(run.HarnessCodex, run.StatusRunning, 100, 150)
 	for _, c := range []struct{ path, auth string }{
 		{"/anthropic/v1/messages", bearer(claude)},
 		{"/openai/responses", bearer(codex)},
 	} {
 		r := e.do("POST", c.path, c.auth, "{}")
 		g.Expect(r.status).To(Equal(http.StatusTooManyRequests), c.path)
-		g.Expect(strings.TrimSpace(r.body)).To(Equal(`{"error":"session token budget exhausted"}`), c.path)
+		g.Expect(strings.TrimSpace(r.body)).To(Equal(`{"error":"run token budget exhausted"}`), c.path)
 	}
 	g.Expect(e.upstreamN.Load()).To(BeZero(), "upstream reached")
 	ev := st.eventsFor(claudeID)
@@ -528,14 +528,14 @@ func TestEventWriteFailureDoesNotFailRequest(t *testing.T) {
 	st := newFakeStore()
 	st.failApp = true
 	e := newEnv(t, st)
-	claude, _ := st.add(session.HarnessClaude, session.StatusRunning, 100, 100)
+	claude, _ := st.add(run.HarnessClaude, run.StatusRunning, 100, 100)
 	NewWithT(t).Expect(e.do("POST", "/anthropic/v1/messages", bearer(claude), "{}").status).To(Equal(http.StatusTooManyRequests))
 }
 
 func TestMissingKeyNamesTheProvider(t *testing.T) {
 	routes := map[string]struct{ harness, path string }{
-		"Anthropic": {session.HarnessClaude, "/anthropic/v1/messages"},
-		"OpenAI":    {session.HarnessCodex, "/openai/responses"},
+		"Anthropic": {run.HarnessClaude, "/anthropic/v1/messages"},
+		"OpenAI":    {run.HarnessCodex, "/openai/responses"},
 	}
 	for _, c := range []struct{ name, anthropic, openai string }{
 		{"only anthropic", realAnthropicKey, ""},
@@ -552,7 +552,7 @@ func TestMissingKeyNamesTheProvider(t *testing.T) {
 			g.Expect(e.do("GET", "/healthz", "", "").status).To(Equal(200), "gateway must start without keys")
 			for provider, key := range map[string]string{"Anthropic": c.anthropic, "OpenAI": c.openai} {
 				rt := routes[provider]
-				secret, _ := st.add(rt.harness, session.StatusRunning, 1000, 0)
+				secret, _ := st.add(rt.harness, run.StatusRunning, 1000, 0)
 				before := e.upstreamN.Load()
 				r := e.do("POST", rt.path, bearer(secret), "{}")
 				if key != "" {
@@ -571,7 +571,7 @@ func TestKeyProvisionedLaterIsPickedUp(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
 	e := newEnvKeys(t, st, realAnthropicKey, "")
-	codex, _ := st.add(session.HarnessCodex, session.StatusRunning, 1000, 0)
+	codex, _ := st.add(run.HarnessCodex, run.StatusRunning, 1000, 0)
 	g.Expect(e.do("POST", "/openai/responses", bearer(codex), "{}").status).To(Equal(http.StatusBadRequest))
 	writeKey(t, e.gw.OpenAIKeyFile, realOpenAIKey)
 	e.setOpenAI(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
@@ -589,13 +589,13 @@ func TestRejectedKeyHidesUpstreamBody(t *testing.T) {
 	e.setAnthropic(reject)
 	e.setOpenAI(reject)
 	for _, c := range []struct{ provider, harness, path string }{
-		{"Anthropic", session.HarnessClaude, "/anthropic/v1/messages"},
-		{"Anthropic", session.HarnessClaude, "/anthropic/v1/messages/count_tokens"},
-		{"OpenAI", session.HarnessCodex, "/openai/responses"},
+		{"Anthropic", run.HarnessClaude, "/anthropic/v1/messages"},
+		{"Anthropic", run.HarnessClaude, "/anthropic/v1/messages/count_tokens"},
+		{"OpenAI", run.HarnessCodex, "/openai/responses"},
 	} {
 		t.Run(c.path, func(t *testing.T) {
 			g := NewWithT(t)
-			secret, _ := st.add(c.harness, session.StatusRunning, 1000, 0)
+			secret, _ := st.add(c.harness, run.StatusRunning, 1000, 0)
 			r := e.do("POST", c.path, bearer(secret), "{}")
 			g.Expect(r.status).To(Equal(http.StatusBadRequest))
 			g.Expect(r.body).To(ContainSubstring(c.provider + " rejected the configured API key"))
@@ -640,8 +640,8 @@ func TestConnectProxy(t *testing.T) {
 	g := NewWithT(t)
 	st := newFakeStore()
 	e := newEnv(t, st)
-	secret, id := st.add(session.HarnessClaude, session.StatusProvisioning, 1000, 0, "example.test")
-	stopped, stoppedID := st.add(session.HarnessClaude, session.StatusStopped, 1000, 0, "example.test")
+	secret, id := st.add(run.HarnessClaude, run.StatusRunning, 1000, 0, "example.test")
+	stopped, stoppedID := st.add(run.HarnessClaude, run.StatusSucceeded, 1000, 0, "example.test")
 
 	resp, _, _ := connect(t, e.proxy.URL, "CONNECT", "example.test:443", "", "")
 	g.Expect(resp.StatusCode).To(Equal(http.StatusProxyAuthRequired), "missing auth")
@@ -656,7 +656,7 @@ func TestConnectProxy(t *testing.T) {
 		{"suffix trick", "example.test.evil.com:443", basic(secret), 403},
 		{"wrong port", "example.test:8443", basic(secret), 403},
 		{"no port", "example.test", basic(secret), 403},
-		{"stopped session", "example.test:443", basic(stopped), 403},
+		{"stopped run", "example.test:443", basic(stopped), 403},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			resp, _, _ := connect(t, e.proxy.URL, "CONNECT", c.target, c.auth, "")

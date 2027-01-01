@@ -5,12 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"terrarium/internal/run"
+)
+
+// Event kinds.
+const (
+	EventLifecycle = "lifecycle"
+	EventHarness   = "harness"
+	EventStderr    = "stderr"
+	EventEgress    = "egress"
+	EventSystem    = "system"
 )
 
 // ErrIdempotencyConflict is returned when an idempotency key was already used for another request.
@@ -28,7 +38,16 @@ type Run struct {
 	CreatedAt         time.Time
 	StartedAt         *time.Time
 	EndedAt           *time.Time
+	TokensUsed        int64
+	CostUSD           float64
+	// CostComplete is false if some requests used a model without a list price.
+	CostComplete bool
+	// Output says how much of the agent's output is already stored as events.
+	Output Offsets
 }
+
+// Offsets are byte positions in the agent's output streams.
+type Offsets struct{ Stdout, Stderr int64 }
 
 type NewRun struct {
 	Owner  string
@@ -48,7 +67,8 @@ type RunEvent struct {
 	TS      time.Time       `json:"ts"`
 }
 
-const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), created_at, started_at, ended_at`
+const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), created_at, started_at, ended_at,
+	tokens_used, cost_usd::float8, cost_complete, stdout_offset, stderr_offset`
 
 // scanRun scans runCols, then any extra columns selected after them.
 func scanRun(row pgx.Row, extra ...any) (Run, error) {
@@ -57,7 +77,8 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 		spec []byte
 	)
 	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error,
-		&r.CreatedAt, &r.StartedAt, &r.EndedAt}, extra...)...)
+		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
+		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Output.Stdout, &r.Output.Stderr}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -134,6 +155,21 @@ func (s *Store) ListRuns(ctx context.Context, statuses []string, limit, offset i
 	return out, total, rows.Err()
 }
 
+// StartRun moves a queued run to running and lets its sandbox use the gateway with the secret that
+// hashes to secretHash. Like TransitionRun, it reports whether the run changed.
+func (s *Store) StartRun(ctx context.Context, id uuid.UUID, secretHash []byte) (bool, error) {
+	var changed bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		if changed, err = transitionRun(ctx, tx, id, run.StatusRunning, "creating sandbox"); err != nil || !changed {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE runs SET gateway_secret_hash = $2 WHERE id = $1`, id, secretHash)
+		return err
+	})
+	return changed, err
+}
+
 // TransitionRun moves a run to `to` if run.Predecessors allows it from the current status, and
 // records the change with its reason. It reports whether the run changed: of several concurrent
 // writers only one ends the run, and the others get false.
@@ -191,6 +227,36 @@ func (s *Store) CancelRun(ctx context.Context, id uuid.UUID, by string) (Run, er
 	return r, err
 }
 
+// NewEvent is an event to append in a batch.
+type NewEvent struct {
+	Kind    string
+	Payload any
+}
+
+// AppendRunOutput stores the events read from the agent's output between two offsets, together with
+// the new offsets, so a collector that takes over neither loses nor repeats output. It fails if the
+// run has ended or another collector has already moved the offsets.
+func (s *Store) AppendRunOutput(ctx context.Context, id uuid.UUID, from, to Offsets, events []NewEvent) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE runs SET stdout_offset = $4, stderr_offset = $5
+			WHERE id = $1 AND stdout_offset = $2 AND stderr_offset = $3 AND status = $6`,
+			id, from.Stdout, from.Stderr, to.Stdout, to.Stderr, run.StatusRunning)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errors.New("the run has ended or another collector stored this output")
+		}
+		for _, e := range events {
+			if err := appendRunEvent(ctx, tx, id, e.Kind, e.Payload); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // AppendRunEvent adds one event to a run's stream. payload must marshal to a JSON object.
 func (s *Store) AppendRunEvent(ctx context.Context, id uuid.UUID, kind string, payload any) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -205,6 +271,9 @@ func appendRunEvent(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind string, p
 	if err != nil {
 		return err
 	}
+	if b, err = storable(b); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `SELECT 1 FROM runs WHERE id = $1 FOR NO KEY UPDATE`, id)
 	if err != nil {
 		return err
@@ -214,6 +283,26 @@ func appendRunEvent(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind string, p
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO run_events (run_id, kind, payload) VALUES ($1, $2, $3)`, id, kind, b)
 	return err
+}
+
+var jsonEscape = regexp.MustCompile(`\\(u0000|.)`)
+
+// storable replaces what JSON allows but jsonb rejects: NUL characters and unpaired surrogates.
+// Agents print them when they show binary or cut-off text, and the event could never be stored.
+func storable(b []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(v) // replaces unpaired surrogates and invalid UTF-8
+	return jsonEscape.ReplaceAllFunc(b, func(esc []byte) []byte {
+		if string(esc) == `\u0000` {
+			return []byte(`\ufffd`)
+		}
+		return esc
+	}), err
 }
 
 // RunEvents returns up to limit events with id > after, oldest first. An empty kind means all.

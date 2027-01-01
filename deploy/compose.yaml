@@ -40,24 +40,15 @@ services:
   server:
     <<: *control-plane
     command: ["server"]
-    # The supervisor exits if it loses its database lock; restart rather than run unsupervised.
     restart: unless-stopped
-    # Creates sandboxes through the Docker socket. Socket access is root-equivalent on the host;
-    # in the real setup this moves to a sandbox runtime API (see threat model).
-    user: root
     environment:
       <<: *cp-env
-      # Commit identity for agent pushes; `make up` takes it from the host's git config.
-      TERRARIUM_GIT_USER_NAME: ${TERRARIUM_GIT_USER_NAME:-}
-      TERRARIUM_GIT_USER_EMAIL: ${TERRARIUM_GIT_USER_EMAIL:-}
       # Login is by user name only, so it is served only to these hosts (comma-separated).
       TERRARIUM_LOGIN_ALLOWED_HOSTS: ${TERRARIUM_LOGIN_ALLOWED_HOSTS:-localhost}
     secrets: [session_key]
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - ../platform/config:/etc/terrarium:ro
     ports: ["127.0.0.1:8080:8080"]
-    networks: [default, sandbox]
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
       test: ["CMD", "/terrarium", "healthcheck", "http://127.0.0.1:8080/healthz"]
@@ -144,8 +135,23 @@ services:
     <<: *control-plane
     command: ["worker"]
     restart: unless-stopped
-    # Restarted with Temporal so the namespace and startup checks also run against a changed database.
-    depends_on: { temporal: { condition: service_healthy, restart: true } }
+    # Creates sandboxes through the Docker socket. Socket access is root-equivalent on the host;
+    # in the real setup this moves to a sandbox runtime API (see threat model).
+    user: root
+    environment:
+      <<: *cp-env
+      # Commit identity for agent pushes; `mise run up` takes it from the host's git config.
+      TERRARIUM_GIT_USER_NAME: ${TERRARIUM_GIT_USER_NAME:-}
+      TERRARIUM_GIT_USER_EMAIL: ${TERRARIUM_GIT_USER_EMAIL:-}
+    secrets: [session_key]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # On the sandbox network to reach sandboxd. It serves only /healthz there.
+    networks: [default, sandbox]
+    depends_on:
+      postgres: { condition: service_healthy }
+      # Restarted with Temporal so the namespace and startup checks also run against a changed database.
+      temporal: { condition: service_healthy, restart: true }
     healthcheck:
       test: ["CMD", "/terrarium", "healthcheck", "http://127.0.0.1:8080/healthz"]
       interval: 2s
@@ -164,7 +170,7 @@ services:
 
 secrets:
   session_key:
-    # Derives per-session gateway secrets; created once by `make up`.
+    # Derives user API tokens and each run's gateway and sandboxd secrets; created once by `mise run up`.
     file: ${HOME}/.terrarium/session.key
   # `mise run up` fills these from the macOS keychain; they are never written to disk in the repo.
   # Empty: requests for that provider are refused with an error naming the key.

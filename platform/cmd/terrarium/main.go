@@ -1,5 +1,4 @@
-// Command terrarium runs the control-plane processes: server (API + supervisor), gateway,
-// worker, migrate.
+// Command terrarium runs the control-plane processes: server (API), gateway, worker, migrate.
 package main
 
 import (
@@ -40,7 +39,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(
 		&cobra.Command{
 			Use:   "server",
-			Short: "Run the API, MCP endpoint and the session supervisor",
+			Short: "Run the HTTP API",
 			Args:  cobra.NoArgs,
 			RunE:  func(cmd *cobra.Command, _ []string) error { return logged(cmd, runServer(cmd.Context())) },
 		},
@@ -52,7 +51,7 @@ func rootCmd() *cobra.Command {
 		},
 		&cobra.Command{
 			Use:   "worker",
-			Short: "Run the Temporal worker",
+			Short: "Run the Temporal worker, which executes runs",
 			Args:  cobra.NoArgs,
 			RunE:  func(cmd *cobra.Command, _ []string) error { return logged(cmd, runWorker(cmd.Context())) },
 		},

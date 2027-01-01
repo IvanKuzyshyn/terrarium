@@ -6,7 +6,7 @@ import (
 
 	. "github.com/onsi/gomega"
 
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 )
 
 // Lines captured from the spikes (Claude Code 2.1.296, Codex 0.162.1), trimmed.
@@ -21,67 +21,40 @@ var (
 	codexFailed   = `{"type":"turn.failed","error":{"message":"Fatal error: boom"}}`
 )
 
-func TestParseClaude(t *testing.T) {
-	g := NewWithT(t)
-	u, _, ok := ParseLine(session.HarnessClaude, []byte(claudeInit))
-	g.Expect(ok).To(BeTrue(), "init")
-	g.Expect(u.HarnessSession).To(Equal("be35dd33-1b7b-415f-865d-7ad0fe2e22ab"), "init")
-	u, _, _ = ParseLine(session.HarnessClaude, []byte(claudeMessage))
-	g.Expect(u.Message).To(Equal("ok"), "message")
-	u, _, _ = ParseLine(session.HarnessClaude, []byte(claudeResult))
-	g.Expect(u.Final).To(BeTrue(), "result")
-	g.Expect(u.Failed).To(BeFalse(), "result")
-	g.Expect(u.Message).To(Equal("ok"), "result")
-	g.Expect(u.Usage.InputTokens).To(Equal(int64(14)), "result")
-	g.Expect(u.Usage.OutputTokens).To(Equal(int64(272)), "result")
-	g.Expect(u.Usage.AgentSteps).To(Equal(3), "result")
-	u, _, _ = ParseLine(session.HarnessClaude, []byte(claudeMaxTurn))
-	g.Expect(u.Final).To(BeTrue(), "max turns")
-	g.Expect(u.Failed).To(BeTrue(), "max turns")
-	g.Expect(u.Error).To(HavePrefix("error_max_turns"), "max turns")
-	_, _, ok = ParseLine(session.HarnessClaude, []byte("not json"))
-	g.Expect(ok).To(BeFalse(), "non-JSON accepted")
+func TestParse(t *testing.T) {
+	for name, c := range map[string]struct {
+		harness, event string
+		want           Update
+	}{
+		"claude init":      {run.HarnessClaude, claudeInit, Update{}},
+		"claude message":   {run.HarnessClaude, claudeMessage, Update{Message: "ok"}},
+		"claude result":    {run.HarnessClaude, claudeResult, Update{Message: "ok", Final: true}},
+		"claude max turns": {run.HarnessClaude, claudeMaxTurn, Update{Final: true, Failed: true, Error: "error_max_turns"}},
+		"codex thread":     {run.HarnessCodex, codexThread, Update{}},
+		"codex message":    {run.HarnessCodex, codexMessage, Update{Message: "41"}},
+		"codex done":       {run.HarnessCodex, codexDone, Update{Final: true}},
+		"codex failed":     {run.HarnessCodex, codexFailed, Update{Final: true, Failed: true, Error: "Fatal error: boom"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			NewWithT(t).Expect(Parse(c.harness, []byte(c.event))).To(Equal(c.want))
+		})
+	}
 }
 
-func TestParseCodex(t *testing.T) {
+func TestArgv(t *testing.T) {
 	g := NewWithT(t)
-	u, _, _ := ParseLine(session.HarnessCodex, []byte(codexThread))
-	g.Expect(u.HarnessSession).To(Equal("01a12548-5ca3-7e01-b3c4-f15ef9754926"), "thread")
-	u, _, _ = ParseLine(session.HarnessCodex, []byte(codexMessage))
-	g.Expect(u.Message).To(Equal("41"), "message")
-	u, _, _ = ParseLine(session.HarnessCodex, []byte(codexDone))
-	g.Expect(u.Final).To(BeTrue(), "done")
-	g.Expect(u.Failed).To(BeFalse(), "done")
-	g.Expect(u.Usage.ThreadInputTokens).To(Equal(int64(12926)), "done")
-	g.Expect(u.Usage.ThreadCachedInputTokens).To(Equal(int64(9600)), "done")
-	// Spike S2 totals: turn 1 = 11250 input (9600 cached), 5 output; turn 2 thread totals above.
-	prev := Usage{ThreadInputTokens: 1650, ThreadOutputTokens: 5, ThreadCachedInputTokens: 9600}
-	got := u.Usage.PerTurn(&prev)
-	g.Expect(got.InputTokens).To(Equal(int64(11276)), "per turn")
-	g.Expect(got.OutputTokens).To(Equal(int64(5)), "per turn")
-	g.Expect(got.CachedInputTokens).To(Equal(int64(0)), "per turn")
-	g.Expect(u.Usage.PerTurn(nil).InputTokens).To(Equal(int64(12926)), "first turn")
-	u, _, _ = ParseLine(session.HarnessCodex, []byte(codexFailed))
-	g.Expect(u.Final).To(BeTrue(), "failed")
-	g.Expect(u.Failed).To(BeTrue(), "failed")
-	g.Expect(u.Error).To(Equal("Fatal error: boom"), "failed")
-}
-
-func TestTurnArgv(t *testing.T) {
-	g := NewWithT(t)
-	spec := session.Spec{Harness: session.HarnessClaude, Limits: session.Limits{MaxAgentSteps: 5}}
-	argv := TurnArgv(spec, "-rf /", "sid")
-	g.Expect(argv).To(ContainElements("--resume", "5"), "claude argv")
+	spec := run.Spec{Harness: run.HarnessClaude, Limits: run.Limits{MaxAgentSteps: 5}}
+	argv := Argv(spec, "-rf /")
+	g.Expect(argv).To(ContainElements("--max-turns", "5"), "claude argv")
 	g.Expect(argv[len(argv)-2:]).To(Equal([]string{"--", "-rf /"}), "claude argv")
-	spec.Harness = session.HarnessCodex
-	argv = TurnArgv(spec, "-rf /", "tid")
-	want := []string{"codex", "exec", "resume", "tid", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--", "-rf /"}
-	g.Expect(argv).To(Equal(want), "codex argv")
+	spec.Harness = run.HarnessCodex
+	want := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--", "-rf /"}
+	g.Expect(Argv(spec, "-rf /")).To(Equal(want), "codex argv")
 }
 
 func TestContainerEnvHasNoRealSecrets(t *testing.T) {
 	g := NewWithT(t)
-	env := ContainerEnv("sid", session.Spec{Harness: session.HarnessClaude}, Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}, strings.Repeat("a", 64))
+	env := ContainerEnv("sid", run.Spec{Harness: run.HarnessClaude}, Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}, strings.Repeat("a", 64))
 	g.Expect(env["ANTHROPIC_AUTH_TOKEN"]).To(HavePrefix("terrarium-"))
 	g.Expect(env).To(HaveKeyWithValue("NO_PROXY", "gateway"))
 	g.Expect(env).NotTo(HaveKey("OPENAI_API_KEY"), "placeholder for the other harness")
@@ -90,7 +63,7 @@ func TestContainerEnvHasNoRealSecrets(t *testing.T) {
 func TestCodexUsesAPIKeyPlaceholder(t *testing.T) {
 	g := NewWithT(t)
 	gw := Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}
-	spec := session.Spec{Harness: session.HarnessCodex}
+	spec := run.Spec{Harness: run.HarnessCodex}
 	g.Expect(ContainerEnv("sid", spec, gw, strings.Repeat("a", 64))["OPENAI_API_KEY"]).To(HavePrefix("terrarium-"))
 	files := SetupFiles("sid", spec, gw)
 	g.Expect(files).To(HaveLen(2), "only AGENTS.md and config.toml; no auth.json")
@@ -106,7 +79,7 @@ func TestContainerEnvRoutesGitHubThroughGateway(t *testing.T) {
 	g := NewWithT(t)
 	secret := strings.Repeat("a", 64)
 	gw := Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128", GitName: "Ada", GitEmail: "ada@example.com"}
-	env := ContainerEnv("sid", session.Spec{Harness: session.HarnessCodex, Repo: "octo/hello"}, gw, secret)
+	env := ContainerEnv("sid", run.Spec{Harness: run.HarnessCodex, Repo: "octo/hello"}, gw, secret)
 	github := "http://terrarium:" + secret + "@gateway:8080/github"
 	g.Expect(env).To(HaveKeyWithValue("GIT_CONFIG_KEY_0", "url."+github+"/.insteadOf"), "git rewrite")
 	g.Expect(env).To(HaveKeyWithValue("GIT_CONFIG_VALUE_0", "https://github.com/"), "git rewrite")
@@ -119,14 +92,14 @@ func TestContainerEnvRoutesGitHubThroughGateway(t *testing.T) {
 
 func TestSetupFilesPublishGuide(t *testing.T) {
 	gw := Gateway{URL: "http://gateway:8080"}
-	for harness, path := range map[string]string{session.HarnessClaude: Home + "/.claude/CLAUDE.md", session.HarnessCodex: Home + "/.codex/AGENTS.md"} {
+	for harness, path := range map[string]string{run.HarnessClaude: Home + "/.claude/CLAUDE.md", run.HarnessCodex: Home + "/.codex/AGENTS.md"} {
 		t.Run(harness, func(t *testing.T) {
 			g := NewWithT(t)
-			files := SetupFiles("sid", session.Spec{Harness: harness, Repo: "octo/hello"}, gw)
+			files := SetupFiles("sid", run.Spec{Harness: harness, Repo: "octo/hello"}, gw)
 			g.Expect(files).NotTo(BeEmpty())
 			g.Expect(files[0].Path).To(Equal(path))
 			g.Expect(string(files[0].Data)).To(ContainSubstring("terrarium/sid/"))
-			files = SetupFiles("sid", session.Spec{Harness: harness}, gw)
+			files = SetupFiles("sid", run.Spec{Harness: harness}, gw)
 			guide := string(files[0].Data)
 			g.Expect(files[0].Path).To(Equal(path), "without a repo")
 			g.Expect(guide).To(ContainSubstring(OutcomeMarker), "without a repo")
@@ -137,22 +110,22 @@ func TestSetupFilesPublishGuide(t *testing.T) {
 
 func TestReportedFailure(t *testing.T) {
 	cases := []struct {
-		reply, reason, rest string
-		failed              bool
+		reply, reason string
+		failed        bool
 	}{
-		{"Done.", "", "Done.", false},
-		{"I could not reach it.\n\nTERRARIUM_OUTCOME: failed - wttr.in is not reachable\n", "wttr.in is not reachable", "I could not reach it.", true},
-		{"TERRARIUM_OUTCOME: failed: denied", "denied", "", true},
-		{"Sorry.\nTERRARIUM_OUTCOME: failed", "no reason given", "Sorry.", true},
+		{"Done.", "", false},
+		{"", "", false},
+		{"I could not reach it.\n\nTERRARIUM_OUTCOME: failed - wttr.in is not reachable\n", "wttr.in is not reachable", true},
+		{"TERRARIUM_OUTCOME: failed: denied", "denied", true},
+		{"Sorry.\nTERRARIUM_OUTCOME: failed", "no reason given", true},
 		// Only the last line counts: quoting the marker mid-reply is not a failure.
-		{"Use TERRARIUM_OUTCOME: failed when stuck.\nAll good.", "", "Use TERRARIUM_OUTCOME: failed when stuck.\nAll good.", false},
+		{"Use TERRARIUM_OUTCOME: failed when stuck.\nAll good.", "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.reply, func(t *testing.T) {
 			g := NewWithT(t)
-			reason, rest, failed := ReportedFailure(c.reply)
+			reason, failed := ReportedFailure(c.reply)
 			g.Expect(reason).To(Equal(c.reason))
-			g.Expect(rest).To(Equal(c.rest))
 			g.Expect(failed).To(Equal(c.failed))
 		})
 	}

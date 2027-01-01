@@ -13,46 +13,48 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"terrarium/internal/session"
+	"terrarium/internal/run"
 )
 
 var ErrNotFound = errors.New("sandbox not found")
 
 const (
-	LabelSessionID = "terrarium.session-id"
-	labelManaged   = "terrarium.managed"
-	labelInstance  = "terrarium.instance"
-	sandboxdPort   = 7777
-	apiVersion     = "v1.47"
+	namePrefix    = "terrarium-sbx-"
+	labelManaged  = "terrarium.managed"
+	labelInstance = "terrarium.instance"
+	sandboxdPort  = 7777
+	apiVersion    = "v1.47"
 )
 
 type CreateRequest struct {
-	SessionID    uuid.UUID
+	RunID        uuid.UUID
 	Image        string
 	Env          map[string]string
-	Resources    session.Resources
+	Resources    run.Resources
 	SandboxToken string
 }
 
 type Sandbox struct {
-	SessionID   uuid.UUID
+	RunID       uuid.UUID
 	ContainerID string
-	Endpoint    string // sandboxd base URL reachable from the server
+	Endpoint    string // sandboxd base URL reachable from the worker
 	Running     bool
 }
 
 type Provider interface {
-	// Name returns the deterministic container name; recorded before Create as the cleanup obligation.
-	Name(sessionID uuid.UUID) string
-	// Create is idempotent by session id: an existing sandbox is returned (and started) as is.
+	// Name returns the deterministic container name, so a sandbox can be removed without having
+	// seen the response to its creation.
+	Name(runID uuid.UUID) string
+	// Create is idempotent by run id: an existing sandbox is returned (and started) as is.
 	Create(ctx context.Context, req CreateRequest) (Sandbox, error)
-	Get(ctx context.Context, sessionID uuid.UUID) (Sandbox, error)
+	Get(ctx context.Context, runID uuid.UUID) (Sandbox, error)
 	// Delete removes the sandbox and its home volume; deleting a missing sandbox is not an error.
-	Delete(ctx context.Context, sessionID uuid.UUID) error
+	Delete(ctx context.Context, runID uuid.UUID) error
 	List(ctx context.Context) ([]Sandbox, error)
 }
 
@@ -69,11 +71,11 @@ func NewDocker(socketPath, network, instance string) *Docker {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", socketPath)
 	}}
-	// A hung daemon must not stall the reconcile loop forever.
+	// A hung daemon must not stall the worker forever.
 	return &Docker{network: network, instance: instance, hc: &http.Client{Transport: tr, Timeout: 60 * time.Second}}
 }
 
-func (d *Docker) Name(id uuid.UUID) string { return "terrarium-sbx-" + id.String() }
+func (d *Docker) Name(id uuid.UUID) string { return namePrefix + id.String() }
 func volumeName(id uuid.UUID) string       { return "terrarium-home-" + id.String() }
 
 func (d *Docker) endpoint(id uuid.UUID) string {
@@ -91,7 +93,7 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 	body := map[string]any{
 		"Image":  req.Image,
 		"Env":    env,
-		"Labels": map[string]string{LabelSessionID: req.SessionID.String(), labelManaged: "true", labelInstance: d.instance},
+		"Labels": map[string]string{labelManaged: "true", labelInstance: d.instance},
 		// Explicit, so an image without USER never runs the agent as root.
 		"User": "1000:1000",
 		"HostConfig": map[string]any{
@@ -99,7 +101,7 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 			"ReadonlyRootfs": true,
 			"Tmpfs":          map[string]string{"/tmp": "rw,nosuid,nodev,size=512m"},
 			"Mounts": []map[string]any{{
-				"Type": "volume", "Source": volumeName(req.SessionID), "Target": "/home/agent",
+				"Type": "volume", "Source": volumeName(req.RunID), "Target": "/home/agent",
 			}},
 			"CapDrop":       []string{"ALL"},
 			"SecurityOpt":   []string{"no-new-privileges:true"},
@@ -110,16 +112,16 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 			"RestartPolicy": map[string]string{"Name": "no"},
 		},
 	}
-	q := url.Values{"name": {d.Name(req.SessionID)}}
+	q := url.Values{"name": {d.Name(req.RunID)}}
 	status, err := d.do(ctx, http.MethodPost, "/containers/create?"+q.Encode(), body, nil)
 	if err != nil && status != http.StatusConflict {
 		return Sandbox{}, fmt.Errorf("create container: %w", err)
 	}
 	// 409: a previous attempt already created it; start and return the same container.
-	if status, err := d.do(ctx, http.MethodPost, "/containers/"+d.Name(req.SessionID)+"/start", nil, nil); err != nil && status != http.StatusNotModified {
+	if status, err := d.do(ctx, http.MethodPost, "/containers/"+d.Name(req.RunID)+"/start", nil, nil); err != nil && status != http.StatusNotModified {
 		return Sandbox{}, fmt.Errorf("start container: %w", err)
 	}
-	return d.Get(ctx, req.SessionID)
+	return d.Get(ctx, req.RunID)
 }
 
 func (d *Docker) Get(ctx context.Context, id uuid.UUID) (Sandbox, error) {
@@ -136,7 +138,7 @@ func (d *Docker) Get(ctx context.Context, id uuid.UUID) (Sandbox, error) {
 	if err != nil {
 		return Sandbox{}, err
 	}
-	return Sandbox{SessionID: id, ContainerID: info.ID, Endpoint: d.endpoint(id), Running: info.State.Running}, nil
+	return Sandbox{RunID: id, ContainerID: info.ID, Endpoint: d.endpoint(id), Running: info.State.Running}, nil
 }
 
 func (d *Docker) Delete(ctx context.Context, id uuid.UUID) error {
@@ -154,20 +156,23 @@ func (d *Docker) Delete(ctx context.Context, id uuid.UUID) error {
 func (d *Docker) List(ctx context.Context) ([]Sandbox, error) {
 	filters, _ := json.Marshal(map[string][]string{"label": {labelManaged + "=true", labelInstance + "=" + d.instance}})
 	var list []struct {
-		ID     string            `json:"Id"`
-		State  string            `json:"State"`
-		Labels map[string]string `json:"Labels"`
+		ID    string   `json:"Id"`
+		State string   `json:"State"`
+		Names []string `json:"Names"`
 	}
 	if _, err := d.do(ctx, http.MethodGet, "/containers/json?all=true&filters="+url.QueryEscape(string(filters)), nil, &list); err != nil {
 		return nil, err
 	}
 	out := make([]Sandbox, 0, len(list))
 	for _, c := range list {
-		id, err := uuid.Parse(c.Labels[LabelSessionID])
+		if len(c.Names) == 0 {
+			continue // a container that is being removed
+		}
+		id, err := uuid.Parse(strings.TrimPrefix(c.Names[0], "/"+namePrefix))
 		if err != nil {
 			continue
 		}
-		out = append(out, Sandbox{SessionID: id, ContainerID: c.ID, Endpoint: d.endpoint(id), Running: c.State == "running"})
+		out = append(out, Sandbox{RunID: id, ContainerID: c.ID, Endpoint: d.endpoint(id), Running: c.State == "running"})
 	}
 	return out, nil
 }

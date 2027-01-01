@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -164,7 +165,7 @@ func TestPresetEditsDoNotAffectExistingRuns(t *testing.T) {
 	g.Expect(os.WriteFile(path, []byte(edited), 0o600)).To(Succeed())
 	cat, err := catalog.Load(path)
 	g.Expect(err).NotTo(HaveOccurred())
-	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Log: testutil.Logger()}).Handler())
+	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Log: testutil.Logger()}).Handler())
 	t.Cleanup(srv.Close)
 	e.srv = srv
 
@@ -242,6 +243,36 @@ func TestCancelRun(t *testing.T) {
 	g.Expect(body).To(And(HaveKeyWithValue("status", "running"), HaveKeyWithValue("cancel_requested", true)))
 	code, _ = cancel(uuid.New(), alice)
 	g.Expect(code).To(Equal(http.StatusNotFound))
+}
+
+// The workflow is told only about runs that can still change, and a failure to reach it is left to
+// the worker instead of failing a request that has already been stored.
+func TestRunWorkflowCalls(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	cancel := func(id uuid.UUID) {
+		code, body := e.do(t, http.MethodPost, "/runs/"+id.String()+"/cancel", alice, nil)
+		g.Expect(code).To(Equal(http.StatusOK), "%v", body)
+	}
+	for _, err := range []error{nil, errors.New("temporal is down")} {
+		e.workflows.err = err
+		key := fmt.Sprintf("key-%t", err == nil)
+		code, body := e.postRun(t, alice, runBody("r"), key)
+		g.Expect(code).To(Equal(http.StatusAccepted), "%v", body)
+		id := uuid.MustParse(body["id"].(string))
+		e.postRun(t, alice, runBody("r"), key)
+		g.Expect(e.workflows.take()).To(Equal([]string{"start " + id.String(), "start " + id.String()}), "a retry starts a queued run again")
+
+		e.transition(t, id, run.StatusRunning)
+		e.postRun(t, alice, runBody("r"), key)
+		g.Expect(e.workflows.take()).To(BeEmpty(), "retry after the run started")
+		cancel(id)
+		g.Expect(e.workflows.take()).To(Equal([]string{"cancel " + id.String()}))
+		e.transition(t, id, run.StatusCancelled)
+		cancel(id)
+		g.Expect(e.workflows.take()).To(BeEmpty(), "cancel after the run ended")
+	}
 }
 
 func TestRunEventsPaging(t *testing.T) {

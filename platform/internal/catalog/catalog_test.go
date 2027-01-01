@@ -73,33 +73,6 @@ func TestLoadRejectsMultipleDocuments(t *testing.T) {
 	g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring("one YAML document"))))
 }
 
-func TestResolveLifecycle(t *testing.T) {
-	g := NewWithT(t)
-	c, err := Load(filepath.Join("..", "..", "config", "presets.yaml"))
-	g.Expect(err).NotTo(HaveOccurred())
-	spec, err := c.Resolve(Request{Harness: "codex"})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(spec.Lifecycle.OnComplete).To(Equal("terminate"), "default lifecycle")
-	g.Expect(spec.Lifecycle.OnFailure).To(Equal("terminate"), "default lifecycle")
-	g.Expect(spec.Lifecycle.OnStop).To(Equal("keep_idle"), "default lifecycle")
-	spec, _ = c.Resolve(Request{Harness: "codex", KeepIdle: true})
-	g.Expect(spec.Lifecycle.OnComplete).To(Equal("keep_idle"), "keep_idle lifecycle")
-	g.Expect(spec.Lifecycle.OnFailure).To(Equal("keep_idle"), "keep_idle lifecycle")
-	g.Expect(spec.Lifecycle.OnStop).To(Equal("keep_idle"), "keep_idle lifecycle")
-}
-
-func TestResolveRejectsUnknownLifecycleAction(t *testing.T) {
-	g := NewWithT(t)
-	p := filepath.Join(t.TempDir(), "p.yaml")
-	yaml := "defaults: {image: x, resources: {cpus: 1, memory_mb: 1, pids: 1}, limits: {ttl_seconds: 1, token_budget: 1},\n" +
-		"  lifecycle: {on_complete: explode, on_failure: terminate, on_stop: keep_idle}}\npresets:\n  default: {}\n"
-	g.Expect(os.WriteFile(p, []byte(yaml), 0o600)).To(Succeed())
-	c, err := Load(p)
-	g.Expect(err).NotTo(HaveOccurred())
-	_, err = c.Resolve(Request{Harness: "codex"})
-	g.Expect(err).To(HaveOccurred(), "unknown lifecycle action accepted")
-}
-
 func TestResolveGuard(t *testing.T) {
 	g := NewWithT(t)
 	c, err := Load(filepath.Join("..", "..", "config", "presets.yaml"))
@@ -109,7 +82,7 @@ func TestResolveGuard(t *testing.T) {
 	g.Expect(spec.Guard).To(Equal("monitor"), "default guard")
 
 	p := filepath.Join(t.TempDir(), "p.yaml")
-	g.Expect(os.WriteFile(p, []byte("defaults:\n  image: i\n  resources: { cpus: 1, memory_mb: 1, pids: 1 }\n  limits: { token_budget: 1, ttl_seconds: 1 }\n  lifecycle: { on_complete: terminate, on_failure: terminate, on_stop: terminate }\n  guard: monitor\npresets:\n  default: {}\n  strict: { guard: block }\n  bad: { guard: loud }\n"), 0o600)).To(Succeed())
+	g.Expect(os.WriteFile(p, []byte("defaults:\n  image: i\n  resources: { cpus: 1, memory_mb: 1, pids: 1 }\n  limits: { token_budget: 1, ttl_seconds: 1 }\n  guard: monitor\npresets:\n  default: {}\n  strict: { guard: block }\n  bad: { guard: loud }\n"), 0o600)).To(Succeed())
 	c, err = Load(p)
 	g.Expect(err).NotTo(HaveOccurred())
 	spec, err = c.Resolve(Request{Harness: "codex", Preset: "strict"})
