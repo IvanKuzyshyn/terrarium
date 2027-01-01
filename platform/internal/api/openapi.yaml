@@ -355,7 +355,7 @@ components:
         error: { type: string, description: Why a run failed. }
         tokens_used: { type: integer, description: "Uncached input, cache writes and output." }
         cost_usd: { type: number, description: Cost estimate from API list prices. }
-        cost_complete: { type: boolean, description: False if a model was unpriced (cost is a lower bound). }
+        cost_complete: { type: boolean, description: False if a response broke off without reporting its usage (cost is a lower bound). }
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }

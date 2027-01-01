@@ -14,7 +14,8 @@ defaults:
   limits:
     max_agent_steps: 50
     token_budget: 2000000
-    ttl_seconds: 14400 # how long a run may take
+    cost_usd: 2 # estimated from pricing.yaml
+    ttl_seconds: 1800 # how long a run may take, provisioning included
 
 presets:
   default: {}

@@ -18,43 +18,45 @@ const (
 	usageCodex
 )
 
-// Bounds on what the tee keeps in memory. Oversized lines or bodies are skipped, not failed.
+// Bounds on what the tee keeps in memory. Oversized lines or bodies are skipped, not failed. Both are
+// well above maxInferenceBody, because OpenAI's final event repeats parts of the request, and skipping
+// it would lose the usage.
 const (
-	maxSSELine  = 1 << 20
-	maxJSONBody = 8 << 20
+	maxSSELine  = 32 << 20
+	maxJSONBody = 32 << 20
 )
 
 // usageTee passes the upstream body through unchanged and parses usage from the bytes as they go
 // by. It never holds bytes back, so streaming is unaffected. It reports once, at EOF or Close.
+// complete is false if the response ended without its final usage.
 type usageTee struct {
 	rc     io.ReadCloser
 	kind   usageKind
 	sse    bool
 	sniff  bool // no usable Content-Type: decide SSE vs JSON from the first byte
-	report func(pricing.Usage)
+	report func(u pricing.Usage, complete bool)
 
 	line     []byte
 	skipLine bool
 	body     []byte
 	skipBody bool
 
-	usage pricing.Usage
+	usage    pricing.Usage
+	complete bool
 
 	once sync.Once
 }
 
-func newUsageTee(rc io.ReadCloser, kind usageKind, contentType string, report func(pricing.Usage)) io.ReadCloser {
+func newUsageTee(rc io.ReadCloser, kind usageKind, contentType string, report func(u pricing.Usage, complete bool)) io.ReadCloser {
 	ct := strings.ToLower(contentType)
 	t := &usageTee{rc: rc, kind: kind, report: report}
 	switch {
 	case strings.Contains(ct, "text/event-stream"):
 		t.sse = true
 	case strings.Contains(ct, "json"):
-	case ct == "":
-		// Sniffed so that a response without the header is still counted.
-		t.sniff = true
 	default:
-		return rc
+		// Sniffed so that a response without a usable header is still counted.
+		t.sniff = true
 	}
 	return t
 }
@@ -70,7 +72,10 @@ func (t *usageTee) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Close reads what the client did not: an abandoned response is billed, but its usage is known only at
+// the end.
 func (t *usageTee) Close() error {
+	_, _ = io.Copy(io.Discard, t)
 	t.finish()
 	return t.rc.Close()
 }
@@ -133,10 +138,15 @@ type claudeUsage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 	OutputTokens             int64 `json:"output_tokens"`
+	// CacheCreation splits CacheCreationInputTokens by lifetime.
+	CacheCreation struct {
+		Ephemeral1h int64 `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
 }
 
 func (u claudeUsage) toUsage() pricing.Usage {
-	return pricing.Usage{Input: u.InputTokens, CacheWrite: u.CacheCreationInputTokens,
+	long := u.CacheCreation.Ephemeral1h
+	return pricing.Usage{Input: u.InputTokens, CacheWrite: max(u.CacheCreationInputTokens-long, 0), CacheWrite1h: long,
 		CacheRead: u.CacheReadInputTokens, Output: u.OutputTokens}
 }
 
@@ -186,8 +196,10 @@ func (t *usageTee) event(data []byte) {
 		case e.Type == "message_delta" && e.Usage != nil:
 			// Cumulative, so the last one wins.
 			t.usage.Output = e.Usage.OutputTokens
+			t.complete = true
 		case !t.sse && e.Usage != nil:
 			t.usage = e.Usage.toUsage()
+			t.complete = true
 		}
 	case usageCodex:
 		var e openAIEvent
@@ -198,20 +210,23 @@ func (t *usageTee) event(data []byte) {
 		case e.Response != nil && e.Response.Usage != nil:
 			// completed, incomplete and failed all carry usage, and all are billed.
 			t.usage = e.Response.Usage.toUsage()
+			t.complete = true
 		case !t.sse && e.Usage != nil:
 			t.usage = e.Usage.toUsage()
+			t.complete = true
 		}
 	}
 }
 
 func (t *usageTee) finish() {
 	t.once.Do(func() {
+		if t.sse && !t.skipLine {
+			t.sseLine(t.line) // the last line can lack its newline
+		}
 		if !t.sse && !t.skipBody && len(t.body) > 0 {
 			t.event(t.body)
 		}
 		t.body = nil
-		if t.usage != (pricing.Usage{}) {
-			t.report(t.usage)
-		}
+		t.report(t.usage, t.complete)
 	})
 }

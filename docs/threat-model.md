@@ -49,7 +49,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Allowlisted hosts (package registries) | Yes, port 443 only | CONNECT proxy with per-run allowlist from the frozen spec |
 | GitHub | The run's repository only: fetch, update existing branches (including the default branch), create branches named `terrarium/<run-id>/*`, open PRs from its own branches | Gateway `/github/` route; GitHub is not on the CONNECT allowlist |
 | Real API keys | No | The sandbox holds placeholders derived from a per-run secret; the gateway swaps them |
-| Inference paid by the deployment's API keys | Yes, until the run ends or its token budget is spent | The placeholder is a capability for the gateway; it works only while the run is `running` |
+| Inference paid by the deployment's API keys | Yes, until the run ends or reaches its cost limit or token budget | The placeholder is a capability for the gateway; it works only while the run is `running` |
 | Other runs' sandboxes | Network yes, control no | Shared network; sandboxd requires a per-sandbox token that agents never see |
 | Other vendor APIs the keys can call (files, batches, stored responses, model lists) | No | Exact route allowlist: two Anthropic routes and one OpenAI route |
 | Server API | No | The server is not on the sandbox network (verified from a live sandbox), and the API also refuses every request from the pinned sandbox subnet |
@@ -71,7 +71,7 @@ flags naive payloads; it is not a boundary.
 | Nothing to steal in the sandbox (placeholders only) | Demonstrated | Real key searched for in a live Claude Code sandbox (`docker inspect`, process environments, home volume, root filesystem), all container logs and a full database dump: 0 matches |
 | Default-deny egress | Demonstrated | Agent asked to `curl https://example.com`: CONNECT `403`, recorded as egress event `denied`; with `--noproxy`: DNS fails |
 | Egress decisions visible to the engineer | Demonstrated | `GET /runs/{id}/events?kind=egress` (verified live). The web UI shows them again after #33. Codex's plugins and apps, which call chatgpt.com, are switched off so real attempts stand out |
-| Per-run token budget and step cap | Demonstrated (unit + integration tests) | Gateway `429` after budget; the worker stops the agent and the run is `failed`; Claude `--max-turns` |
+| Per-run cost limit, token budget and step cap | Demonstrated (unit + integration tests, cost limit also live) | Gateway `429` after a limit; the worker stops the agent and the run is `failed`; Claude `--max-turns` |
 | Agent cannot widen its own permissions | Demonstrated | Spec frozen at creation; gateway and worker read only the frozen spec |
 | Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the agent fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
 | Tool-level deny rules (e.g. WebFetch) | Demonstrated for Claude Code | `/etc/claude-code/managed-settings.json` in the image. Codex: `web_search = "disabled"` in its config |
@@ -104,7 +104,8 @@ flags naive payloads; it is not a boundary.
 | Pushed content on the run's branches / PR | Visible to everyone who can read the repository; never merged automatically | **Residual risk.** A prompt-injected agent can publish workspace data to a branch or PR body |
 | Allowed hosts: `npm publish` | Allowlist by host only today | **Residual risk.** Design: package registries through a read-only mirror |
 | The model API itself (data in prompts) | Cannot be closed; inference is the product | Residual, documented. Data reaching the vendor is what the engineer already accepts by using the agent |
-| Server-side tools of the model APIs (web search or fetch, remote MCP servers) | The harnesses' own web tools are switched off, but the gateway does not check request bodies for these tools | **Residual risk.** An agent that calls the gateway directly can have the vendor contact a host outside the egress allowlist |
+| Server-side tools of the model APIs (web search or fetch, remote MCP servers) | The gateway forwards only requests whose tools all run in the sandbox | Demonstrated (gateway tests) |
+| Images and documents given to the model by URL | The vendor fetches them; the gateway does not check for them | **Residual risk.** An agent that calls the gateway directly can have the vendor contact a host outside the egress allowlist |
 | Covert channels via request timing / sizes to allowed hosts | – | Out of scope |
 
 ### 3.4 Untrusted dependencies and insecure agent-written code
@@ -119,17 +120,19 @@ flags naive payloads; it is not a boundary.
 ### 3.5 Runaway spend
 
 Every request is billed to the deployment's API keys. The gateway estimates cost from list prices;
-the vendor's invoice is authoritative. There is no limit in dollars yet, so set a monthly spend
-limit in the vendor's console.
+the vendor's invoice is authoritative. There is no limit per user or day yet, so also set a monthly
+spend limit in the vendor's console.
 
 | Control | Status |
 |---|---|
-| Token budget per run, enforced at the gateway (all inference passes through it) | Demonstrated |
+| Cost limit ($2) and token budget per run, enforced at the gateway (all inference passes through it). Overshoot: at most 4 requests (`docs/contracts/gateway.md`) | Demonstrated (tests + live) |
+| Requests whose cost is not known are refused: unpriced models, server-side tools, other service tiers | Demonstrated (tests; unpriced model also live) |
+| Usage of requests in flight when the gateway restarts | **Residual risk.** It is lost, at most 4 requests per run and restart |
 | Max agent steps (`--max-turns`) | Demonstrated |
-| Time limit per run, enforced by its workflow | Demonstrated (tests + live) |
+| Time limit per run (30 minutes), enforced by its workflow | Demonstrated (tests + live) |
 | Limit on runs at once | Design. **Nothing limits it today** |
 | Tokens and estimated cost per run visible in the API | Demonstrated |
-| Cost limit per run and per engineer, alerts | Design |
+| Cost limit per engineer, alerts | Design |
 
 ## 4. Permission modes
 

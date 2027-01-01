@@ -32,9 +32,10 @@ type preset struct {
 		Allow []string `yaml:"allow"`
 	} `yaml:"network"`
 	Limits struct {
-		MaxAgentSteps int   `yaml:"max_agent_steps"`
-		TokenBudget   int64 `yaml:"token_budget"`
-		TTLSeconds    int   `yaml:"ttl_seconds"`
+		MaxAgentSteps int     `yaml:"max_agent_steps"`
+		TokenBudget   int64   `yaml:"token_budget"`
+		CostUSD       float64 `yaml:"cost_usd"`
+		TTLSeconds    int     `yaml:"ttl_seconds"`
 	} `yaml:"limits"`
 	Instructions string `yaml:"instructions"`
 	Guard        string `yaml:"guard"`
@@ -116,6 +117,7 @@ func (c *Catalog) Resolve(r Request) (run.Spec, error) {
 		Limits: run.Limits{
 			MaxAgentSteps: pick(p.Limits.MaxAgentSteps, d.Limits.MaxAgentSteps),
 			TokenBudget:   pick(p.Limits.TokenBudget, d.Limits.TokenBudget),
+			CostUSD:       pick(p.Limits.CostUSD, d.Limits.CostUSD),
 			TTLSeconds:    pick(p.Limits.TTLSeconds, d.Limits.TTLSeconds),
 		},
 		Guard:         pick(p.Guard, d.Guard),
@@ -127,8 +129,8 @@ func (c *Catalog) Resolve(r Request) (run.Spec, error) {
 	if p.Network.Allow != nil {
 		spec.Network.Allow = p.Network.Allow
 	}
-	if spec.Image == "" || spec.Limits.TTLSeconds <= 0 || spec.Limits.TokenBudget <= 0 {
-		return run.Spec{}, fmt.Errorf("preset %q: image, ttl_seconds and token_budget are required", name)
+	if spec.Image == "" || spec.Limits.TTLSeconds <= 0 || spec.Limits.TokenBudget <= 0 || !(spec.Limits.CostUSD > 0) {
+		return run.Spec{}, fmt.Errorf("preset %q: image, ttl_seconds, token_budget and cost_usd are required", name)
 	}
 	// Docker treats a zero limit as unlimited.
 	if spec.Resources.CPUs <= 0 || spec.Resources.MemoryMB <= 0 || spec.Resources.PIDs <= 0 {

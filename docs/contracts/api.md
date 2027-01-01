@@ -34,7 +34,8 @@ only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (GitHub repository
 
 A run is one request with at most one outcome: a fresh sandbox, one agent process, and the sandbox is
 always removed at the end. The preset is resolved once, at creation, so later preset edits do not
-affect the run. A Temporal workflow with the run's id executes it (`platform/internal/orchestration`).
+affect the run. Its default limits are $2 and 30 minutes (`limits` in `platform/config/presets.yaml`).
+A Temporal workflow with the run's id executes it (`platform/internal/orchestration`).
 
 | Status | Can become |
 |---|---|
@@ -45,7 +46,7 @@ affect the run. A Temporal workflow with the run's id executes it (`platform/int
 | Ends as | When |
 |---|---|
 | `succeeded` | The agent reported success and exited with status 0 |
-| `failed` | Anything else, with the reason in `error`: provisioning failed, the agent failed or exited without a result, the step limit or token budget was reached, the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` |
+| `failed` | Anything else, with the reason in `error`: provisioning failed, the agent failed or exited without a result, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
 | `cancelled` | The owner cancelled it |
 | `needs_input` | Not used yet |
 
@@ -84,9 +85,10 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "error": "...",                  // why a run failed
   "tokens_used": 12345,            // uncached input, cache writes and output
   // Estimate in USD from API list prices (platform/config/pricing.yaml). The vendor's invoice is
-  // authoritative.
+  // authoritative. Can exceed the cost limit, and can still grow for a while after the run
+  // ends, when an interrupted response is charged (docs/contracts/gateway.md).
   "cost_usd": 0.42,
-  // false if some requests used a model missing from the price table (cost_usd is then a lower bound)
+  // false if a response broke off without reporting its usage (cost_usd is then a lower bound)
   "cost_complete": true,
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts

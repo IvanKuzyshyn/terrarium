@@ -1,11 +1,14 @@
-# API list prices, USD per 1M tokens, used to estimate what each run costs. The vendor's invoice
-# is authoritative.
+# API list prices, USD per 1M tokens, used to estimate what each run costs and to enforce its cost
+# limit. The vendor's invoice is authoritative. The gateway refuses models that are not listed here
+# (a release date after a listed name is fine) and does not start if a rate is missing or misspelled.
 # Sources: https://platform.claude.com/docs/en/about-claude/pricing,
 #          https://developers.openai.com/api/docs/pricing — checked 2027-01-01.
 # cache_write = 5-minute (Anthropic) or 30-minute (OpenAI) cache write; cache_read = cache hit. `long` applies to the whole request
-# when its prompt (input + cache reads + cache writes) exceeds `above` tokens.
-# Not modelled: Claude US-only inference (x1.1), fast mode, 1-hour cache writes, OpenAI 12-hour cache
-# writes, regional endpoints and Flex/Priority tiers, and server-side tools billed per call.
+# when its prompt (input + cache reads + cache writes) exceeds `above` tokens. Anthropic's 1-hour cache
+# writes cost twice `input`.
+# Requests for anything else with its own price are refused (docs/contracts/gateway.md). Not modelled,
+# because the account sets them and not the request: a default region with a surcharge, and an OpenAI
+# project whose default service tier is not Standard.
 models:
   # Anthropic
   claude-fable-5-2:   { input: 8.0,  output: 40.0, cache_write: 10.0,  cache_read: 0.20 }

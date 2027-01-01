@@ -26,8 +26,8 @@ func runGateway(ctx context.Context) error {
 
 	prices, err := pricing.Load(cfg.PricingFile)
 	if err != nil {
-		// Cost is an estimate only; run without it rather than refuse inference.
-		slog.Warn("pricing table unavailable; costs will be marked incomplete", "err", err)
+		// A wrong price would silently loosen every run's cost limit.
+		return err
 	}
 	gw := &gateway.Gateway{
 		Store:            st,
