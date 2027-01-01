@@ -85,7 +85,7 @@ func TestMCPRun(t *testing.T) {
 	for _, tl := range tools.Tools {
 		names = append(names, tl.Name)
 	}
-	g.Expect(names).To(ConsistOf("list_options", "start_run", "get_run", "list_runs", "wait_for_run", "get_run_events", "cancel_run"))
+	g.Expect(names).To(ConsistOf("list_options", "start_run", "follow_up_run", "get_run", "list_runs", "wait_for_run", "get_run_events", "cancel_run"))
 
 	opts, _ := call(t, cs, "list_options", nil)
 	g.Expect(opts["harnesses"]).To(ContainElement(And(HaveKeyWithValue("name", "codex"), HaveKeyWithValue("experimental", true))))

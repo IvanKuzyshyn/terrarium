@@ -48,8 +48,11 @@ func snapshotKey(id uuid.UUID, sha256 []byte) string {
 }
 
 func missing(reason string) store.Snapshot {
-	reason = strings.ToValidUTF8(reason[:min(len(reason), maxSnapshotReason)], "")
-	return store.Snapshot{Status: store.SnapshotMissing, Reason: reason}
+	return store.Snapshot{Status: store.SnapshotMissing, Reason: brief(reason)}
+}
+
+func brief(reason string) string {
+	return strings.ToValidUTF8(reason[:min(len(reason), maxSnapshotReason)], "")
 }
 
 // SaveSnapshot archives the workspace and the transcript of an ended run. If there is nothing to archive or

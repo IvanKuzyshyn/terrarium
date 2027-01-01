@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -51,6 +52,8 @@ type runJSON struct {
 	CostComplete    bool        `json:"cost_complete"`
 	Runtime         string      `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
 	Snapshot        *snapJSON   `json:"snapshot,omitempty" jsonschema:"what was kept of the run's workspace and transcript; omitted until the run has ended"`
+	FollowUp        *followJSON `json:"follow_up,omitempty" jsonschema:"only if the run continues an earlier one"`
+	FollowUps       []string    `json:"follow_ups,omitempty" jsonschema:"the runs that continue this one, oldest first; omitted in lists"`
 	CreatedAt       time.Time   `json:"created_at"`
 	StartedAt       *time.Time  `json:"started_at,omitempty"`
 	EndedAt         *time.Time  `json:"ended_at,omitempty"`
@@ -63,16 +66,51 @@ type snapJSON struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty" jsonschema:"when it is deleted"`
 }
 
+type followJSON struct {
+	Of         string `json:"of" jsonschema:"the earlier run"`
+	StartClean bool   `json:"start_clean" jsonschema:"the earlier run's snapshot was not wanted"`
+	Branch     string `json:"branch,omitempty" jsonschema:"the earlier run's branch, which this run may push to"`
+	Inherited  string `json:"inherited,omitempty" jsonschema:"what the run started with: conversation (the agent went on in the same conversation and workspace), workspace (the files without the conversation) or result (only the earlier result and branch); omitted until its sandbox is ready"`
+	Reason     string `json:"reason,omitempty" jsonschema:"why it is less than the conversation although start_clean is false"`
+}
+
+// toRunJSON leaves out FollowUps (see oneRun).
 func toRunJSON(r store.Run) runJSON {
 	var snapshot *snapJSON
 	if s := r.Snapshot; s.Status != "" {
 		snapshot = &snapJSON{s.Status, s.Reason, s.Bytes, s.ExpiresAt}
 	}
+	var followUp *followJSON
+	if f := r.FollowUp; f != nil {
+		followUp = &followJSON{f.Of.String(), f.StartClean, f.Branch, f.Inherited, f.Reason}
+	}
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, FollowUp: followUp, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
+}
+
+func (s *Server) oneRun(ctx context.Context, r store.Run) (runJSON, error) {
+	out := toRunJSON(r)
+	ids, err := s.Store.FollowUps(ctx, r.ID)
+	for _, id := range ids {
+		out.FollowUps = append(out.FollowUps, id.String())
+	}
+	return out, err
+}
+
+// writeRun answers with one run, or with err.
+func (s *Server) writeRun(w http.ResponseWriter, r *http.Request, status int, rn store.Run, err error) {
+	var out runJSON
+	if err == nil {
+		out, err = s.oneRun(r.Context(), rn)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, status, out)
 }
 
 // createRunRequest is hashed to recognise a retry, so optional fields must be omitempty: a new one
@@ -86,32 +124,43 @@ type createRunRequest struct {
 	Model   string `json:"model,omitempty" jsonschema:"model for the harness; default: the harness's own"`
 }
 
-func (s *Server) postRun(w http.ResponseWriter, r *http.Request) {
-	var key string
+// followUpRequest is hashed like createRunRequest. The jsonschema tags are for follow_up_run (mcp.go).
+type followUpRequest struct {
+	Prompt     string `json:"prompt" jsonschema:"what to do next, or the answer to what the agent asked, at most 100 KB"`
+	Name       string `json:"name,omitempty" jsonschema:"short label for people; default: the earlier run's"`
+	Model      string `json:"model,omitempty" jsonschema:"model for the harness; default: the earlier run's"`
+	StartClean bool   `json:"start_clean,omitempty" jsonschema:"start a new conversation in a clean workspace; the agent still gets the earlier prompts and results and the earlier branch"`
+}
+
+// idempotencyKey returns false if it has already answered.
+func (s *Server) idempotencyKey(w http.ResponseWriter, r *http.Request) (key string, ok bool) {
 	if keys := r.Header.Values("Idempotency-Key"); len(keys) > 0 {
 		if key = keys[0]; len(keys) > 1 || !idempotencyKeyPattern.MatchString(key) {
 			s.fail(w, errIdempotencyKey)
-			return
+			return "", false
 		}
 	}
-	var req createRunRequest
-	if !decode(w, r, &req) {
-		return
-	}
-	rn, err := s.startRun(r.Context(), owner(r.Context()), key, req)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, toRunJSON(rn))
+	return key, true
 }
 
-func (s *Server) startRun(ctx context.Context, who, key string, req createRunRequest) (store.Run, error) {
-	rn, err := s.createRun(ctx, who, key, req)
-	if err == nil && rn.Status == run.StatusQueued {
-		s.tellWorkflow(ctx, "start", rn.ID, s.Workflows.Start)
+func (s *Server) postRun(w http.ResponseWriter, r *http.Request) {
+	var req createRunRequest
+	key, ok := s.idempotencyKey(w, r)
+	if !ok || !decode(w, r, &req) {
+		return
 	}
-	return rn, err
+	rn, err := s.createRun(r.Context(), owner(r.Context()), key, req)
+	s.writeRun(w, r, http.StatusAccepted, rn, err)
+}
+
+func (s *Server) followUp(w http.ResponseWriter, r *http.Request) {
+	var req followUpRequest
+	key, ok := s.idempotencyKey(w, r)
+	if !ok || !decode(w, r, &req) {
+		return
+	}
+	rn, err := s.continueRun(r.Context(), owner(r.Context()), key, r.PathValue("id"), req)
+	s.writeRun(w, r, http.StatusAccepted, rn, err)
 }
 
 func (s *Server) createRun(ctx context.Context, who, key string, req createRunRequest) (store.Run, error) {
@@ -125,28 +174,67 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 	if req.Repo != "" && !run.ValidRepo(req.Repo) {
 		return store.Run{}, badRequest("repo must be owner/name")
 	}
-	b, err := json.Marshal(req)
+	return s.startRun(ctx, req, store.NewRun{Owner: who, Name: req.Name, Prompt: req.Prompt, IdempotencyKey: key},
+		catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
+}
+
+// continueRun starts a run that goes on where an ended one stopped. The harness and the repository stay the
+// same, because the conversation and the workspace belong to them. The limits are those the preset has now.
+func (s *Server) continueRun(ctx context.Context, who, key, rawID string, req followUpRequest) (store.Run, error) {
+	from, err := s.ownRun(ctx, who, rawID, "follow up on")
+	if err != nil {
+		return store.Run{}, err
+	}
+	if !run.Terminal(from.Status) {
+		return store.Run{}, &clientError{http.StatusConflict, "the run has not ended yet"}
+	}
+	req.Name = strings.Join(strings.Fields(req.Name), " ")
+	if utf8.RuneCountInString(req.Name) > maxNameRunes {
+		return store.Run{}, badRequest(fmt.Sprintf("name is too long (at most %d characters)", maxNameRunes))
+	}
+	if msg := validatePrompt(req.Prompt); msg != "" {
+		return store.Run{}, badRequest(msg)
+	}
+	hashed := struct {
+		Of uuid.UUID `json:"follow_up_of"`
+		followUpRequest
+	}{from.ID, req}
+	return s.startRun(ctx, hashed, store.NewRun{
+		Owner: who, Name: cmp.Or(req.Name, from.Name), Prompt: req.Prompt, IdempotencyKey: key, FollowUpOf: &from.ID, StartClean: req.StartClean,
+	}, catalog.Request{Harness: from.Spec.Harness, Preset: from.Spec.Preset, Repo: from.Spec.Repo, Model: cmp.Or(req.Model, from.Spec.Model)})
+}
+
+// startRun creates the run and its workflow, or returns the run that an earlier attempt of the same request
+// created. request is what makes requests the same.
+func (s *Server) startRun(ctx context.Context, request any, n store.NewRun, c catalog.Request) (store.Run, error) {
+	rn, err := s.storeRun(ctx, request, n, c)
+	if err == nil && rn.Status == run.StatusQueued {
+		s.tellWorkflow(ctx, "start", rn.ID, s.Workflows.Start)
+	}
+	return rn, err
+}
+
+func (s *Server) storeRun(ctx context.Context, request any, n store.NewRun, c catalog.Request) (store.Run, error) {
+	b, err := json.Marshal(request)
 	if err != nil {
 		return store.Run{}, err
 	}
 	hash := sha256.Sum256(b)
-	if key != "" {
+	if n.IdempotencyKey != "" {
 		// Before looking at the preset and the repository, so a retry still works if they were removed meanwhile.
-		rn, err := s.Store.RunByIdempotencyKey(ctx, who, key, hash[:])
+		rn, err := s.Store.RunByIdempotencyKey(ctx, n.Owner, n.IdempotencyKey, hash[:])
 		if !errors.Is(err, store.ErrNotFound) {
 			return rn, idempotencyError(err)
 		}
 	}
-	if req.Repo != "" && !s.Repos.Allows(req.Repo) {
-		return store.Run{}, badRequest(s.repoRefusal(req.Repo))
+	if c.Repo != "" && !s.Repos.Allows(c.Repo) {
+		return store.Run{}, badRequest(s.repoRefusal(c.Repo))
 	}
-	spec, err := s.Catalog.Resolve(catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
-	if err != nil {
+	if n.Spec, err = s.Catalog.Resolve(c); err != nil {
 		return store.Run{}, badRequest(err.Error())
 	}
-	rn, err := s.Store.CreateRun(ctx, store.NewRun{
-		Owner: who, Name: req.Name, Prompt: req.Prompt, Spec: spec, IdempotencyKey: key, RequestHash: hash[:],
-	})
+	n.RequestHash = hash[:]
+	rn, err := s.Store.CreateRun(ctx, n)
 	return rn, idempotencyError(err)
 }
 
@@ -197,27 +285,25 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 	rn, err := s.findRun(r.Context(), r.PathValue("id"))
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toRunJSON(rn))
+	s.writeRun(w, r, http.StatusOK, rn, err)
 }
 
 func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	rn, err := s.stopRun(r.Context(), owner(r.Context()), r.PathValue("id"))
-	if err != nil {
-		s.fail(w, err)
-		return
+	s.writeRun(w, r, http.StatusOK, rn, err)
+}
+
+// ownRun returns a run that who may change: everyone can read all runs, but only the owner can do more.
+func (s *Server) ownRun(ctx context.Context, who, rawID, what string) (store.Run, error) {
+	rn, err := s.findRun(ctx, rawID)
+	if err == nil && rn.Owner != who {
+		err = &clientError{http.StatusForbidden, "only " + rn.Owner + ", who started this run, can " + what + " it"}
 	}
-	writeJSON(w, http.StatusOK, toRunJSON(rn))
+	return rn, err
 }
 
 func (s *Server) stopRun(ctx context.Context, who, rawID string) (store.Run, error) {
-	rn, err := s.findRun(ctx, rawID)
-	if err == nil && rn.Owner != who {
-		err = &clientError{http.StatusForbidden, "only " + rn.Owner + ", who started this run, can cancel it"}
-	}
+	rn, err := s.ownRun(ctx, who, rawID, "cancel")
 	if err == nil {
 		rn, err = s.Store.CancelRun(ctx, rn.ID, who)
 	}

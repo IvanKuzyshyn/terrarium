@@ -7,7 +7,7 @@ info:
 
     Log in with `POST /login` (or copy your token from the web UI's user menu) and send it as
     `Authorization: Bearer <token>`. Every user can read every run; only the user who
-    started it can cancel it. Statuses and events: `docs/contracts/api.md`.
+    started it can cancel it or follow up on it. Statuses and events: `docs/contracts/api.md`.
 servers:
   - url: /
 security:
@@ -163,12 +163,7 @@ paths:
         edits do not affect the run.
       operationId: createRun
       parameters:
-        - name: Idempotency-Key
-          in: header
-          description: |
-            Makes retries safe: the same key and request return the same run. Keys are per user and
-            do not expire.
-          schema: { type: string, pattern: "^[!-~]{1,255}$" }
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -227,6 +222,46 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/RunNotFound" }
+
+  /runs/{id}/follow-up:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    post:
+      tags: [Runs]
+      summary: Follow up on a run
+      description: |
+        Starts a new run that continues an ended one, for example to answer a `needs_input` run. The agent
+        goes on in the same conversation and workspace if the earlier run's snapshot can be restored, and gets
+        the earlier result and branch in any case; `follow_up` of the new run says what it was. Harness,
+        repository and preset are those of the earlier run, with the limits that the preset has now. Only the
+        earlier run's owner may.
+      operationId: followUpRun
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FollowUpRequest" }
+      responses:
+        "202":
+          description: The queued run, or the current state of the run created earlier with this key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: Only the run's owner can follow up on it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/RunNotFound" }
+        "409":
+          description: The run has not ended, or the idempotency key was used for a different request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /runs/{id}/events:
     parameters:
@@ -288,6 +323,13 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        Makes retries safe: the same key and request return the same run. Keys are per user and
+        do not expire.
+      schema: { type: string, pattern: "^[!-~]{1,255}$" }
   responses:
     BadRequest:
       description: Invalid input
@@ -334,6 +376,21 @@ components:
         preset: { type: string, description: From GET /presets; default `default`. }
         model: { type: string, description: Model override for the harness. }
 
+    FollowUpRequest:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        prompt: { type: string, description: "What to do next, or the answer to the agent's question; non-empty, at most 100 KB." }
+        name: { type: string, description: "At most 120 characters; default: the earlier run's." }
+        model: { type: string, description: "Model override; default: the earlier run's model." }
+        start_clean:
+          type: boolean
+          default: false
+          description: |
+            Do not restore the snapshot: a new conversation in a clean workspace, with a fresh clone. The agent
+            still gets the earlier prompts and results, and the earlier branch is checked out.
+
     Run:
       type: object
       additionalProperties: false
@@ -341,7 +398,7 @@ components:
         [id, owner, name, status, cancel_requested, harness, preset, tokens_used, cost_usd, cost_complete, created_at]
       properties:
         id: { type: string, format: uuid }
-        owner: { type: string, description: The user who started it; only they can cancel it. }
+        owner: { type: string, description: The user who started it; only they can cancel it or follow up on it. }
         name: { type: string }
         status:
           type: string
@@ -359,9 +416,32 @@ components:
         cost_complete: { type: boolean, description: False if a response broke off without reporting its usage (cost is a lower bound). }
         runtime: { type: string, description: "Container runtime the run's sandbox was created with: `runsc` is gVisor, anything else a plain container, which is unsafe. Omitted until there is a sandbox, and for runs from before it was recorded.", examples: [runsc] }
         snapshot: { $ref: "#/components/schemas/Snapshot" }
+        follow_up: { $ref: "#/components/schemas/FollowUp" }
+        follow_ups:
+          type: array
+          items: { type: string, format: uuid }
+          description: The runs that continue this one, oldest first. Omitted in lists and if there are none.
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
+
+    FollowUp:
+      type: object
+      description: Which run this one continues, and with what. Omitted for other runs.
+      additionalProperties: false
+      required: [of, start_clean]
+      properties:
+        of: { type: string, format: uuid, description: The earlier run. }
+        start_clean: { type: boolean, description: The earlier run's snapshot was not wanted. }
+        branch: { type: string, description: "The branch with the earlier work. This run may push to it, and a pull request from it can be its result." }
+        inherited:
+          type: string
+          enum: [conversation, workspace, result]
+          description: |
+            What the run started with. `conversation`: the agent went on in the same conversation and workspace.
+            `workspace`: the files, but a new conversation. `result`: a clean workspace. All have the earlier
+            results and branch. Omitted until the sandbox is ready.
+        reason: { type: string, description: "Why it is less than `conversation` although `start_clean` is false, e.g. an expired snapshot." }
 
     Snapshot:
       type: object
@@ -395,7 +475,7 @@ components:
         report: { type: string, description: "A longer document in Markdown, at most 100 KB." }
         pull_request:
           type: object
-          description: A draft pull request in the run's `repo`, from a branch of the run.
+          description: A draft pull request in the run's `repo`, from a branch the run may push to.
           additionalProperties: false
           required: [number]
           properties:
@@ -405,6 +485,7 @@ components:
               description: |
                 The pull request's head commit when the platform checked it, at the end of the run. It can have
                 changed since. Missing for runs from before pull requests were checked.
+            checked_branch: { type: string, description: "The branch it was from then. Missing in older results." }
 
     RunEvent:
       type: object

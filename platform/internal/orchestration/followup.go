@@ -107,7 +107,7 @@ func (a *Activities) restore(ctx context.Context, c SandboxAPI, r store.Run) (in
 			return "", "", err
 		}
 		// It may have been unpacked in part.
-		return run.InheritedResult, unusable.Message(), c.PutSnapshot(ctx, &empty)
+		return run.InheritedResult, brief(unusable.Message()), c.PutSnapshot(ctx, &empty)
 	}
 	if err != nil {
 		return "", "", err
