@@ -46,8 +46,11 @@ does not follow its Open Factory Spec, which is weeks old and much broader than 
 - **Triggers.** A trigger names a source, a filter and the run to start. Sources sit behind a small
   Go interface: authenticate the sender, then turn the request into an event. Event content reaches
   the agent as an attached file and can never choose the sandbox, network policy or repository.
-- **On AWS**, triggers work only while the instance is running. A missed schedule runs once at the
-  next start.
+- **Ownership and cost.** A triggered run belongs to its trigger, which has its own daily cap of $10
+  by default. Admins can cancel it or follow up.
+- **On AWS**, one HTTPS port serves only webhooks, and only if webhooks are enabled. The API and web
+  UI stay behind the SSM tunnel. Triggers work only while the instance is running, and a missed
+  schedule runs once at the next start.
 
 ## Sandbox alternatives
 
