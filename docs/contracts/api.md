@@ -23,7 +23,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `POST` | `/tokens` | `{"name":"laptop","expires_in_hours":24?}` | `201`, the same fields and `token`, which is not shown again. Session token only |
 | `DELETE` | `/tokens/{id}` | – | `204`; `404` if you have no such token. Session token only |
 | `GET` | `/whoami` | – | `200 {"name":"alice","admin":false,"spending":{"used_usd":3.2,"limit_usd":10,"resets_at":"RFC3339"}}`; see [Daily limit](#daily-limit) |
-| `GET` | `/presets` | – | `200 {"presets":[{"name":"default"},{"name":"explore"}]}` |
+| `GET` | `/presets` | – | `200 {"presets":[{"name":"browser"},{"name":"default"},{"name":"explore"}]}` |
 | `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
 | `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` and `result` |
 | `GET` | `/runs/{id}` | – | `200 Run` |

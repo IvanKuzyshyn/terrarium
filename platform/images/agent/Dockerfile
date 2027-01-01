@@ -49,6 +49,7 @@ RUN userdel --remove node \
 
 COPY images/agent/managed-settings.json /etc/claude-code/managed-settings.json
 COPY images/agent/codex-requirements.toml /etc/codex/requirements.toml
+COPY images/agent/install-browser.sh /usr/local/bin/install-browser
 COPY --from=build /out/ /usr/local/bin/
 
 USER agent

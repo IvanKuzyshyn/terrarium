@@ -155,6 +155,10 @@ Admins have the same daily limit. It can be exceeded by one run's cost limit and
 Presets (`platform/config/presets.yaml`) set the limits and the hosts a sandbox may reach. Run `mise run up` after
 changing them.
 
+With `"preset": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
+downloads the browser first, which takes up to a minute; see
+[A headless browser](contracts/sandboxd.md#a-headless-browser).
+
 ## Snapshots
 
 The owner of a run and admins can download its snapshot in the web UI, under **Details**, or from
