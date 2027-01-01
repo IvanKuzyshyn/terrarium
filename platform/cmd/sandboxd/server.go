@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"terrarium/internal/sandboxclient"
+	"terrarium/internal/snapshot"
 )
 
 const (
@@ -77,6 +78,8 @@ func (s *server) handler() http.Handler {
 	})
 	mux.Handle("PUT /files", s.auth(s.putFile))
 	mux.Handle("GET /files", s.auth(s.getFile))
+	mux.Handle("GET /snapshot", s.auth(s.getSnapshot))
+	mux.Handle("PUT /snapshot", s.auth(s.putSnapshot))
 	mux.Handle("POST /commands", s.auth(s.startCommand))
 	mux.Handle("GET /commands/{id}", s.auth(s.getCommand))
 	mux.Handle("GET /commands/{id}/logs", s.auth(s.getLogs))
@@ -163,6 +166,21 @@ func (s *server) getFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	io.Copy(w, f)
+}
+
+func (s *server) getSnapshot(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/x-tar")
+	if err := snapshot.Write(w, filepath.Dir(s.workDir)); err != nil {
+		panic(http.ErrAbortHandler) // otherwise the archive would look complete
+	}
+}
+
+func (s *server) putSnapshot(w http.ResponseWriter, r *http.Request) {
+	if err := snapshot.Extract(filepath.Dir(s.workDir), r.Body, snapshot.MaxBytes); err != nil {
+		httpError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) startCommand(w http.ResponseWriter, r *http.Request) {

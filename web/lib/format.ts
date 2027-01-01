@@ -4,6 +4,12 @@ export function formatTokens(n: number): string {
   return String(n);
 }
 
+export function formatBytes(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} MB`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)} kB`;
+  return `${n} bytes`;
+}
+
 // Signed relative time: "3m ago" for the past, "in 2h" for the future.
 export function relTime(iso: string, now: number): string {
   const diff = new Date(iso).getTime() - now;

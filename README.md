@@ -27,7 +27,8 @@ The research behind this project was influenced by
 
 A single-machine prototype of an internal platform for remote coding agents. An engineer starts a
 **run**: one prompt for Claude Code or Codex (experimental) in a fresh, disposable Docker sandbox. They
-follow its live stream and can cancel it. The sandbox is removed when the run ends. Runs are billed to
+follow its live stream and can cancel it. The sandbox is removed when the run ends, and
+a snapshot of its workspace is kept for 30 days. Runs are billed to
 your own API key, and the real credentials never enter a sandbox.
 
 - Design: `docs/decisions/0001-run-first-platform.md` (the earlier plan is in `docs/plan/`)
@@ -41,6 +42,7 @@ flowchart LR
     API -->|start, cancel| T[Temporal] --> PG
     WK[worker: run workflows] --> T
     WK -->|events, outcome| PG
+    WK -->|workspace snapshots| S3[(storage: S3 or VersityGW)]
     WK -->|Docker API, sandboxd| SB[sandboxes on internal network]
     SB -->|placeholders| GW[gateway: real keys, CONNECT allowlist]
     GW --> V[Anthropic / OpenAI / allowlisted hosts]
@@ -157,8 +159,8 @@ If you stored your `gh` login's token with an earlier version, replace it: it re
 mise run up
 ```
 
-This builds the images, applies migrations and starts Postgres, Temporal, the server, the gateway,
-the worker and the web UI. `mise run down` stops everything and keeps the data; `mise tasks` lists
+This builds the images, applies migrations and starts Postgres, Temporal, the snapshot storage, the
+server, the gateway, the worker and the web UI. `mise run down` stops everything and keeps the data; `mise tasks` lists
 the other commands.
 
 - Web UI: http://127.0.0.1:3000. Start, watch and cancel runs. Log in with a user name; a new name
@@ -176,6 +178,13 @@ Temporal keeps its state in two databases, `temporal` and `temporal_visibility`,
 Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
 another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
 allowed to create databases.
+
+Snapshots of ended runs go to `storage`, a local S3-compatible service
+([VersityGW](https://github.com/versity/versitygw)) without a published port. Each can take up to 1 GiB for 30
+days. If it is down, runs work as usual and only their snapshots are missing. To use Amazon S3 instead, set
+`TERRARIUM_SNAPSHOT_ENDPOINT` to an empty value, and `TERRARIUM_SNAPSHOT_BUCKET` and
+`TERRARIUM_SNAPSHOT_REGION`; the credentials then come from the instance's role. Never share a bucket between two
+deployments: each deletes the snapshots it does not know.
 
 ## Try it
 
@@ -201,7 +210,7 @@ mise run test
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
 UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
-orphan cleanup, lost start or cancel), the gateway (key swap, route allowlist, budget, usage
+orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
 ownership, idempotency, SSE). It needs Postgres but no Temporal server.
 
@@ -211,7 +220,7 @@ mise run test-isolation
 
 This attacks real sandboxes of the running stack, under gVisor and in plain containers: container
 hardening, connections to the host, the cloud metadata address, the stack's services and the internet, the
-egress proxy, the `sandboxd` token and the process limit. Nothing is skipped, so it fails where gVisor is
+egress proxy, the `sandboxd` token, the process limit, and saving and restoring a snapshot. Nothing is skipped, so it fails where gVisor is
 missing (Docker Desktop). It takes about a minute. Meanwhile the worker is stopped, so runs wait, and the host
 listens on ports 18080 and 18081. Its own runs stay in the list as `isolation test`. CI runs it on every pull
 request.
@@ -221,7 +230,7 @@ request.
 | Built | Reused |
 |---|---|
 | Go control plane: API, run workflow, Docker provider, harness adapters (`platform/internal/`) | Claude Code, Codex CLI, yq, jq in the sandbox image (pinned) |
-| Credential-swapping gateway + CONNECT allowlist proxy (`platform/internal/gateway`) | Docker Engine, Postgres, Temporal, Docker Compose |
+| Credential-swapping gateway + CONNECT allowlist proxy (`platform/internal/gateway`) | Docker Engine, Postgres, Temporal, VersityGW, Docker Compose |
 | `sandboxd` in-sandbox exec daemon (`platform/cmd/sandboxd`) | Next.js, pgx, Go stdlib HTTP |
 | Web UI (`web/`) | |
 

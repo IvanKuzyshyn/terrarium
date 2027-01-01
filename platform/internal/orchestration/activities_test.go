@@ -33,23 +33,30 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 var sessionKey = []byte("test-session-key")
 
 type env struct {
-	a     *Activities
-	st    *store.Store
-	fleet *testutil.Fleet
+	a      *Activities
+	st     *store.Store
+	fleet  *testutil.Fleet
+	bucket *testutil.Bucket
 }
 
 func newEnv(t *testing.T) env {
 	t.Helper()
 	st := testutil.NewStore(t)
 	fleet := testutil.NewFleet()
-	return env{st: st, fleet: fleet, a: &Activities{
+	bucket := &testutil.Bucket{}
+	homes := t.TempDir()
+	fleet.Home = func(id uuid.UUID) string { return filepath.Join(homes, id.String()) }
+	return env{st: st, fleet: fleet, bucket: bucket, a: &Activities{
 		Store:        st,
 		Sandboxes:    fleet,
+		Snapshots:    bucket,
 		NewClient:    func(endpoint, token string) SandboxAPI { return fleet.Client(endpoint, token) },
 		Gateway:      harness.Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"},
 		SessionKey:   sessionKey,
 		PollInterval: 2 * time.Millisecond,
 		StopGrace:    30 * time.Millisecond,
+
+		SnapshotSlots: make(chan struct{}, 1),
 	}}
 }
 

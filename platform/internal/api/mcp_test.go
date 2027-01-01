@@ -119,7 +119,7 @@ func TestMCPRun(t *testing.T) {
 	list, _ := call(t, cs, "list_runs", map[string]any{"status": []string{"needs_input"}})
 	g.Expect(list["runs"]).To(ConsistOf(And(HaveKeyWithValue("id", id.String()), Not(HaveKey("result")))))
 	g.Expect(got).To(And(HaveKeyWithValue("status", "needs_input"), HaveKeyWithValue("final_message", "all done"),
-		HaveKeyWithValue("runtime", "runsc"), HaveKey("cost_usd"), HaveKey("tokens_used"), Not(HaveKey("timed_out"))))
+		HaveKeyWithValue("runtime", "runsc"), HaveKeyWithValue("snapshot", map[string]any{"status": "pending"}), HaveKey("cost_usd"), HaveKey("tokens_used"), Not(HaveKey("timed_out"))))
 }
 
 func TestMCPStartIsIdempotent(t *testing.T) {

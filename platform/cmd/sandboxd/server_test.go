@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -380,4 +381,37 @@ func TestReserveThreads(t *testing.T) {
 	before := pprof.Lookup("threadcreate").Count()
 	reserveThreads(before + 20)
 	g.Expect(pprof.Lookup("threadcreate").Count()).To(BeNumerically(">=", before+20))
+}
+
+func TestSnapshot(t *testing.T) {
+	g := NewWithT(t)
+	from, to := newFixture(t), newFixture(t)
+	for name, content := range map[string]string{"work/a": "a", ".sandboxd/agent.out": "log"} {
+		g.Expect(os.WriteFile(filepath.Join(from.home, name), []byte(content), 0o644)).To(Succeed())
+	}
+	g.Expect(os.WriteFile(filepath.Join(to.home, "work/b"), nil, 0o644)).To(Succeed())
+	archive, err := from.client.GetSnapshot(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	defer archive.Close()
+	g.Expect(to.client.PutSnapshot(t.Context(), archive)).To(Succeed())
+	g.Expect(os.ReadFile(filepath.Join(to.home, "work/a"))).To(Equal([]byte("a")))
+	g.Expect(filepath.Join(to.home, "work/b")).NotTo(BeAnExistingFile())
+	g.Expect(filepath.Join(to.home, ".sandboxd/agent.out")).NotTo(BeAnExistingFile())
+
+	g.Expect(to.client.PutSnapshot(t.Context(), strings.NewReader(strings.Repeat("x", 1024)))).To(MatchError(ContainSubstring("status 400")))
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		req, _ := http.NewRequest(method, to.url+"/snapshot", nil)
+		resp, err := http.DefaultClient.Do(req)
+		g.Expect(err).NotTo(HaveOccurred())
+		resp.Body.Close()
+		g.Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized), method)
+	}
+
+	// An archive that was not written completely must not look complete.
+	g.Expect(os.RemoveAll(from.home)).To(Succeed())
+	archive, err = from.client.GetSnapshot(t.Context())
+	if err == nil {
+		_, err = io.ReadAll(archive)
+	}
+	g.Expect(err).To(HaveOccurred())
 }

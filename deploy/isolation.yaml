@@ -15,6 +15,8 @@ services:
     environment:
       DATABASE_URL: postgres://terrarium:terrarium@postgres:5432/terrarium?sslmode=disable
       CONTROL_NETWORK: ${COMPOSE_PROJECT_NAME}_default
+      TERRARIUM_SNAPSHOT_ENDPOINT: http://storage:7070
+    secrets: [storage_key]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks: [default, sandbox]

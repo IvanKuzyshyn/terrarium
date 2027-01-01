@@ -20,6 +20,8 @@ const (
 	heartbeatTimeout = 15 * time.Second
 	// drainTimeout is how long a stopped agent's last output may take to be collected.
 	drainTimeout = 30 * time.Second
+	// snapshotTimeout is how long an ended run may keep its sandbox for the snapshot, retries included.
+	snapshotTimeout = 10 * time.Minute
 )
 
 // Outcome is the status a run ends with and why.
@@ -30,8 +32,8 @@ type Outcome struct {
 
 func failed(reason string) Outcome { return Outcome{run.StatusFailed, reason} }
 
-// RunWorkflow executes one run: it provisions a sandbox, runs the agent once, records the outcome
-// and always removes the sandbox. Cancelling the workflow cancels the run.
+// RunWorkflow executes one run: it provisions a sandbox, runs the agent once, records the outcome,
+// keeps a snapshot of the workspace and always removes the sandbox. Cancelling the workflow cancels the run.
 func RunWorkflow(ctx workflow.Context, id uuid.UUID) error {
 	// Recording the outcome and cleaning up must also happen after a cancellation, and are retried
 	// until they succeed.
@@ -46,6 +48,15 @@ func RunWorkflow(ctx workflow.Context, id uuid.UUID) error {
 	outcome := execute(ctx, always, id, timeout)
 	// The outcome first: it revokes the sandbox's access to the gateway.
 	err := workflow.ExecuteActivity(always, a.Finish, id, outcome).Get(always, nil)
+	saved := workflow.ExecuteActivity(workflow.WithActivityOptions(always, workflow.ActivityOptions{
+		ScheduleToCloseTimeout: snapshotTimeout,
+		StartToCloseTimeout:    snapshotTimeout / 2,
+		HeartbeatTimeout:       heartbeatTimeout,
+		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: 30 * time.Second},
+	}), a.SaveSnapshot, id).Get(always, nil)
+	if saved != nil {
+		err = errors.Join(err, workflow.ExecuteActivity(always, a.GiveUpSnapshot, id, message(saved)).Get(always, nil))
+	}
 	return errors.Join(err, workflow.ExecuteActivity(always, a.RemoveSandbox, id).Get(always, nil))
 }
 

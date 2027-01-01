@@ -358,9 +358,26 @@ components:
         cost_usd: { type: number, description: Cost estimate from API list prices. }
         cost_complete: { type: boolean, description: False if a response broke off without reporting its usage (cost is a lower bound). }
         runtime: { type: string, description: "Container runtime the run's sandbox was created with: `runsc` is gVisor, anything else a plain container, which is unsafe. Omitted until there is a sandbox, and for runs from before it was recorded.", examples: [runsc] }
+        snapshot: { $ref: "#/components/schemas/Snapshot" }
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
+
+    Snapshot:
+      type: object
+      description: |
+        What was kept of the run's workspace and the agent's transcript. Omitted until the run has ended, and
+        for runs that ended before there were snapshots.
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending, available, missing, expired]
+          description: "`pending`: still being saved. `expired`: deleted after 30 days."
+        reason: { type: string, description: "Why it is missing." }
+        size_bytes: { type: integer, description: Compressed size. }
+        expires_at: { type: string, format: date-time, description: When it is or was deleted. }
 
     Result:
       type: object

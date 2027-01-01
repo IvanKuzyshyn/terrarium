@@ -58,16 +58,23 @@ func TestReconcile(t *testing.T) {
 	ended := create(true)
 	_, err = e.st.TransitionRun(t.Context(), ended, run.StatusSucceeded, "done")
 	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(e.st.SettleSnapshot(t.Context(), ended, missing("test"))).To(Succeed())
+	saving, savingStopped := create(true), create(true)
+	for _, id := range []uuid.UUID{saving, savingStopped} {
+		_, err = e.st.TransitionRun(t.Context(), id, run.StatusSucceeded, "done")
+		g.Expect(err).NotTo(HaveOccurred())
+	}
 	unknown := uuid.New()
 	e.fleet.AddOrphan(unknown)
 
-	runs := &fakeRuns{open: map[uuid.UUID]bool{terminatedWhileQueued: false, healthy: true, cancelLost: true}, err: errors.New("temporal is down")}
+	runs := &fakeRuns{open: map[uuid.UUID]bool{terminatedWhileQueued: false, healthy: true, cancelLost: true, saving: true}, err: errors.New("temporal is down")}
 	r := &Reconciler{Store: e.st, Sandboxes: e.fleet, Runs: runs, Log: testutil.Logger()}
 	r.Reconcile(t.Context())
 	g.Expect(status(neverStarted)).To(Equal(run.StatusQueued))
 	g.Expect(status(workflowGone)).To(Equal(run.StatusRunning), "an unreachable Temporal says nothing about the workflow")
 	g.Expect(e.fleet.Exists(ended)).To(BeFalse(), "sandboxes are cleaned up without Temporal")
 	g.Expect(e.fleet.Exists(unknown)).To(BeFalse())
+	g.Expect(e.fleet.Exists(savingStopped)).To(BeTrue(), "its workflow may still need it")
 
 	runs.err, runs.cancelled = nil, nil
 	r.Reconcile(t.Context())
@@ -80,8 +87,14 @@ func TestReconcile(t *testing.T) {
 			HaveField("Error", "the run's workflow ended unexpectedly")))
 	}
 
+	g.Expect(testutil.MustRun(t, e.st, savingStopped).Snapshot).To(Equal(missing("the run's workflow ended unexpectedly")))
+
+	// One pass settles the snapshot of the failed run, the next removes its sandbox.
+	r.Reconcile(t.Context())
 	r.Reconcile(t.Context())
 	g.Expect(e.fleet.Exists(workflowGone)).To(BeFalse(), "removed once the run has failed")
+	g.Expect(e.fleet.Exists(savingStopped)).To(BeFalse())
+	g.Expect(e.fleet.Exists(saving)).To(BeTrue(), "its workflow is still saving the snapshot")
 	g.Expect(e.fleet.Exists(healthy)).To(BeTrue())
 	g.Expect(e.fleet.Exists(cancelLost)).To(BeTrue(), "the workflow removes it after stopping the agent")
 }

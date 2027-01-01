@@ -20,6 +20,14 @@ export interface RunResult {
   pull_request?: { number: number; checked_commit?: string };
 }
 
+// What was kept of the workspace and transcript. Missing until the run has ended, and for older runs.
+export interface Snapshot {
+  status: "pending" | "available" | "missing" | "expired";
+  reason?: string;
+  size_bytes?: number;
+  expires_at?: string;
+}
+
 export interface Run {
   id: string;
   owner: string;
@@ -37,6 +45,7 @@ export interface Run {
   cost_usd: number;
   cost_complete: boolean;
   runtime?: string;
+  snapshot?: Snapshot;
   created_at: string;
   started_at?: string;
   ended_at?: string;

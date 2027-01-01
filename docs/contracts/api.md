@@ -89,6 +89,8 @@ and returns it with `200`, so a cancel that loses the race against completion is
   // container ("runc"), which is unsafe. Omitted until there is a sandbox, and for runs from before
   // it was recorded. Requests cannot choose it
   "runtime": "runsc",
+  // See Snapshots. Omitted until the run has ended, and for runs that ended before there were snapshots
+  "snapshot": {"status": "available", "size_bytes": 48211, "expires_at": "RFC3339"},
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts
   "ended_at": "RFC3339"            // omitted until it ends
@@ -145,6 +147,29 @@ second check decides, because the agent cannot influence it. It is made for ever
 | The same at the end | The run stays `running` and the worker asks again for about 5 minutes, longer if GitHub does not answer at all. Then `failed: running the agent failed: pull request #12 could not be checked: ...`. The pull request stays on GitHub, but the run never has an unchecked one |
 | Cancelled or timed out while the worker waits for GitHub | The worker tries for another 30 seconds, then `cancelled` or `failed: timed out after 30m0s` |
 | The pull request changes after the run has ended | The run does not change. `checked_commit` is the head commit that was checked. It is missing for runs from before pull requests were checked |
+
+### Snapshots
+
+When a run has ended, whatever its outcome, the worker archives the workspace and the agent's transcript
+before it removes the sandbox. The run has its final status by then, and a problem with the snapshot never
+changes it. Follow-up runs will start from a snapshot; nothing can open or download one yet.
+
+| `snapshot.status` | Meaning |
+|---|---|
+| `pending` | Being saved, usually for a few seconds. At most about 10 minutes, for example while the storage is down |
+| `available` | Kept until `expires_at`, 30 days after it was saved. `size_bytes` is its compressed size |
+| `missing` | There is none, and `reason` says why |
+| `expired` | Deleted after 30 days |
+
+| Reason for `missing` | When |
+|---|---|
+| `workspace and transcript are over the limit ...` | More than 1 GiB before compression, or more than 250,000 files, directories and links. Nothing is kept then: a part of a workspace would look like one in which the agent had deleted the rest |
+| `the sandbox was already gone` | It was lost, or ran out of memory under gVisor |
+| `the run never had a sandbox` | Cancelled or failed while it was queued |
+| `storing the snapshot: ...`, `archiving the workspace: ...` | It still failed after 10 minutes of attempts |
+| `the run's workflow ended unexpectedly` | Somebody terminated it in Temporal |
+
+What is in an archive: [sandboxd.md](sandboxd.md#snapshots).
 
 ### Events
 

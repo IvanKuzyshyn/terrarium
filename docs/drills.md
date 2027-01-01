@@ -1,7 +1,7 @@
 # Resilience and security drills
 
 The automated equivalents are in `platform/internal/orchestration`, `platform/internal/gateway` and
-`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23 in `platform/internal/isolation`, which
+`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23 and for saving and restoring a snapshot in `platform/internal/isolation`, which
 CI runs under gVisor and in plain containers (`mise run test-isolation`).
 
 ## Runs
@@ -64,6 +64,22 @@ a fake model API and a fake GitHub (REST API and git over HTTPS). Real GitHub ha
 | Worker killed while it waits for GitHub | `docker kill`, started again | The next worker checked and stored the result |
 | GitHub stays down | `502` from submission on | `failed: running the agent failed: pull request #12 could not be checked: GitHub answered 502` after 4.5 minutes |
 | Cancelled while GitHub is down | After submitting | `cancelled` after 30 s |
+
+Snapshots, run live the same way on 2027-01-01 on Docker Desktop with plain containers, Claude Code, a fake model
+API and VersityGW 1.12.0.
+
+| Drill | How | Result |
+|---|---|---|
+| Every outcome | Succeeded, no result, cancelled, `ttl_seconds: 15` | `available` within a second of the end, with the files written so far and the transcript |
+| Secrets | The agent writes `env` to a file, prints it and adds a git remote with the gateway's URL | 0 matches for the gateway secret in the stored archive, which has `xxx` in its place; a planted marker is found |
+| Over the limit | 1.2 GB of random data; a 5 TB sparse file; 260,000 empty files | `missing` with the limit as the reason; the runs stay `succeeded` |
+| Files that keep changing | A background process writes and deletes 5 MB files without pause | `available`; container and volume removed |
+| Worker killed during the upload | `docker kill` after 128 of 950 MB, started again after 2 s | Nothing of it in the bucket or on the worker's disk; the next worker saved it 16 s later, as one object |
+| Storage down | `docker stop` before the run ends | The run ends as usual, `pending`; after 9.5 minutes `missing` with the reason, container and volume removed |
+| Storage full | A 6 MB disk, 20 MB of data; then a larger disk | `No space left on device` and nothing stored; the next attempt after the change saved it |
+| Workflow terminated while `pending` | `temporal workflow terminate` | `missing` within 30 s, sandbox removed by the next pass |
+| Expiry and orphans | Set `snapshot_expires_at` to now and add an object without a run, then restart the worker | `expired`; both objects deleted, the others kept |
+| Storage from a sandbox | `curl` from the sandbox network; without credentials from the stack's network | No connection; `403` |
 
 ## Gateway and sandbox
 

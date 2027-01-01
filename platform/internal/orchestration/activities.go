@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"math"
@@ -44,6 +45,8 @@ type SandboxAPI interface {
 	Command(ctx context.Context, id string) (sandboxclient.Command, error)
 	Logs(ctx context.Context, id, stream string, offset int64) ([]byte, int64, string, error)
 	Signal(ctx context.Context, id, signal string) error
+	GetSnapshot(ctx context.Context) (io.ReadCloser, error)
+	PutSnapshot(ctx context.Context, archive io.Reader) error
 }
 
 // Activities are the steps of RunWorkflow. Each can be repeated, also after an attempt that took
@@ -51,6 +54,7 @@ type SandboxAPI interface {
 type Activities struct {
 	Store      *store.Store
 	Sandboxes  sandbox.Provider
+	Snapshots  Bucket
 	NewClient  func(endpoint, token string) SandboxAPI
 	Gateway    harness.Gateway
 	SessionKey []byte
@@ -59,6 +63,8 @@ type Activities struct {
 	PollInterval time.Duration
 	// StopGrace is how long a TERM'd agent gets before KILL.
 	StopGrace time.Duration
+	// SnapshotSlots limits, by its capacity, how many snapshots take up temporary disk space at once.
+	SnapshotSlots chan struct{}
 }
 
 func (a *Activities) client(sb sandbox.Sandbox) SandboxAPI {
