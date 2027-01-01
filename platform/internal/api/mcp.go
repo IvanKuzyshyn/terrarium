@@ -186,7 +186,7 @@ func cut(text string, limit int) string {
 
 type startIn struct {
 	createRunRequest
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique string without spaces, e.g. a UUID; the same one when repeating a call, a new one for every new run"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"a random string such as a UUID, without spaces; the same one when repeating a call, a new one for every new run. Keys do not expire, so a reused descriptive key returns the old run"`
 }
 
 func (s *Server) mcpStart(ctx context.Context, in startIn) (mcpRun, error) {
