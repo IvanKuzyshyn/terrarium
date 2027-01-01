@@ -35,9 +35,15 @@ jobs:
           tools: go
       - run: make -C platform build vet test
 
-  # The Go tests use no Temporal server. The worker is healthy only once it has run a workflow.
+  # The Go tests use no Temporal server. The worker is healthy only once it has run a workflow. The same
+  # stack then serves the isolation tests, which also need the agent image.
   temporal:
     runs-on: ubuntu-latest
+    env:
+      # The gateway starts only if these are set. The tests send nothing to a model or to GitHub.
+      TERRARIUM_ANTHROPIC_API_KEY: ""
+      TERRARIUM_OPENAI_API_KEY: ""
+      TERRARIUM_GITHUB_TOKEN: ""
     steps:
       - uses: actions/checkout@v7
       # Server and worker derive secrets from this key; `mise run up` creates it on a developer machine.
@@ -47,7 +53,14 @@ jobs:
         run: sudo deploy/install-gvisor.sh
       - run: docker compose -f deploy/compose.yaml run --rm --build migrate
       - run: docker compose -f deploy/compose.yaml run --rm temporal-schema
-      - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui server worker
+      - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui server gateway worker
+      # For mise itself and the pinned CLAUDE_CODE_VERSION and CODEX_VERSION.
+      - uses: ./.github/actions/setup-mise
+      - run: make -C platform image-agent
+      - run: mise run test-isolation
+        env:
+          # It needs none of the tools in mise.toml.
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
 
   web:
     runs-on: ubuntu-latest
@@ -63,11 +76,3 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
-
-  agent-image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      # Only for the pinned CLAUDE_CODE_VERSION and CODEX_VERSION.
-      - uses: ./.github/actions/setup-mise
-      - run: make -C platform image-agent
