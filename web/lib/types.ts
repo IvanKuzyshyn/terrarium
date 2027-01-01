@@ -37,6 +37,9 @@ export interface FollowUp {
   reason?: string; // why it is less than the conversation, if that was not asked for
 }
 
+// What the viewer may do with a run, as the API decides, if its status allows it.
+export type Action = "cancel" | "follow_up" | "download_snapshot";
+
 export interface Run {
   id: string;
   owner: string;
@@ -57,6 +60,7 @@ export interface Run {
   snapshot?: Snapshot;
   follow_up?: FollowUp;
   follow_ups?: string[]; // missing in lists
+  allowed_actions: Action[];
   created_at: string;
   started_at?: string;
   ended_at?: string;

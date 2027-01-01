@@ -2,6 +2,7 @@
 // No dependencies. Start with `npm run mock` (port 8081, or MOCK_PORT).
 import http from "node:http";
 import { randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
 
 const PORT = Number(process.env.MOCK_PORT || 8081);
 const STEP_MS = Number(process.env.MOCK_STEP_MS || 700);
@@ -48,8 +49,12 @@ function snapshotOf(r) {
   return { status: "available", size_bytes: 1234 * r.name.length ** 2, expires_at };
 }
 
-function view(r, withPrompt) {
-  const out = { ...r, events: undefined, old: undefined };
+const isAdmin = (user) => user === "dev";
+const ACTIONS = { cancel: "cancel it", follow_up: "follow up on it", download_snapshot: "download its snapshot" };
+const allowed = (r, user) => (isAdmin(user) || r.owner === user ? Object.keys(ACTIONS) : []);
+
+function view(r, user, withPrompt) {
+  const out = { ...r, allowed_actions: allowed(r, user), events: undefined, old: undefined };
   if (!withPrompt) out.prompt = out.result = out.follow_ups = undefined;
   return out;
 }
@@ -173,21 +178,22 @@ function inherit(r) {
   emit(r, "system", { message: `continuing run ${f.of} ${how}${reason ? `: ${reason}` : ""}` });
 }
 
-function followUp(before, body) {
-  const r = newRun(before.owner, { ...before, ...body, name: body.name || before.name });
+function followUp(before, owner, body) {
+  const r = newRun(owner, { ...before, ...body, name: body.name || before.name });
   const branch = before.result?.pull_request?.checked_branch ?? before.follow_up?.branch;
   r.follow_up = { of: before.id, start_clean: body.start_clean ?? false, branch };
   before.follow_ups = [...(before.follow_ups ?? []), r.id];
+  emit(before, "system", { message: `continued by ${owner} in run ${r.id}` });
   simulate(r);
   return r;
 }
 
-function cancel(r) {
+function cancel(r, user) {
   if (r.status === "queued") {
-    setStatus(r, "cancelled", `cancelled by ${r.owner}`);
+    setStatus(r, "cancelled", `cancelled by ${user}`);
   } else if (r.status === "running" && !r.cancel_requested) {
     r.cancel_requested = true;
-    emit(r, "lifecycle", { status: "running", message: `cancellation requested by ${r.owner}` });
+    emit(r, "lifecycle", { status: "running", message: `cancellation requested by ${user}` });
     setTimeout(() => setStatus(r, "cancelled", "cancelled"), CANCEL_MS);
   }
 }
@@ -274,7 +280,7 @@ function once(req, res, owner, body, create) {
   if (earlier && earlier.body !== JSON.stringify(body)) return fail(res, 409, "Idempotency-Key was already used for a different request");
   const r = earlier?.run ?? create();
   if (key) keys.set(key, { body: JSON.stringify(body), run: r });
-  return send(res, 202, view(r, true));
+  return send(res, 202, view(r, owner, true));
 }
 
 async function account(req, res, is, session, owner, id) {
@@ -340,7 +346,7 @@ const server = http.createServer(async (req, res) => {
   if (!owner) return fail(res, 401, "unauthorized");
   if (apiTokens.has(bearer)) apiTokens.get(bearer).last_used_at = new Date().toISOString();
 
-  if (is("GET", "/whoami")) return send(res, 200, { name: owner, admin: owner === "dev" });
+  if (is("GET", "/whoami")) return send(res, 200, { name: owner, admin: isAdmin(owner) });
   if (["logout", "password", "tokens"].includes(root)) {
     if (!sessions.has(bearer)) return fail(res, 403, "this needs a login session, not an API token");
     return account(req, res, is, bearer, owner, id);
@@ -353,7 +359,7 @@ const server = http.createServer(async (req, res) => {
     const limit = Number(url.searchParams.get("limit") ?? 50);
     const offset = Number(url.searchParams.get("offset") ?? 0);
     const matching = [...runs.values()].reverse().filter((r) => !statuses.length || statuses.includes(r.status));
-    return send(res, 200, { runs: matching.slice(offset, offset + limit).map((r) => view(r, false)), total: matching.length });
+    return send(res, 200, { runs: matching.slice(offset, offset + limit).map((r) => view(r, owner, false)), total: matching.length });
   }
   if (is("POST", "/runs")) {
     const body = await readJSON(req);
@@ -364,19 +370,31 @@ const server = http.createServer(async (req, res) => {
 
   const r = root === "runs" && runs.get(id);
   if (!r) return fail(res, 404, "run not found");
-  if (is("GET", `/runs/${id}`)) return send(res, 200, view(r, true));
+  if (is("GET", `/runs/${id}`)) return send(res, 200, view(r, owner, true));
+  const refused = (action) => !allowed(r, owner).includes(action) && !fail(res, 403, `only the run's owner (${r.owner}) or an admin can ${ACTIONS[action]}`);
   if (is("POST", `/runs/${id}/cancel`)) {
-    if (r.owner !== owner) return fail(res, 403, `only ${r.owner}, who started this run, can cancel it`);
-    cancel(r);
-    return send(res, 200, view(r, true));
+    if (refused("cancel")) return;
+    cancel(r, owner);
+    return send(res, 200, view(r, owner, true));
   }
   if (is("POST", `/runs/${id}/follow-up`)) {
-    if (r.owner !== owner) return fail(res, 403, `only ${r.owner}, who started this run, can follow up on it`);
+    if (refused("follow_up")) return;
     if (!hasEnded(r)) return fail(res, 409, "the run has not ended yet");
     const body = await readJSON(req);
     const error = invalid(body && { ...r, ...body, name: body.name || r.name });
     if (error) return fail(res, 400, error);
-    return once(req, res, owner, { ...body, of: id }, () => followUp(r, body));
+    return once(req, res, owner, { ...body, of: id }, () => followUp(r, owner, body));
+  }
+  if (is("GET", `/runs/${id}/snapshot`)) {
+    if (refused("download_snapshot")) return;
+    if (r.snapshot?.status === "pending") return fail(res, 409, "the snapshot is still being saved");
+    if (r.snapshot?.status !== "available") return fail(res, 404, "the run has no snapshot");
+    emit(r, "system", { message: `${owner} downloaded the snapshot` });
+    const archive = gzipSync(Buffer.alloc(1024)); // an empty tar file
+    res.writeHead(200, {
+      "content-type": "application/gzip", "content-disposition": `attachment; filename="terrarium-${id}.tar.gz"`, "content-length": archive.length,
+    });
+    return res.end(archive);
   }
   if (req.method === "GET" && rest === "events") {
     const kind = url.searchParams.get("kind");
