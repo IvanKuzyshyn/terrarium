@@ -50,7 +50,8 @@ func ContainerEnv(runID string, spec run.Spec, gw Gateway, secret string) map[st
 	env := map[string]string{
 		"HTTPS_PROXY": proxy, "https_proxy": proxy,
 		"HTTP_PROXY": proxy, "http_proxy": proxy,
-		"NO_PROXY": proxyHost, "no_proxy": proxyHost,
+		// Loopback too, or requests to a server that the agent starts itself go to the gateway, which refuses them.
+		"NO_PROXY": proxyHost + ",localhost,127.0.0.1", "no_proxy": proxyHost + ",localhost,127.0.0.1",
 		"HOME": Home,
 		// Every github.com remote goes through the gateway, which holds the GitHub token.
 		"GIT_CONFIG_COUNT":        "1",
