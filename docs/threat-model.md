@@ -78,7 +78,8 @@ flags naive payloads; it is not a boundary.
 | Tool-level deny rules (e.g. WebFetch) | Demonstrated for Claude Code | `/etc/claude-code/managed-settings.json` in the image. Codex: `web_search = "disabled"` in its config |
 | Agent output read by a local MCP client | Residual | `/mcp` labels it as untrusted in the tool descriptions, which an injected client can ignore. That client can then start runs with the user's token, each up to the run limits |
 | Output review: agent changes land only as PRs | Design | §3.4 |
-| Task outcome is self-reported | Residual | A run is `failed` when the agent ends its reply with `TERRARIUM_OUTCOME: failed`; an injected agent can omit it, so `succeeded` means "the agent claims success". Egress denials remain visible either way |
+| A result cannot attack its readers | Demonstrated (tests + live) | The worker validates it again: 256 KB at most, known fields only, valid text without control characters. Anything else in its place, such as a pipe or a directory, fails the run. The web UI shows it as plain text and builds the pull request link from the run's repository and a number. MCP clients: see above |
+| Task outcome is self-reported | Residual | The agent submits the status itself, and any process in the sandbox can write the result, so `succeeded` means "the agent claims success". Egress denials remain visible either way |
 
 ### 3.2 Credential theft
 

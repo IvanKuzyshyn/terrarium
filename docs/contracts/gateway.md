@@ -113,9 +113,8 @@ estimate. Usage parsing must never block or alter the stream.
 after them), Codex's trailing
 `*_call_output` input items. Earlier history was scanned when it was new. Normalize (lowercase,
 drop Unicode format characters, collapse whitespace) and match the rules in
-`internal/gateway/guard.go` (`override`, `prompt_leak`, `mode_switch`, `chat_markup`,
-`outcome_marker`). On a match record egress event `{decision, via: inference, reason: injection,
-rules, excerpt}`: `monitor` → `flagged`, request forwarded unchanged; `block` → `denied`, `403`
+`internal/gateway/guard.go` (`override`, `prompt_leak`, `mode_switch`, `chat_markup`).
+On a match record egress event `{decision, via: inference, reason: injection, rules, excerpt}`: `monitor` → `flagged`, request forwarded unchanged; `block` → `denied`, `403`
 `{"error":"request blocked by injection guard"}`. `off` skips the scan.
 The guard is a tripwire for naive payloads, not a boundary.
 

@@ -153,12 +153,13 @@ TOKEN=$(curl -s -XPOST localhost:8080/login -d '{"name":"alice"}' | jq -r .token
 RUN=$(curl -s -XPOST localhost:8080/runs -H "Authorization: Bearer $TOKEN" -d '{
   "name": "first run", "harness": "claude-code", "repo": "octocat/Hello-World",
   "prompt": "What is in this repository?"}' | jq -r .id)
-# Live events until the run ends, then its outcome.
+# Live events until the run ends, then its status and result.
 curl -sN localhost:8080/runs/$RUN/events -H "Authorization: Bearer $TOKEN" -H 'Accept: text/event-stream'
 curl -s localhost:8080/runs/$RUN -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-`POST /runs/$RUN/cancel` stops it. Presets (`platform/config/presets.yaml`) set the limits and the hosts
+The agent submits a result: `succeeded`, `failed` or `needs_input`, a summary, and an answer, a report or a
+pull request. A run without one is `failed`. `POST /runs/$RUN/cancel` stops a run. Presets (`platform/config/presets.yaml`) set the limits and the hosts
 a sandbox may reach; run `mise run up` after changing them.
 
 ## Tests
@@ -168,7 +169,7 @@ mise run test
 ```
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
-UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, lost sandbox,
+UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
 orphan cleanup, lost start or cancel), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository and branch checks), sandboxd and the API (auth,
 ownership, idempotency, SSE). It needs Postgres but no Temporal server.

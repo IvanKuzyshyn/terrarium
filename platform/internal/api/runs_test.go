@@ -401,3 +401,25 @@ func TestRunEndpointsAreProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestRunResult(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	for status, res := range map[string]run.Result{
+		run.StatusSucceeded:  {Status: run.StatusSucceeded, Summary: "Opened a pull request.", PullRequest: &run.PullRequest{Number: 12}},
+		run.StatusNeedsInput: {Status: run.StatusNeedsInput, Summary: "Which database?", Answer: "a"},
+		run.StatusFailed:     {Status: run.StatusFailed, Summary: "No access.", Report: "# Report"},
+	} {
+		id := e.createRun(t, alice, "r")
+		e.transition(t, id, run.StatusRunning)
+		_, err := e.st.FinishRun(t.Context(), id, res, "why")
+		g.Expect(err).NotTo(HaveOccurred())
+		_, got := e.do(t, http.MethodGet, "/runs/"+id.String(), bob, nil)
+		want, _ := json.Marshal(res)
+		b, _ := json.Marshal(got["result"])
+		g.Expect(b).To(MatchJSON(want))
+		_, list := e.do(t, http.MethodGet, "/runs?status="+status, bob, nil)
+		g.Expect(list["runs"]).To(ConsistOf(And(HaveKeyWithValue("id", id.String()), Not(HaveKey("result")))))
+	}
+}

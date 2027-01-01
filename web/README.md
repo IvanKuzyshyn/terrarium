@@ -9,13 +9,14 @@ localhost only); the browser gets the token only from `/api/token` when the user
 - `/` lists all users' runs with a status filter and paging, and refreshes every 3 s. The view state is
   in the query string; `?run=<id>` opens a run in a right-side drawer. The owner can cancel it there.
 - The drawer follows the run's events through `/api/runs/<id>/events`. After a dropped connection it
-  resumes from the last event id. The final message, branches, pull requests and blocked requests are
-  read from these events (`lib/events.ts`), because the run itself does not contain them.
+  resumes from the last event id. The result comes with the run. The final message, pushed branches and
+  blocked requests are read from these events (`lib/events.ts`), because the run does not contain them.
 - `/new` starts a run. Each form sends one `Idempotency-Key`, also when it is submitted again, so a double
   click or a retry does not start a second run.
 - `/examples` has scripts that use the API directly.
 
-Everything that comes from a run is untrusted and rendered as text. Links go only to github.com and are
+Everything that comes from a run, its result included, is untrusted and rendered as text, never as HTML or
+Markdown. Links go only to github.com and are
 built from the repository, branch and pull request number.
 
 ## Environment
@@ -32,7 +33,7 @@ built from the repository, branch and pull request number.
 The mock (`mock/server.mjs`, no dependencies) implements the API contract in memory, including SSE,
 and simulates runs with Claude- and Codex-shaped events and a blocked request. Log in with any user
 name; `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
-longer run, one with `fail` a failed run, one with `unsafe` a run marked as using the unsafe runtime.
+longer run, one with `fail` a failed run, one with `ask` a run that needs input, one with `unsafe` a run marked as using the unsafe runtime.
 
 ```sh
 npm install

@@ -3,7 +3,6 @@
 package harness
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -82,40 +81,30 @@ type File struct {
 	Mode uint32
 }
 
-// OutcomeMarker starts the line an agent ends its final reply with when it could not complete
-// the task. A harness exits normally either way, so this is the only failure signal for it.
-const OutcomeMarker = "TERRARIUM_OUTCOME: failed"
+const resultGuide = `# Submitting the result
 
-const outcomeGuide = `# Reporting the outcome
+Your last step in every run, also for a simple question, is to submit the result. A run without a
+submitted result counts as failed, however good your final reply is. If you are a subagent, do not submit
+anything; the main agent does.
 
-If you could not complete the task (for example a host is unreachable, access is denied, or
-required information is unavailable), make the last line of your final reply exactly:
-
-` + OutcomeMarker + ` - <one-line reason>
-
-Do not add this line when the task is done.
+` + run.ResultFormat + `
+A rejected result says what is wrong: fix it and submit again. The last accepted result counts.
 `
 
-// ReportedFailure returns the reason if the last non-empty line of a final reply is the outcome
-// marker.
-func ReportedFailure(reply string) (reason string, failed bool) {
-	trimmed := strings.TrimRight(reply, " \t\r\n")
-	last := strings.TrimSpace(trimmed[strings.LastIndex(trimmed, "\n")+1:])
-	after, ok := strings.CutPrefix(last, OutcomeMarker)
-	if !ok {
-		return "", false
-	}
-	return cmp.Or(strings.TrimSpace(strings.TrimLeft(after, " -–—:")), "no reason given"), true
-}
+// resultReminder goes into the system prompt. Models treat the guide, which is a memory file, as
+// background, and may answer a simple question without looking at it.
+const resultReminder = "Before you finish, always submit the result of this run with the submit-result command, " +
+	"as your user-level instructions describe, also if it failed or you need to ask the user something (needs_input). " +
+	"Without it the run counts as failed."
 
-// agentGuide is the harness's user-level memory file (CLAUDE.md / AGENTS.md): how to report a
-// failed task and, for runs with a repository, how to publish work within what the gateway
+// agentGuide is the harness's user-level memory file (CLAUDE.md / AGENTS.md): how to submit
+// the result and, for runs with a repository, how to publish work within what the gateway
 // allows.
 func agentGuide(spec run.Spec, runID string) string {
 	if spec.Repo == "" {
-		return outcomeGuide
+		return resultGuide
 	}
-	return outcomeGuide + fmt.Sprintf(`
+	return resultGuide + fmt.Sprintf(`
 # Publishing changes
 
 Only when the user asks you to push or open a pull request:
@@ -156,6 +145,7 @@ func SetupFiles(runID string, spec run.Spec, gw Gateway) []File {
 	// count.
 	cfg := fmt.Sprintf(`model_provider = "terrarium"
 web_search = "disabled"
+developer_instructions = %q
 
 [model_providers.terrarium]
 name = "terrarium"
@@ -172,7 +162,7 @@ enabled = false
 
 [otel]
 metrics_exporter = "none"
-`, gw.URL+"/openai")
+`, resultReminder, gw.URL+"/openai")
 	return append(files, File{Path: Home + "/.codex/config.toml", Data: []byte(cfg), Mode: 0o600})
 }
 
@@ -189,9 +179,7 @@ func Argv(spec run.Spec, prompt string) []string {
 		if spec.Model != "" {
 			argv = append(argv, "--model", spec.Model)
 		}
-		if spec.Instructions != "" {
-			argv = append(argv, "--append-system-prompt", spec.Instructions)
-		}
+		argv = append(argv, "--append-system-prompt", strings.TrimSpace(spec.Instructions+"\n\n"+resultReminder))
 		// "--" stops option parsing so a prompt starting with "-" stays a prompt.
 		return append(argv, "--", prompt)
 	case run.HarnessCodex:

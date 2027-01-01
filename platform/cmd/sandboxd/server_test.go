@@ -10,6 +10,7 @@ import (
 	"runtime/pprof"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -326,19 +327,26 @@ func TestFiles(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(f.home, "a", "b", "c.txt")
 	g.Expect(f.client.PutFile(ctx, path, []byte("hello"), 0o600)).To(Succeed())
-	got, err := f.client.GetFile(ctx, path)
+	got, err := f.client.GetFile(ctx, path, 100)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(string(got)).To(Equal("hello"))
 	st, err := os.Stat(path)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(st.Mode().Perm()).To(Equal(os.FileMode(0o600)), "mode")
 	g.Expect(f.client.PutFile(ctx, path, []byte("bye"), 0o755)).To(Succeed())
-	got, _ = f.client.GetFile(ctx, path)
+	got, _ = f.client.GetFile(ctx, path, 100)
 	g.Expect(string(got)).To(Equal("bye"), "overwrite")
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	g.Expect(entries).To(HaveLen(1), "temp files left behind")
-	_, err = f.client.GetFile(ctx, filepath.Join(f.home, "missing"))
+	_, err = f.client.GetFile(ctx, filepath.Join(f.home, "missing"), 100)
 	g.Expect(err).To(MatchError(sandboxclient.ErrNotFound), "missing file")
+	_, err = f.client.GetFile(ctx, path, 2)
+	g.Expect(err).To(MatchError(sandboxclient.ErrUnreadable), "larger than the limit")
+	// Must not block: nobody ever writes to this FIFO.
+	fifo := filepath.Join(f.home, "fifo")
+	g.Expect(syscall.Mkfifo(fifo, 0o600)).To(Succeed())
+	_, err = f.client.GetFile(ctx, fifo, 100)
+	g.Expect(err).To(MatchError(sandboxclient.ErrUnreadable), "FIFO")
 }
 
 func TestPathAndRequestValidation(t *testing.T) {
@@ -347,7 +355,7 @@ func TestPathAndRequestValidation(t *testing.T) {
 	ctx := context.Background()
 	for _, p := range []string{"", "relative/x", f.home + "/a/../b", f.home + "/a/", f.home + "//a"} {
 		g.Expect(f.client.PutFile(ctx, p, []byte("x"), 0o644)).To(MatchError(ContainSubstring("400")), "PutFile(%q)", p)
-		_, err := f.client.GetFile(ctx, p)
+		_, err := f.client.GetFile(ctx, p, 100)
 		g.Expect(err).To(MatchError(ContainSubstring("400")), "GetFile(%q)", p)
 	}
 	bad := []sandboxclient.CommandRequest{

@@ -20,17 +20,18 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
 | `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`) |
 | `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
 | `get_run` | `id` | Result |
-| `list_runs` | `status[]`?, `limit`? (1–50, default 20), `offset`? | `{runs[], total}`, newest first, without `prompt` |
+| `list_runs` | `status[]`?, `limit`? (1–50, default 20), `offset`? | `{runs[], total}`, newest first, without `prompt` and `result` |
 | `wait_for_run` | `id`, `timeout_seconds`? (1–50, default 30) | Result, as soon as the run has ended. At the timeout: its current state with `timed_out: true`; call again to go on waiting |
 | `get_run_events` | `id`, `after`?, `kind`?, `limit`? (1–50, default 20) | `{events[], next_after, has_more}`, oldest first. `payload` is the event's JSON as a string |
 | `cancel_run` | `id` | Result |
 
-A Result is the `Run` of the HTTP API plus `final_message`, the agent's last message, once the run has
-ended. If the run did not succeed, that can be an intermediate message.
+A Result is the `Run` of the HTTP API, including the `result` that the agent submitted, plus
+`final_message`, the agent's last message, once the run has ended. If the run did not succeed, that can be
+an intermediate message. A run that ended as `needs_input` asks for something in `result.summary`.
 
 The wait is at most 50 seconds because common MCP clients give up on a call after 60.
 
-Long text is cut and ends with `... [cut, N bytes in total]`: `final_message` at 20,000 bytes, `error` at
+Long text is cut and ends with `... [cut, N bytes in total]`: `final_message`, `result.answer` and `result.report` at 20,000 bytes, `error` at
 2000 (200 in lists), `prompt` at 1000, each event payload at 2000. A page of events holds at most 20,000
 bytes of payload. The HTTP API returns everything in full.
 

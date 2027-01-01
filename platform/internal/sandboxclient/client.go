@@ -19,6 +19,8 @@ import (
 
 var (
 	ErrNotFound = errors.New("not found")
+	// ErrUnreadable is returned by GetFile when asking again would not help.
+	ErrUnreadable = errors.New("unreadable file")
 	// ErrExited is returned by Signal when the command has already exited.
 	ErrExited = errors.New("command exited")
 )
@@ -78,16 +80,24 @@ func (c *Client) PutFile(ctx context.Context, path string, data []byte, mode os.
 	return expect(resp, http.StatusNoContent)
 }
 
-func (c *Client) GetFile(ctx context.Context, path string) ([]byte, error) {
+// GetFile returns a file of at most limit bytes. ErrNotFound if it does not exist, ErrUnreadable if it is
+// larger or sandboxd cannot read it.
+func (c *Client) GetFile(ctx context.Context, path string, limit int64) ([]byte, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/files", url.Values{"path": {path}}, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if err := expect(resp, http.StatusOK); err != nil {
+	if err := expect(resp, http.StatusOK); errors.Is(err, ErrNotFound) {
 		return nil, err
+	} else if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: larger than %d bytes", ErrUnreadable, limit)
+	}
+	return data, err
 }
 
 // StartCommand starts req, or returns the existing command's status if req.ID is already known.
