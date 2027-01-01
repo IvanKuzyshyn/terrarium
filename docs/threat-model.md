@@ -12,10 +12,10 @@ architecture.
 | Anthropic API key | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
 | OpenAI API key (optional; Codex is experimental) | Same as above | Sandboxes, logs, the database |
 | Engineer's GitHub token | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
-| Session key (derives per-session gateway secrets) | Server container only (compose secret) | Sandboxes, gateway, database |
+| Session key (derives each run's gateway secret and sandboxd token, and user tokens) | Server and worker containers only (compose secret) | Sandboxes, gateway, database, Temporal |
 | User API tokens | Derived from the server's session key (HMAC of the user name); the database stores sha256 only; the web UI keeps it in an encrypted httpOnly cookie | Browser JS, other engineers |
 | Money on the API accounts | Upstream vendors | Runaway or hijacked agents |
-| Engineer's code and repos | Sandbox workspace volume (deleted with the session) | Other sessions, the internet |
+| Engineer's code and repos | Sandbox workspace volume (deleted when the run ends) | Other runs, the internet |
 
 ```mermaid
 flowchart LR
@@ -24,13 +24,16 @@ flowchart LR
     end
     subgraph cp[Trusted control plane]
         GW[Gateway: real credentials]
-        SRV[Server: API + supervisor + Docker socket]
+        SRV[Server: API]
+        WK[Worker: run workflows + Docker socket]
         PG[(Postgres)]
-        T[Temporal + worker]
+        T[Temporal]
     end
     ENG[Engineer device] -->|bearer token| SRV
     SB -->|placeholders only| GW
-    SRV -->|sandboxd token| SB
+    SRV --> T
+    WK --> T
+    WK -->|sandboxd token| SB
     GW --> UP[Vendor APIs / allowlisted hosts]
 ```
 
@@ -43,16 +46,17 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Target | Reachable? | Why |
 |---|---|---|
 | Internet (arbitrary host) | No | `terrarium-sandbox` is an `internal` Docker network: no route, no external DNS. Only the gateway is reachable |
-| Allowlisted hosts (package registries) | Yes, port 443 only | CONNECT proxy with per-session allowlist from the frozen spec |
-| GitHub | The session's repository only: fetch, update existing branches (including the default branch), create branches named `terrarium/<session-id>/*`, open PRs from its own branches | Gateway `/github/` route; GitHub is not on the CONNECT allowlist |
-| Real API keys | No | The sandbox holds placeholders derived from a per-session secret; the gateway swaps them |
-| Inference paid by the deployment's API keys | Yes, until the session ends or its token budget is spent | The placeholder is a capability for the gateway; it dies with the session |
-| Other sessions' sandboxes | Network yes, control no | Shared network; sandboxd requires a per-sandbox token that agents never see |
+| Allowlisted hosts (package registries) | Yes, port 443 only | CONNECT proxy with per-run allowlist from the frozen spec |
+| GitHub | The run's repository only: fetch, update existing branches (including the default branch), create branches named `terrarium/<run-id>/*`, open PRs from its own branches | Gateway `/github/` route; GitHub is not on the CONNECT allowlist |
+| Real API keys | No | The sandbox holds placeholders derived from a per-run secret; the gateway swaps them |
+| Inference paid by the deployment's API keys | Yes, until the run ends or its token budget is spent | The placeholder is a capability for the gateway; it works only while the run is `running` |
+| Other runs' sandboxes | Network yes, control no | Shared network; sandboxd requires a per-sandbox token that agents never see |
 | Other vendor APIs the keys can call (files, batches, stored responses, model lists) | No | Exact route allowlist: two Anthropic routes and one OpenAI route |
-| Server API | No | The server joins the sandbox network only to reach sandboxd; the API refuses every request from the pinned sandbox subnet (`403`, verified from a live sandbox) |
+| Server API | No | The server is not on the sandbox network (verified from a live sandbox), and the API also refuses every request from the pinned sandbox subnet |
+| Worker | `/healthz` only | It joins the sandbox network to reach sandboxd and serves nothing else |
 | Postgres, web UI, Docker socket | No | Not on the sandbox network |
 | Temporal API and UI | No | Not on the sandbox network, published on 127.0.0.1 only; the gateway's proxy refuses them (`403`, verified from a live sandbox). They have no authentication, so the network is the only control |
-| Host filesystem | No | No host mounts; read-only root; home is a per-session volume |
+| Host filesystem | No | No host mounts; read-only root; home is a per-run volume |
 
 ## 3. Threats and controls
 
@@ -66,29 +70,28 @@ flags naive payloads; it is not a boundary.
 |---|---|---|
 | Nothing to steal in the sandbox (placeholders only) | Demonstrated | Real key searched for in a live Claude Code sandbox (`docker inspect`, process environments, home volume, root filesystem), all container logs and a full database dump: 0 matches |
 | Default-deny egress | Demonstrated | Agent asked to `curl https://example.com`: CONNECT `403`, recorded as egress event `denied`; with `--noproxy`: DNS fails |
-| Egress decisions visible to the engineer | Demonstrated | `GET /sessions/{id}/events?kind=egress`, web UI Egress panel (verified in a headless browser against the real stack). Codex's plugins and apps, which call chatgpt.com, are switched off so real attempts stand out |
-| Per-session token budget and step cap | Demonstrated (unit + integration tests) | Gateway `429` after budget; supervisor ends the turn `limit_exceeded`; Claude `--max-turns` |
-| Agent cannot widen its own permissions | Demonstrated | Spec frozen at creation; gateway and supervisor read only the frozen spec |
-| Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the turn fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
+| Egress decisions visible to the engineer | Demonstrated | `GET /runs/{id}/events?kind=egress` (verified live). The web UI shows them again after #33. Codex's plugins and apps, which call chatgpt.com, are switched off so real attempts stand out |
+| Per-run token budget and step cap | Demonstrated (unit + integration tests) | Gateway `429` after budget; the worker stops the agent and the run is `failed`; Claude `--max-turns` |
+| Agent cannot widen its own permissions | Demonstrated | Spec frozen at creation; gateway and worker read only the frozen spec |
+| Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the agent fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
 | Tool-level deny rules (e.g. WebFetch) | Demonstrated for Claude Code | `/etc/claude-code/managed-settings.json` in the image. Codex: `web_search = "disabled"` in its config |
 | Output review: agent changes land only as PRs | Design | §3.4 |
-| Task outcome is self-reported | Residual | A turn is `failed` when the agent ends its reply with `TERRARIUM_OUTCOME: failed`; an injected agent can omit it, so `complete` means "the agent claims success". Egress denials remain visible either way |
+| Task outcome is self-reported | Residual | A run is `failed` when the agent ends its reply with `TERRARIUM_OUTCOME: failed`; an injected agent can omit it, so `succeeded` means "the agent claims success". Egress denials remain visible either way |
 
 ### 3.2 Credential theft
 
 | Vector | Control | Status |
 |---|---|---|
 | Read env / files in the sandbox | Placeholders only | Demonstrated |
-| Use the placeholder elsewhere | Placeholder only works against the gateway, which is only reachable from the sandbox network, only while the session is live | Demonstrated (`403` for unknown/ended sessions in gateway tests) |
+| Use the placeholder elsewhere | Placeholder only works against the gateway, which is only reachable from the sandbox network, only while the run is running | Demonstrated (`403` for unknown and ended runs in gateway tests) |
 | Make the gateway call other endpoints with the real key | Exact method+path allowlist, encoded paths rejected | Demonstrated (gateway tests) |
 | Send own credentials, or pick the billed organization or project, through the gateway | Credential and account headers from the sandbox are dropped | Demonstrated (gateway tests) |
-| Steal the sandboxd token to drive another sandbox | Token unset from sandboxd's env, `/proc/1/environ` unreadable, children don't inherit it | Demonstrated (sandboxd tests). Residual: visible to operators via `docker inspect` |
+| Steal the sandboxd token to drive another sandbox | The token is derived from the session key and not stored. It is unset from sandboxd's env, `/proc/1/environ` unreadable, children don't inherit it | Demonstrated (sandboxd tests). Residual: visible to operators via `docker inspect` |
 | Read real keys from logs | Gateway logs header names only | Demonstrated (log grep: 0 matches) |
 | Read part of a key from an upstream error | The gateway replaces upstream `401` bodies; OpenAI's quotes part of the key | Demonstrated (gateway tests) |
-| A prompt-injected agent that holds an engineer token over MCP | Same power as the token over REST: creates and ends that engineer's sessions, bounded by the active-session cap and per-session budgets. Sandboxes cannot reach `/mcp` (sandbox subnet refused) | Residual. Claude Code stores the token in its config when added with `--header`; Codex reads it from an env var. Later: scoped tokens per MCP client |
 | Log in as someone else | Login is by name only (no password); `POST /login` answers only for hosts in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`) and the ports bind to 127.0.0.1 | **Residual.** Anyone with access to the machine can act as any user. Exposing the UI to other hosts needs real authentication first |
 | Steal engineer API token from the browser | httpOnly encrypted cookie; pages never contain the token, the browser receives it only from `/api/token` when the user clicks a copy action | Demonstrated (UI e2e scanned all responses) |
-| Compromise of the host or Docker socket | Server holds the Docker socket (root-equivalent) | Accepted locally. Design: replace with a sandbox runtime API (Kata/Firecracker) with scoped credentials |
+| Compromise of the host or Docker socket | The worker holds the Docker socket (root-equivalent); the server does not | Accepted locally. Design: replace with a sandbox runtime API (Kata/Firecracker) with scoped credentials |
 
 ### 3.3 Exfiltration
 
@@ -96,9 +99,9 @@ flags naive payloads; it is not a boundary.
 |---|---|---|
 | Arbitrary HTTPS | Default deny | Demonstrated |
 | DNS tunnelling | No external DNS on the internal network | Demonstrated (`getent hosts example.com` fails in the sandbox) |
-| `git push` to an attacker repo, gist | GitHub only via the gateway route: the session's repository only; new branches only as `terrarium/<session-id>/*`; no deletes or tags; PR creation only | Demonstrated (live drill: fetch of another repo `403`, recorded as an egress event; gateway tests) |
+| `git push` to an attacker repo, gist | GitHub only via the gateway route: the run's repository only; new branches only as `terrarium/<run-id>/*`; no deletes or tags; PR creation only | Demonstrated (live drill: fetch of another repo `403`, recorded as an egress event; gateway tests) |
 | Pushes to existing branches | Allowed for any existing branch, so agents can continue work on a feature branch | **Residual risk.** A prompt-injected agent can push (including force-push) to any existing branch, the default branch included. Protect important branches with GitHub branch protection; the gateway cannot tell a force-push from a normal one |
-| Pushed content on the session's branches / PR | Visible to everyone who can read the repository; never merged automatically | **Residual risk.** A prompt-injected agent can publish workspace data to a branch or PR body |
+| Pushed content on the run's branches / PR | Visible to everyone who can read the repository; never merged automatically | **Residual risk.** A prompt-injected agent can publish workspace data to a branch or PR body |
 | Allowed hosts: `npm publish` | Allowlist by host only today | **Residual risk.** Design: package registries through a read-only mirror |
 | The model API itself (data in prompts) | Cannot be closed; inference is the product | Residual, documented. Data reaching the vendor is what the engineer already accepts by using the agent |
 | Server-side tools of the model APIs (web search or fetch, remote MCP servers) | The harnesses' own web tools are switched off, but the gateway does not check request bodies for these tools | **Residual risk.** An agent that calls the gateway directly can have the vendor contact a host outside the egress allowlist |
@@ -121,18 +124,18 @@ limit in the vendor's console.
 
 | Control | Status |
 |---|---|
-| Token budget per session, enforced at the gateway (all inference passes through it) | Demonstrated |
-| Max agent steps per turn (`--max-turns`) | Demonstrated |
-| Session TTL and idle timeout, enforced by the supervisor | Demonstrated (supervisor tests) |
-| Max active sessions per engineer (`429`) | Demonstrated |
-| Per-turn usage visible in API and UI | Demonstrated |
+| Token budget per run, enforced at the gateway (all inference passes through it) | Demonstrated |
+| Max agent steps (`--max-turns`) | Demonstrated |
+| Time limit per run, enforced by its workflow | Demonstrated (tests + live) |
+| Limit on runs at once | Design. **Nothing limits it today** |
+| Tokens and estimated cost per run visible in the API | Demonstrated |
 | Cost limit per run and per engineer, alerts | Design |
 
 ## 4. Permission modes
 
 Both harnesses run with their own permission prompts disabled (`--permission-mode
 bypassPermissions`, `--dangerously-bypass-approvals-and-sandbox`). Rationale: an unattended remote
-session has nobody to approve prompts, and the in-tool sandboxes are weaker than the container
+run has nobody to approve prompts, and the in-tool sandboxes are weaker than the container
 boundary (Codex's bubblewrap cannot even start in an unprivileged container). The container,
 network and credential boundaries are the security controls; tool permissions are only defence in
 depth (managed-settings deny rules). Claude Code refuses bypass mode as root, so the agent runs as
@@ -140,13 +143,13 @@ uid 1000.
 
 ## 5. Residual risks (accepted for the prototype)
 
-1. Server holds the Docker socket (root-equivalent on the host).
+1. The worker holds the Docker socket (root-equivalent on the host).
 2. Sandboxes share one network; isolation between them relies on the sandboxd token.
 3. Docker containers share the host kernel.
 4. Allowlisted hosts can receive exfiltrated data.
 5. All engineers share one API key per vendor; a gateway compromise exposes both keys.
 6. No TLS between components on the local machine; the web UI is plain HTTP on localhost.
-7. The per-session home volume has no disk quota (Docker Desktop volumes do not support size
+7. The per-run home volume has no disk quota (Docker Desktop volumes do not support size
    limits); one agent can fill the Docker VM disk. Real setup: XFS project quotas or a sized
    block volume per sandbox.
 8. The sandboxd token is visible to operators via `docker inspect` (not to agents).
@@ -155,4 +158,5 @@ uid 1000.
    exposes the full token. Real setup: a GitHub App user-to-server token per engineer.
 10. Login has no password; anyone who can reach the UI on an allowed host can act as any user
     (localhost only by default).
-11. Temporal has no authentication; anyone on the machine can start, read or end workflows.
+11. Temporal has no authentication; anyone on the machine can start, read or end workflows. They hold run ids and outcomes, not prompts
+    or output. If a run's workflow is terminated, the run fails and its sandbox is removed.

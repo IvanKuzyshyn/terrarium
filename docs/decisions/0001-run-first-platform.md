@@ -1,6 +1,6 @@
 # 0001: Run-first platform on Temporal and gVisor
 
-Date: 2027-01-01. Status: accepted, not yet implemented.
+Date: 2027-01-01. Status: accepted, being implemented.
 
 ## Context
 

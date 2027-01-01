@@ -8,12 +8,12 @@ Its purpose is to make the essential building blocks and their trade-offs concre
 - **Isolated sandboxes:** run agents in disposable Docker environments with controlled network access.
 - **Agentic gateway:** keep real credentials outside sandboxes while managing access to model providers
   and allowed external services.
-- **Sandbox lifecycle management:** provision and monitor sessions, recover from failures, enforce
+- **Sandbox lifecycle management:** provision and monitor runs, recover from failures, enforce
   timeouts, and clean up resources.
 - **Multi-harness support:** run Claude Code and Codex (experimental) through a shared platform with
   harness-specific adapters.
-- **Session orchestration and interaction:** coordinate agent runs and follow-up prompts through an
-  HTTP API, MCP, and a web UI.
+- **Run orchestration:** execute each agent run as a durable Temporal workflow, started and followed
+  through an HTTP API.
 
 > **For learning and demos only—not for production deployment.** This project deliberately makes
 > trade-offs to stay understandable and simple to run on a local machine. Use it to explore the
@@ -23,25 +23,30 @@ The research behind this project was influenced by
 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox),
 [Google AX](https://github.com/google/ax), and [Omnigent](https://github.com/omnigent-ai/omnigent).
 
+> **The web UI and MCP do not work at the moment.** Runs have replaced sessions in the server. The web
+> UI still expects sessions until [#33](https://github.com/IvanKuzyshyn/terrarium/issues/33); you can
+> log in and copy your token, but not start or view runs. MCP returns in
+> [#34](https://github.com/IvanKuzyshyn/terrarium/issues/34). Use the HTTP API until then.
+
 ## Architecture
 
-A single-machine prototype of an internal platform for remote coding-agent sessions. An engineer
-starts Claude Code or Codex (experimental) sessions in isolated, disposable Docker sandboxes, then
-monitors them, sends follow-up prompts, attaches to the live stream and stops them, over an HTTP API,
-MCP or a web UI. Sessions are billed to your own API key, and the real credentials never enter a
-sandbox.
+A single-machine prototype of an internal platform for remote coding agents. An engineer starts a
+**run**: one prompt for Claude Code or Codex (experimental) in a fresh, disposable Docker sandbox. They
+follow its live stream and can cancel it. The sandbox is removed when the run ends. Runs are billed to
+your own API key, and the real credentials never enter a sandbox.
 
-- Plan and architecture: `docs/plan/local-prototype-plan.md`
+- Design: `docs/decisions/0001-run-first-platform.md` (the earlier plan is in `docs/plan/`)
 - Threat model (demonstrated vs design-only controls): `docs/threat-model.md`
 - Contracts: `docs/contracts/` (API, sandboxd, gateway)
 
 ```mermaid
 flowchart LR
-    E[Engineer: browser / curl] --> WEB[web: Next.js] --> API
-    E --> API[server: API + supervisor]
+    E[Engineer: curl] --> API[server: HTTP API]
     API --> PG[(Postgres)]
-    API -->|Docker API| SB[sandboxes on internal network]
-    WK[worker] --> T[Temporal] --> PG
+    API -->|start, cancel| T[Temporal] --> PG
+    WK[worker: run workflows] --> T
+    WK -->|events, outcome| PG
+    WK -->|Docker API, sandboxd| SB[sandboxes on internal network]
     SB -->|placeholders| GW[gateway: real keys, CONNECT allowlist]
     GW --> V[Anthropic / OpenAI / allowlisted hosts]
 ```
@@ -64,8 +69,8 @@ mise trust && mise install
 
 | Credential | Enables | Without it |
 |---|---|---|
-| [Anthropic API key](https://platform.claude.com/settings/keys) | Sessions with `"harness": "claude-code"` | Those sessions fail with an error naming the missing key |
-| [OpenAI API key](https://platform.openai.com/api-keys), optional | Sessions with `"harness": "codex"` | Same, for Codex sessions |
+| [Anthropic API key](https://platform.claude.com/settings/keys) | Runs with `"harness": "claude-code"` | Those runs fail with an error naming the missing key |
+| [OpenAI API key](https://platform.openai.com/api-keys), optional | Runs with `"harness": "codex"` | Same, for Codex runs |
 | GitHub (`gh` logged in, or a fine-grained token), optional | Agents pushing branches and opening PRs on your behalf; private repositories | Public repositories still clone; pushes and PRs are refused |
 
 Every request is billed to these keys and there is no limit in dollars yet, so set a monthly spend
@@ -93,14 +98,14 @@ This builds the images, applies migrations and starts Postgres, Temporal, the se
 the worker and the web UI. `mise run down` stops everything and keeps the data; `mise tasks` lists
 the other commands.
 
-- Web UI: http://127.0.0.1:3000. Log in with a user name; a new name creates the user. The user
-  menu (top right) copies your API token.
+- Web UI: http://127.0.0.1:3000. Not usable for runs until #33 (see above). Log in with a user name; a
+  new name creates the user. The user menu (top right) copies your API token.
 - API: http://127.0.0.1:8080 (`Authorization: Bearer <token>`), see `docs/contracts/api.md`.
   Interactive docs: http://127.0.0.1:8080/docs (also **API** in the web UI's top bar); spec at
   `/openapi.yaml`. A token is also returned by
   `curl -s -XPOST localhost:8080/login -d '{"name":"alice"}'`.
-- Temporal UI: http://127.0.0.1:8233; its API is on `127.0.0.1:7233`. Neither has a login. Sessions
-  do not use Temporal yet: the worker only runs a `Ping` workflow at startup to prove it works.
+- Temporal UI: http://127.0.0.1:8233; its API is on `127.0.0.1:7233`. Neither has a login. A
+  run's workflow has the run's id.
 - Login has no password, so it only works on `localhost` (`TERRARIUM_LOGIN_ALLOWED_HOSTS`, a
   comma-separated list for the server). Never publish the ports on a public interface.
 
@@ -111,17 +116,18 @@ allowed to create databases.
 
 ## Try it
 
-The web UI's **Examples** page has ten ready-to-run scenarios: exploring a repository, running its
-tests, a follow-up conversation, forbidden egress, the prompt-injection tripwire, looking for
-credentials, other repositories being off limits, a locked-down preset, an agent reporting failure
-and opening a draft PR. Each one is a single paste for bash or zsh that starts a session, waits for
-the agent and prints the result. Pick Claude Code or Codex, depending on the API key you have.
+```bash
+TOKEN=$(curl -s -XPOST localhost:8080/login -d '{"name":"alice"}' | jq -r .token)
+RUN=$(curl -s -XPOST localhost:8080/runs -H "Authorization: Bearer $TOKEN" -d '{
+  "name": "first run", "harness": "claude-code", "repo": "octocat/Hello-World",
+  "prompt": "What is in this repository?"}' | jq -r .id)
+# Live events until the run ends, then its outcome.
+curl -sN localhost:8080/runs/$RUN/events -H "Authorization: Bearer $TOKEN" -H 'Accept: text/event-stream'
+curl -s localhost:8080/runs/$RUN -H "Authorization: Bearer $TOKEN" | jq
+```
 
-## Use it from another agent (MCP)
-
-Terrarium is also an MCP server at `http://127.0.0.1:8080/mcp` with tools to list presets, create,
-wait for, inspect, follow up and terminate sessions (`docs/contracts/mcp.md`). The web UI's **MCP**
-page has copy-paste setup commands with your token filled in (shown masked, copied in full).
+`POST /runs/$RUN/cancel` stops it. Presets (`platform/config/presets.yaml`) set the limits and the hosts
+a sandbox may reach.
 
 ## Tests
 
@@ -130,16 +136,16 @@ mise run test
 ```
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
-UI. The Go suite covers the state machine and supervisor (crash and reattach, stop, TTL, idle
-timeout, lost sandbox, orphan cleanup, advisory lock), the gateway (key swap, route allowlist,
-budget, usage accounting, CONNECT allowlist, GitHub repository and branch checks),
-sandboxd and the API (auth, ownership, limits, SSE).
+UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, token budget, lost sandbox,
+orphan cleanup, lost start or cancel), the gateway (key swap, route allowlist, budget, usage
+accounting, CONNECT allowlist, GitHub repository and branch checks), sandboxd and the API (auth,
+ownership, idempotency, SSE). It needs Postgres but no Temporal server.
 
 ## What was built vs reused
 
 | Built | Reused |
 |---|---|
-| Go control plane: API, reconcile-loop supervisor, Docker provider, harness adapters (`platform/internal/`) | Claude Code, Codex CLI, yq, jq in the sandbox image (pinned) |
+| Go control plane: API, run workflow, Docker provider, harness adapters (`platform/internal/`) | Claude Code, Codex CLI, yq, jq in the sandbox image (pinned) |
 | Credential-swapping gateway + CONNECT allowlist proxy (`platform/internal/gateway`) | Docker Engine, Postgres, Temporal, Docker Compose |
 | `sandboxd` in-sandbox exec daemon (`platform/cmd/sandboxd`) | Next.js, pgx, Go stdlib HTTP |
 | Web UI (`web/`) | |

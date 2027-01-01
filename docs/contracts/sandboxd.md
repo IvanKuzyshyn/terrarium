@@ -1,6 +1,6 @@
 # sandboxd and agent image contract (v0)
 
-`sandboxd` is the only process the container starts. The supervisor drives everything through it.
+`sandboxd` is the only process the container starts. The worker drives everything through it.
 
 ## Process
 
@@ -42,10 +42,15 @@ all output (the state is captured after the process's pipes are closed and logs 
 - `/etc/claude-code/managed-settings.json`: `{"permissions":{"deny":["WebFetch","WebSearch"]}}`
   (defence in depth; the sandbox has no direct internet anyway).
 
-## How the supervisor runs it
+## How the worker runs it
 
-- `docker create` with: `--read-only`, tmpfs `/tmp`, a per-session volume at `/home/agent`,
+- `docker create` with: `--read-only`, tmpfs `/tmp`, a per-run volume at `/home/agent`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit`, CPU/memory limits, network
-  `terrarium-sandbox` only, label `terrarium.session-id=<id>`, env `SANDBOXD_TOKEN` + harness env.
+  `terrarium-sandbox` only, name `terrarium-sbx-<run-id>`, labels `terrarium.managed` and
+  `terrarium.instance`, env `SANDBOXD_TOKEN` + harness env.
 - Because `/home/agent` is a fresh volume, sandboxd must create `/home/agent/.sandboxd` and
   `/home/agent/work` at startup.
+- Two command ids are used: `clone` and `agent`. Every attempt starts them by these ids, so a worker
+  that takes over attaches to the running process instead of starting a second one. The log offsets are
+  stored in Postgres together with the events read up to them.
+- The container is never restarted once the agent has started. If it is gone, the run fails.
