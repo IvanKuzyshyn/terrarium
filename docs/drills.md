@@ -62,3 +62,17 @@ VM. "Before" is the same check on an internal bridge network with the previous l
 
 Each check needs a control, or it passes when nothing is listening: connect to the same ports from the
 host itself, and run drill 13 on a plain internal bridge network, where it must connect.
+
+## Sandbox runtime
+
+Run live on 2027-01-01 with a fake model API: 19 to 23 in a Lima VM (Docker 29.10.2, `runsc`
+release-20261231.0, `runc` as the daemon's default), 24 on Docker Desktop.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| 19 | Default setting | Claude Code runs `cat /proc/version` with its Bash tool | `Linux version 4.19.0-gvisor`; the run is recorded as `runsc`. A second run cloned `octocat/Hello-World` and read its log |
+| 20 | Worker killed under gVisor | `docker kill` of the worker during a 25 s command, started again after 5 s | The next worker attached to the same agent (one start); `succeeded` |
+| 21 | Setting changed mid-run | Recreate the worker with `unsafe-runc` while a run works, then start another | The first finished and stays recorded as `runsc`; the second used the host's kernel and is recorded as `runc` |
+| 22 | Something else named `runsc` | Register a wrapper around `runc` as `runsc` and restart the worker | Docker runs containers with it, on the host's kernel. The worker refuses to start: it does not identify itself as gVisor |
+| 23 | Process limits | `docker inspect` of both sandboxes, preset `pids: 400` | `runsc`: 3200 host tasks and `nproc` 400. `runc`: 400 and no `nproc` |
+| 24 | No gVisor | Start the worker with the default setting, then with `unsafe-runc` | It refuses to start and names both ways out; then a run `succeeded`, recorded as `runc` and marked in the web UI |

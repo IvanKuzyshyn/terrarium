@@ -193,8 +193,8 @@ function Header({ run, onClose }: { run: Run; onClose: () => void }) {
       </dl>
       {isUnsafeRuntime(run) && (
         <p className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-200">
-          <strong>Unsafe runtime.</strong> The sandbox is a plain container ({run.runtime}) that shares the host&apos;s kernel, not
-          gVisor.
+          <strong>Unsafe runtime.</strong> The sandbox is a plain container ({run.runtime}), not gVisor, and shares the host&apos;s
+          kernel.
         </p>
       )}
       <StateNote run={run} />
