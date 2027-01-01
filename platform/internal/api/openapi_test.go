@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -66,4 +67,32 @@ func TestOnlyTheseRoutesArePublic(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(method, strings.NewReplacer("{", "", "}", "").Replace(path), nil))
 		g.Expect(rec.Code).To(Equal(http.StatusUnauthorized), rt)
 	}
+}
+
+// Commands in the docs must work when pasted into zsh, the shell of macOS, which takes # for an argument.
+// The run that the README starts must be one that openapi.yaml allows.
+func TestDocumentedCommands(t *testing.T) {
+	g := NewWithT(t)
+	root := filepath.Join("..", "..", "..")
+	files, err := filepath.Glob(filepath.Join(root, "docs", "contracts", "*.md"))
+	g.Expect(err).NotTo(HaveOccurred())
+	files = append(files, filepath.Join(root, "README.md"), filepath.Join(root, "web", "README.md"),
+		filepath.Join(root, "docs", "operations.md"), filepath.Join(root, "docs", "development.md"))
+	var bodies []string
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		g.Expect(err).NotTo(HaveOccurred())
+		for _, block := range regexp.MustCompile("(?s)```(?:ba)?sh\n(.*?)```").FindAllStringSubmatch(string(text), -1) {
+			g.Expect(block[1]).NotTo(MatchRegexp(`(?m)(^|\s)#`), file)
+			for _, body := range regexp.MustCompile(`-d '(\{[^']*\})'`).FindAllStringSubmatch(block[1], -1) {
+				bodies = append(bodies, body[1])
+			}
+		}
+	}
+	doc, err := openapi3.NewLoader().LoadFromData(openapiSpec)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(bodies).To(HaveLen(1))
+	var body any
+	g.Expect(json.Unmarshal([]byte(bodies[0]), &body)).To(Succeed())
+	g.Expect(doc.Components.Schemas["CreateRun"].Value.VisitJSON(body)).To(Succeed())
 }

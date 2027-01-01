@@ -163,6 +163,7 @@ paths:
               properties:
                 name: { type: string, description: 1-100 characters; not unique. }
                 expires_in_hours: { type: integer, minimum: 1, maximum: 8784, description: Without it the token does not expire. }
+            example: { name: laptop }
       responses:
         "201":
           description: The token, whose secret is not shown again
@@ -287,6 +288,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/CreateRun" }
+            example: { name: first run, harness: claude-code, repo: octocat/Hello-World, prompt: "What is in this repository?" }
       responses:
         "202":
           description: The queued run, or the current state of the run created earlier with this key
@@ -363,6 +365,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/FollowUpRequest" }
+            example: { prompt: Make the answer shorter. }
       responses:
         "202":
           description: The queued run, or the current state of the run created earlier with this key
