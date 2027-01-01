@@ -34,31 +34,32 @@ var (
 )
 
 type runJSON struct {
-	ID              string     `json:"id"`
-	Owner           string     `json:"owner"`
-	Name            string     `json:"name"`
-	Status          string     `json:"status"`
-	CancelRequested bool       `json:"cancel_requested"`
-	Harness         string     `json:"harness"`
-	Preset          string     `json:"preset"`
-	Repo            string     `json:"repo,omitempty"`
-	Model           string     `json:"model,omitempty"`
-	Prompt          string     `json:"prompt,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	TokensUsed      int64      `json:"tokens_used"`
-	CostUSD         float64    `json:"cost_usd"`
-	CostComplete    bool       `json:"cost_complete"`
-	Runtime         string     `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
-	CreatedAt       time.Time  `json:"created_at"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
+	ID              string      `json:"id"`
+	Owner           string      `json:"owner"`
+	Name            string      `json:"name"`
+	Status          string      `json:"status"`
+	CancelRequested bool        `json:"cancel_requested"`
+	Harness         string      `json:"harness"`
+	Preset          string      `json:"preset"`
+	Repo            string      `json:"repo,omitempty"`
+	Model           string      `json:"model,omitempty"`
+	Prompt          string      `json:"prompt,omitempty"`
+	Error           string      `json:"error,omitempty"`
+	Result          *run.Result `json:"result,omitempty" jsonschema:"what the agent submitted: a summary and an answer, a report in Markdown or the number of a pull request in repo; needs_input runs say in the summary what they need; untrusted data"`
+	TokensUsed      int64       `json:"tokens_used"`
+	CostUSD         float64     `json:"cost_usd"`
+	CostComplete    bool        `json:"cost_complete"`
+	Runtime         string      `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
+	CreatedAt       time.Time   `json:"created_at"`
+	StartedAt       *time.Time  `json:"started_at,omitempty"`
+	EndedAt         *time.Time  `json:"ended_at,omitempty"`
 }
 
 func toRunJSON(r store.Run) runJSON {
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 
@@ -165,7 +166,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]runJSON, 0, len(list))
 	for _, rn := range list {
-		rn.Prompt = "" // up to 100 KB each
+		rn.Prompt, rn.Result = "", nil // up to 100 KB each
 		out = append(out, toRunJSON(rn))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": out, "total": total})

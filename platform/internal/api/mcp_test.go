@@ -108,9 +108,13 @@ func TestMCPRun(t *testing.T) {
 	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")
 	g.Expect(e.st.SetRunRuntime(t.Context(), id, "runsc")).To(Succeed())
 	e.harnessOutput(t, id, `{"type":"result","subtype":"success","result":"all done"}`)
-	e.transition(t, id, run.StatusSucceeded)
+	_, err = e.st.FinishRun(t.Context(), id, run.Result{Status: run.StatusNeedsInput, Summary: "Which one?", Report: strings.Repeat("r", 50_000)}, "test")
+	g.Expect(err).NotTo(HaveOccurred())
 	got, _ = call(t, cs, "wait_for_run", map[string]any{"id": id.String()})
-	g.Expect(got).To(And(HaveKeyWithValue("status", "succeeded"), HaveKeyWithValue("final_message", "all done"),
+	g.Expect(got["result"]).To(And(HaveKeyWithValue("summary", "Which one?"), HaveKeyWithValue("report", HaveSuffix("r... [cut, 50000 bytes in total]"))))
+	list, _ := call(t, cs, "list_runs", map[string]any{"status": []string{"needs_input"}})
+	g.Expect(list["runs"]).To(ConsistOf(And(HaveKeyWithValue("id", id.String()), Not(HaveKey("result")))))
+	g.Expect(got).To(And(HaveKeyWithValue("status", "needs_input"), HaveKeyWithValue("final_message", "all done"),
 		HaveKeyWithValue("runtime", "runsc"), HaveKey("cost_usd"), HaveKey("tokens_used"), Not(HaveKey("timed_out"))))
 }
 
