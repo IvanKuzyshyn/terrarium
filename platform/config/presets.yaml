@@ -26,3 +26,9 @@ presets:
   explore:
     network: { allow: [] }
     limits: { max_agent_steps: 30, token_budget: 500000 }
+
+  # For tests in a headless browser. deb.debian.org has Chromium; see docs/contracts/sandboxd.md. Codex does not
+  # get the instructions, so say it in the prompt.
+  browser:
+    network: { allow: [registry.npmjs.org, pypi.org, files.pythonhosted.org, deb.debian.org] }
+    instructions: If you need a web browser, run install-browser, which takes about a minute and prints how to use it.

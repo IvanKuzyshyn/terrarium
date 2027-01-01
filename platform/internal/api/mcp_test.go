@@ -4,7 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,14 +84,6 @@ func TestMCPRun(t *testing.T) {
 	e := newEnv(t, 10*time.Millisecond)
 	cs := e.mcp(t, alice)
 
-	tools, err := cs.ListTools(context.Background(), nil)
-	g.Expect(err).NotTo(HaveOccurred())
-	var names []string
-	for _, tl := range tools.Tools {
-		names = append(names, tl.Name)
-	}
-	g.Expect(names).To(ConsistOf("list_options", "start_run", "follow_up_run", "get_run", "list_runs", "wait_for_run", "get_run_events", "cancel_run"))
-
 	opts, _ := call(t, cs, "list_options", nil)
 	g.Expect(opts["harnesses"]).To(ContainElement(And(HaveKeyWithValue("name", "codex"), HaveKeyWithValue("experimental", true))))
 	g.Expect(opts["presets"]).To(ContainElement(And(HaveKeyWithValue("name", "default"),
@@ -112,7 +109,7 @@ func TestMCPRun(t *testing.T) {
 	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")
 	g.Expect(e.st.SetRunRuntime(t.Context(), id, "runsc")).To(Succeed())
 	e.harnessOutput(t, id, `{"type":"result","subtype":"success","result":"all done"}`)
-	_, err = e.st.FinishRun(t.Context(), id, run.Result{Status: run.StatusNeedsInput, Summary: "Which one?", Report: strings.Repeat("r", 50_000)}, "test")
+	_, err := e.st.FinishRun(t.Context(), id, run.Result{Status: run.StatusNeedsInput, Summary: "Which one?", Report: strings.Repeat("r", 50_000)}, "test")
 	g.Expect(err).NotTo(HaveOccurred())
 	got, _ = call(t, cs, "wait_for_run", map[string]any{"id": id.String()})
 	g.Expect(got["result"]).To(And(HaveKeyWithValue("summary", "Which one?"), HaveKeyWithValue("report", HaveSuffix("r... [cut, 50000 bytes in total]"))))
@@ -120,6 +117,55 @@ func TestMCPRun(t *testing.T) {
 	g.Expect(list["runs"]).To(ConsistOf(And(HaveKeyWithValue("id", id.String()), Not(HaveKey("result")))))
 	g.Expect(got).To(And(HaveKeyWithValue("status", "needs_input"), HaveKeyWithValue("final_message", "all done"),
 		HaveKeyWithValue("runtime", "runsc"), HaveKeyWithValue("snapshot", map[string]any{"status": "pending"}), HaveKey("cost_usd"), HaveKey("tokens_used"), Not(HaveKey("timed_out"))))
+}
+
+var (
+	toolRow  = regexp.MustCompile("(?m)^\\| `(\\w+)` \\| (.*?) \\| ")
+	inParens = regexp.MustCompile(`\([^)]*\)`)
+	argument = regexp.MustCompile("`(\\w+)(?:\\[\\])?`(\\??)")
+)
+
+// The tools and their arguments are those in the table of docs/contracts/mcp.md, and a run has the same
+// fields as in openapi.yaml.
+func TestMCPContract(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	contract, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "contracts", "mcp.md"))
+	g.Expect(err).NotTo(HaveOccurred())
+	documented := map[string][]string{} // optional arguments end with "?"
+	for _, row := range toolRow.FindAllStringSubmatch(string(contract), -1) {
+		documented[row[1]] = []string{}
+		for _, arg := range argument.FindAllStringSubmatch(inParens.ReplaceAllString(row[2], ""), -1) {
+			documented[row[1]] = append(documented[row[1]], arg[1]+arg[2])
+		}
+		slices.Sort(documented[row[1]])
+	}
+
+	e := newEnv(t, 10*time.Millisecond)
+	tools, err := e.mcp(t, alice).ListTools(t.Context(), nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	served := map[string][]string{}
+	for _, tool := range tools.Tools {
+		in := tool.InputSchema.(map[string]any)
+		properties, _ := in["properties"].(map[string]any)
+		required, _ := in["required"].([]any)
+		served[tool.Name] = []string{}
+		for name := range properties {
+			if !slices.Contains(required, any(name)) {
+				name += "?"
+			}
+			served[tool.Name] = append(served[tool.Name], name)
+		}
+		slices.Sort(served[tool.Name])
+		if tool.Name == "get_run" {
+			_, err := loadSpecRouter()
+			g.Expect(err).NotTo(HaveOccurred())
+			fields := slices.Collect(maps.Keys(specDoc.Components.Schemas["Run"].Value.Properties))
+			g.Expect(slices.Collect(maps.Keys(tool.OutputSchema.(map[string]any)["properties"].(map[string]any)))).
+				To(ConsistOf(append(fields, "final_message", "timed_out")))
+		}
+	}
+	g.Expect(served).To(Equal(documented))
 }
 
 func TestMCPStartIsIdempotent(t *testing.T) {

@@ -16,7 +16,7 @@ export default async function ExamplesPage() {
           <p className="text-sm text-muted">
             Ready-to-run scenarios for trying Terrarium from a terminal. Pick the harness you have configured; each
             command starts a run, waits for the agent and prints the result. They need <code>curl</code> and{" "}
-            <code>jq</code> (both come with <code>mise install</code>) and work in bash and zsh. Copy puts a real API
+            <code>jq</code>, which macOS 15 and later include, and work in bash and zsh. Copy puts a real API
             token on the clipboard, which works for 24 hours and is listed under{" "}
             <Link href="/account" className="text-accent hover:underline">
               Account
@@ -25,7 +25,7 @@ export default async function ExamplesPage() {
           </p>
           <p className="text-sm text-muted">
             Examples that clone a repository need it on the operator&apos;s list: set{" "}
-            <code className="break-all">TERRARIUM_GITHUB_REPOS={TOUR_REPO}</code> as the README describes. Otherwise they print{" "}
+            <code className="break-all">TERRARIUM_GITHUB_REPOS={TOUR_REPO}</code> as step 4 of the README describes. Otherwise they print{" "}
             <code>Not started</code> with the reason.
           </p>
         </div>

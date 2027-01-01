@@ -43,8 +43,10 @@ Agent output is untrusted. The tool descriptions say so, but a client can still 
 
 ## Client setup
 
+Create a token in the web UI under **Account**, which also shows the command for Claude Code with the token in it.
+
 ```bash
-export TERRARIUM_TOKEN=trm_...   # from Account in the web UI, which also shows the first command below
+export TERRARIUM_TOKEN=trm_...
 claude mcp add --transport http --scope user terrarium http://127.0.0.1:8080/mcp \
   --header "Authorization: Bearer $TERRARIUM_TOKEN"
 codex mcp add terrarium --url http://127.0.0.1:8080/mcp --bearer-token-env-var TERRARIUM_TOKEN

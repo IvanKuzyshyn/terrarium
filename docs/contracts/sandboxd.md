@@ -47,6 +47,28 @@ all output (the state is captured after the process's pipes are closed and logs 
 - `/etc/claude-code/managed-settings.json`: denies `WebFetch` and `WebSearch` (defence in depth; the
   sandbox has no direct internet anyway) and sets the stop hook below. `/etc/codex/requirements.toml` sets
   the same hook for Codex.
+- `install-browser` (`install-browser.sh`), see below.
+
+## A headless browser
+
+The image has no browser. `install-browser` unpacks Debian's `chromium-headless-shell`, its libraries and a font in
+`/home/agent/.browser`, without root. It needs `deb.debian.org`, which only the preset `browser` allows, and
+downloads about 155 MB, 530 MB unpacked. Snapshots leave it out, so a follow-up installs it again. The preset's
+instructions tell Claude Code about it; Codex does not get them, so mention `install-browser` in the prompt.
+
+- **Playwright:** set `launchOptions.executablePath` to `/home/agent/.browser/chromium`. `npx playwright install`
+  fails: its host redirects to `storage.googleapis.com`. Do not allow that one, because it serves the buckets of
+  all Google Cloud customers, so an agent could upload data to a stranger's. Chromium is Debian's current version,
+  not the one that the project's Playwright was made for. Tested with Playwright 1.66 and Chromium 156.
+- **Limits:** use at most two workers. One needs about 105 processes and threads, four about 320, and with the 75 of
+  the idle sandbox that is the preset's `pids: 400`: with four workers, tests failed in plain containers. A small
+  test uses about 0.7 GB under gVisor, four workers with large pages 1.7 GB.
+- **`--no-sandbox`:** the `chromium` wrapper sets it, because Chromium's own sandbox needs user namespaces or a
+  setuid helper, and sandboxes have neither. A page that exploits Chromium then controls everything in the
+  sandbox, as any code that the agent runs does already, and it can read the gateway's placeholder credential. The
+  boundary around that is gVisor and the gateway, not Chromium. In plain containers it is only the host's kernel.
+
+Why not in the image: Debian's package adds 552 MB to the 1.54 GB for everyone.
 
 ## Submitting a result
 

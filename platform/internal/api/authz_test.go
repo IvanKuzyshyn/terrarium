@@ -49,7 +49,7 @@ func (e env) download(t *testing.T, id uuid.UUID, token string) (*http.Response,
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := specClient(t).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +168,6 @@ func TestDownloadSnapshot(t *testing.T) {
 	} {
 		g.Expect(resp.Header.Get(name)).To(Equal(want), name)
 	}
-	code, _ := e.do(t, http.MethodGet, "/runs/"+id.String()+"/snapshot", alice, nil)
-	g.Expect(code).To(Equal(http.StatusOK), "as openapi.yaml says")
 }
 
 // Nobody must take a damaged snapshot for a whole one.

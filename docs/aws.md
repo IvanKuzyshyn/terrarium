@@ -39,7 +39,7 @@ You need an AWS account with a login that may create networks, instances, roles,
 and Terraform, which `mise install` provides.
 
 **1. Store the keys.** They go from your terminal to Parameter Store, encrypted, and never through Terraform. Only
-the Anthropic key is needed for a start; see the [README](../README.md#prerequisites) for what each enables.
+the Anthropic key is needed for a start; see [Credentials](operations.md#credentials) for what each enables.
 
 ```bash
 export AWS_REGION=eu-north-1
@@ -59,7 +59,7 @@ put_key github-token
 ```hcl
 # A commit on main, in full: git rev-parse origin/main
 revision = "..."
-# Any setting from the README, such as TERRARIUM_MAX_RUNS. Never a key.
+# Any setting from docs/operations.md, such as TERRARIUM_MAX_RUNS. Never a key.
 settings = {
   TERRARIUM_GITHUB_REPOS = "octocat/Hello-World,expressjs/cors"
 }
@@ -75,13 +75,14 @@ terraform init
 terraform apply
 ```
 
-**4. Open a shell on the instance** and wait until the stack runs. The first start builds all images, which takes
-several minutes. If it starts before its data volume is attached, it says so and tries again after a minute.
+**4. Open a shell on the instance** and wait until the log says `Finished terrarium.service`. The first start
+builds all images, which takes several minutes. If it starts before its data volume is attached, it says so and
+tries again after a minute.
 
 ```bash
 aws ssm start-session --target "$(terraform output -raw instance_id)"
 sudo -i
-journalctl -fu terrarium     # until "Finished terrarium.service"
+journalctl -fu terrarium
 ```
 
 **5. Create the first admin** in that shell. The password is printed once. If your account logs Session Manager

@@ -42,7 +42,7 @@ func TestFollowUp(t *testing.T) {
 	before := e.question(t, alice)
 	path := "/runs/" + before.String() + "/follow-up"
 
-	code, body := e.do(t, http.MethodPost, path, alice, map[string]any{"prompt": "Blue."})
+	code, body := e.post(t, path, alice, map[string]string{"prompt": "Blue."}, "key")
 	g.Expect(code).To(Equal(http.StatusAccepted), "%v", body)
 	branch := run.BranchPrefix(before.String()) + "fix"
 	g.Expect(body).To(And(
@@ -53,6 +53,8 @@ func TestFollowUp(t *testing.T) {
 	))
 	id := uuid.MustParse(body["id"].(string))
 	g.Expect(e.workflows.take()).To(Equal([]string{"start " + id.String()}))
+	_, again := e.post(t, path, alice, map[string]string{"prompt": "Blue."}, "key")
+	g.Expect(again).To(HaveKeyWithValue("id", body["id"]), "a retry")
 
 	code, other := e.do(t, http.MethodPost, path, alice, map[string]any{"prompt": "Red.", "name": " another  one ", "model": "n", "start_clean": true})
 	g.Expect(code).To(Equal(http.StatusAccepted), "%v", other)

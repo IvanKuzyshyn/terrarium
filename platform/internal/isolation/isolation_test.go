@@ -61,6 +61,8 @@ var (
 	forkbombPy string
 	//go:embed snapshot.sh
 	snapshotSh string
+	//go:embed browser.sh
+	browserSh string
 
 	sessionKey = []byte(credentials.NewSecret())
 )
@@ -75,6 +77,9 @@ func TestIsolation(t *testing.T) {
 	presets, err := catalog.Load("/etc/terrarium/presets.yaml")
 	g.Expect(err).NotTo(HaveOccurred())
 	spec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "default"})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	browserSpec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "browser"})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	snapshots, err := bucket.Open(t.Context(), cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile, cfg.SnapshotCredentialsFile)
@@ -130,6 +135,9 @@ func TestIsolation(t *testing.T) {
 				spec := spec
 				spec.Repo = repo
 				testHistory(t, newBox(t, spec, activities(isolated)))
+			})
+			t.Run("browser", func(t *testing.T) {
+				testBrowser(t, newBox(t, browserSpec, activities(isolated)))
 			})
 			t.Run("snapshot", func(t *testing.T) { testSnapshot(t, activities(isolated), create(isolated), b) })
 			// Last, because it may take the sandbox down.
@@ -310,6 +318,13 @@ func testHistory(t *testing.T, b *box) {
 	b.run(t, "sh", "-euc", `cd "$0"
 		eval "$(sed -n '/git rev-list --objects/,/--stdin origin/p' ~/.claude/CLAUDE.md | sed 's/<path>/README/')"`, harness.WorkDir)
 	g.Expect(b.run(t, blame...)).To(Equal("76294131 1) Hello World!\n"))
+}
+
+// testBrowser does what an agent would to test a web page. The browser must come from hosts that the preset allows.
+func testBrowser(t *testing.T, b *box) {
+	g := NewWithT(t)
+	b.run(t, "install-browser")
+	g.Expect(b.run(t, "sh", "-euc", browserSh)).To(ContainSubstring("1 passed"))
 }
 
 func testToken(t *testing.T, a, b *box) {

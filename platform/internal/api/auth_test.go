@@ -83,6 +83,8 @@ func TestPasswordLogin(t *testing.T) {
 	g.Expect(code).To(Equal(http.StatusOK), "%v", in)
 	g.Expect(in).To(HaveKeyWithValue("name", "carol"))
 	session := in["token"].(string)
+	code, _ = e.do(t, http.MethodPost, "/login/password", "", map[string]string{"name": "carol", "password": password, "previous_token": session})
+	g.Expect(code).To(Equal(http.StatusOK), "again in the same browser")
 	_, me := e.do(t, http.MethodGet, "/whoami", session, nil)
 	g.Expect(me).To(And(HaveKeyWithValue("name", "carol"), HaveKeyWithValue("admin", true)))
 
@@ -113,18 +115,24 @@ func TestPasswordLogin(t *testing.T) {
 func TestLoginIsThrottledAlikeForAllNames(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 10*time.Millisecond)
+	attempts := func(t *testing.T, path, token string, body any, refused int) {
+		g := NewWithT(t)
+		var codes []int
+		for range 6 {
+			code, _ := e.do(t, http.MethodPost, path, token, body)
+			codes = append(codes, code)
+		}
+		g.Expect(codes[:5]).To(HaveEach(refused))
+		g.Expect(codes[5]).To(Equal(http.StatusTooManyRequests))
+	}
 	for _, name := range []string{"alice", "nobody"} {
 		t.Run(name, func(t *testing.T) {
-			g := NewWithT(t)
-			var codes []int
-			for range 6 {
-				code, _ := e.do(t, http.MethodPost, "/login/password", "", map[string]string{"name": name, "password": "wrong"})
-				codes = append(codes, code)
-			}
-			g.Expect(codes[:5]).To(HaveEach(http.StatusUnauthorized))
-			g.Expect(codes[5]).To(Equal(http.StatusTooManyRequests))
+			attempts(t, "/login/password", "", map[string]string{"name": name, "password": "wrong"}, http.StatusUnauthorized)
 		})
 	}
+	t.Run("changing the password", func(t *testing.T) {
+		attempts(t, "/password", e.loginByCode(t, "alice"), map[string]string{"current_password": "wrong", "new_password": "a new long password"}, http.StatusForbidden)
+	})
 }
 
 // The interface is enough for another way to log in: sessions, tokens and disabling work as with passwords.
@@ -268,7 +276,11 @@ func TestLoginOrigin(t *testing.T) {
 			for k, v := range tc.headers {
 				req.Header.Set(k, v)
 			}
-			resp, err := http.DefaultClient.Do(req)
+			client := http.DefaultClient
+			if tc.want == http.StatusForbidden { // openapi.yaml does not know the code
+				client = specClient(t)
+			}
+			resp, err := client.Do(req)
 			g.Expect(err).NotTo(HaveOccurred())
 			resp.Body.Close()
 			g.Expect(resp.StatusCode).To(Equal(tc.want))

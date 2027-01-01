@@ -43,8 +43,13 @@ longer run, one with `fail` a failed run, one with `ask` a run that needs input,
 
 ```sh
 npm install
-npm run mock                                   # API mock on :8081
-TERRARIUM_API_URL=http://127.0.0.1:8081 npm run dev   # UI on :3000
+npm run mock
+```
+
+This serves the mock on port 8081. In a second terminal, start the UI on port 3000:
+
+```sh
+TERRARIUM_API_URL=http://127.0.0.1:8081 npm run dev
 ```
 
 `MOCK_PORT` and `MOCK_STEP_MS` (delay between simulated events) tune the mock. `MOCK_DROP_AFTER=4` cuts
@@ -55,7 +60,7 @@ every event stream after 4 events, to test resuming. Two runs work at once, as i
 
 ```sh
 npm run lint
-npm run typecheck    # next typegen && tsc --noEmit (route types are generated)
+npm run typecheck
 npm run build
 ```
 
@@ -63,17 +68,17 @@ npm run build
 
 ```sh
 npm run build
+cp -R .next/static .next/standalone/.next/
 TERRARIUM_API_URL=http://127.0.0.1:8080 TERRARIUM_WEB_SECRET=... node .next/standalone/server.js
 ```
 
-(`next start` also works but warns because the build uses `output: "standalone"`; copy
-`.next/static` next to the standalone server if you run it outside the Docker image.)
+(`next start` also works but warns because the build uses `output: "standalone"`.)
 
-Docker (multi-stage, standalone output, runs as the non-root `node` user):
+Docker (multi-stage, standalone output, runs as the non-root `node` user), from the repository root:
 
 ```sh
 docker build -t terrarium-web:local web
-docker run --rm -p 3000:3000 \
+docker run --rm -p 127.0.0.1:3000:3000 \
   -e TERRARIUM_API_URL=http://host.docker.internal:8080 \
   -e TERRARIUM_WEB_SECRET=... terrarium-web:local
 ```

@@ -2,7 +2,7 @@
 
 Scope: the local prototype (one machine, Docker Compose) and the design for a real deployment.
 Every control is marked **Demonstrated** (built and verified in this repo, with the check that
-proves it) or **Design** (described, not built). See `docs/plan/local-prototype-plan.md` for the
+proves it) or **Design** (described, not built). The [README](../README.md#architecture) has the
 architecture.
 
 ## 1. Assets and trust boundaries
@@ -146,6 +146,7 @@ flags naive payloads; it is not a boundary.
 | A forged conversation | The model reads it as its own past. Claude Code gets its system prompt again and does not use the recorded one. The conversation's id, which becomes an argument of the next agent, must be a UUID | Demonstrated (live + tests). **Residual risk:** forged messages reach the model, and Codex takes over the instructions recorded in the conversation. They can mislead the agent, not widen what it can reach |
 | A follow-up is made to push to a branch of someone else | The branch is read from the database, from pushes that the gateway had allowed and the pull request the platform checked, must have the prefix of a run, and is fixed when the follow-up is created | Demonstrated (tests; live: a push to another name with the same beginning was refused) |
 | Agent-written code with vulnerabilities or backdoors | The gateway refuses merging, approving, marking a PR as ready and pushes to other branches; agents have no push credentials | Demonstrated (tests + live). Recommended on GitHub: branch protection with required review and CI. Design: SAST on agent PRs |
+| A web page exploits the agent's browser | Chromium runs with `--no-sandbox`, so the page then has what any code in the sandbox has: the agent's files and placeholders, and the hosts on the allowlist. The sandbox is the boundary | Demonstrated (isolation tests: a browser test passes with all restrictions in place). Residual: with the unsafe setting only the shared kernel is left |
 | Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (isolation tests and live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
 
 ### 3.5 Runaway spend
