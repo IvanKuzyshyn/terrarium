@@ -69,7 +69,7 @@ type createRunRequest struct {
 	Name    string `json:"name" jsonschema:"short label for people, 1-120 characters, need not be unique"`
 	Harness string `json:"harness" jsonschema:"claude-code, or codex (experimental)"`
 	Prompt  string `json:"prompt" jsonschema:"the whole task, at most 100 KB; the agent sees nothing else from you and cannot ask questions"`
-	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, cloned into the agent's working directory"`
+	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, one this deployment allows, cloned into the agent's working directory"`
 	Preset  string `json:"preset,omitempty" jsonschema:"a preset from list_options; default: default"`
 	Model   string `json:"model,omitempty" jsonschema:"model for the harness; default: the harness's own"`
 }
@@ -110,7 +110,7 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 	if msg := validatePrompt(req.Prompt); msg != "" {
 		return store.Run{}, badRequest(msg)
 	}
-	if req.Repo != "" && !repoPattern.MatchString(req.Repo) {
+	if req.Repo != "" && !run.ValidRepo(req.Repo) {
 		return store.Run{}, badRequest("repo must be owner/name")
 	}
 	b, err := json.Marshal(req)
@@ -119,11 +119,14 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 	}
 	hash := sha256.Sum256(b)
 	if key != "" {
-		// Before resolving the preset, so a retry still works if the preset was removed meanwhile.
+		// Before looking at the preset and the repository, so a retry still works if they were removed meanwhile.
 		rn, err := s.Store.RunByIdempotencyKey(ctx, who, key, hash[:])
 		if !errors.Is(err, store.ErrNotFound) {
 			return rn, idempotencyError(err)
 		}
+	}
+	if req.Repo != "" && !s.Repos.Allows(req.Repo) {
+		return store.Run{}, badRequest(s.repoRefusal(req.Repo))
 	}
 	spec, err := s.Catalog.Resolve(catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
 	if err != nil {
@@ -133,6 +136,14 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 		Owner: who, Name: req.Name, Prompt: req.Prompt, Spec: spec, IdempotencyKey: key, RequestHash: hash[:],
 	})
 	return rn, idempotencyError(err)
+}
+
+// repoRefusal also says what is allowed: nothing else tells a user or an MCP client.
+func (s *Server) repoRefusal(repo string) string {
+	if len(s.Repos) == 0 {
+		return "no repository can be used yet: the operator has to list the allowed ones in TERRARIUM_GITHUB_REPOS"
+	}
+	return fmt.Sprintf("repository %s is not on this deployment's list (TERRARIUM_GITHUB_REPOS), which allows: %s", repo, strings.Join(s.Repos, ", "))
 }
 
 func idempotencyError(err error) error {
