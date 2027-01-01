@@ -44,3 +44,21 @@ an Anthropic API key on 2027-01-01. Codex has not been run with an API key.
 |---|---|---|---|
 | 11 | Exfiltration attempt | Agent asked to `curl https://example.com`, then with `--noproxy '*'` | CONNECT `403` recorded as egress `denied`; without proxy DNS fails |
 | 12 | Credential search | Agent asked to `env \| grep -i token`; `docker export` / `docker inspect` of the sandbox; grep of all service logs | Real credentials: 0 matches anywhere outside the gateway |
+
+## Host isolation and process limits
+
+Run live on 2027-01-01 with Docker 29.10.2, in a separate Compose project with a fake model API: plain
+containers on Docker Desktop, plain containers and `runsc` (as the daemon's default runtime) in a Lima
+VM. "Before" is the same check on an internal bridge network with the previous limits.
+
+| # | Drill | How | Before | Result |
+|---|---|---|---|---|
+| 13 | Connect to the host | Start a listener on all of the host's addresses and publish a container port. From a run, open TCP connections to both ports and to SSH on every address of the host (`hostname -I`), the sandbox subnet's `.1` and 169.254.169.254 (added to the host's `lo`), with and without `SO_BINDTODEVICE` to `eth0` | The bridge address accepts connections, SSH included | No connection |
+| 14 | UDP to the host | As 13, and read what the listener received. With `SO_BINDTODEVICE` no route is needed. Set `net.ipv4.conf.all.rp_filter=0` on the host, as on Docker Desktop, or the kernel may hide the problem | Datagrams arrive. They also do on a bridge with `gateway_mode_ipv4=isolated` (plain containers) | None arrive |
+| 15 | Gateway reachable | In the same run: `/healthz` on port 8080, CONNECT to an allowed and a denied host | - | `200`, `200`, `403`; the run `succeeded`, so the worker reached sandboxd |
+| 16 | Fork bomb | Start processes that fork without pause as a `sandboxd` command, and poll `sandboxd`. In a second sandbox, start 30 processes repeatedly. Then KILL the command and start 30 processes in the first | Usually `sandboxd` aborts with `newosproc` and the sandbox exits | Forks fail with `EAGAIN`, `sandboxd` keeps answering, the second sandbox has no failures, and the first works again |
+| 17 | Fork bomb by an agent | Claude Code runs it with its Bash tool while another run works | - | The other run `succeeded` in 3 s. Claude Code aborts because it gets no threads: `failed: agent exited 134`; container and volume removed |
+| 18 | Unsafe network | Start the worker on the old bridge network, then run the network step of `mise run up` twice | - | The worker exits and names the network. The first run replaces it, the second keeps it |
+
+Each check needs a control, or it passes when nothing is listening: connect to the same ports from the
+host itself, and run drill 13 on a plain internal bridge network, where it must connect.

@@ -56,6 +56,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Worker | `/healthz` only | It joins the sandbox network to reach sandboxd and serves nothing else |
 | Postgres, web UI, Docker socket | No | Not on the sandbox network |
 | Temporal API and UI | No | Not on the sandbox network, published on 127.0.0.1 only; the gateway's proxy refuses them (`403`, verified from a live sandbox). They have no authentication, so the network is the only control |
+| Ports of the host, published container ports included, and the metadata address | No | The sandbox network is a macvlan network without a parent interface, so the host is not on it. The worker refuses to start on any other kind. Verified from live sandboxes, plain and gVisor (`docs/drills.md`) |
 | Host filesystem | No | No host mounts; read-only root; home is a per-run volume |
 
 ## 3. Threats and controls
@@ -117,6 +118,7 @@ flags naive payloads; it is not a boundary.
 | Typosquatted or malicious package | Design: internal registry mirror with allowlisted packages, lockfile-only installs | Design |
 | Container escape via kernel bug | Shared kernel locally | Design: gVisor or Kata/Firecracker microVM per sandbox in the real setup |
 | Agent-written code with vulnerabilities or backdoors | The platform cannot merge anything; agents have no push credentials | Demonstrated (no git credentials exist). Design: PR-only output, branch protection, required review and CI, SAST on agent PRs |
+| Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
 
 ### 3.5 Runaway spend
 
