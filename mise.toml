@@ -28,15 +28,17 @@ $compose up -d --wait postgres
 $compose stop server
 $compose run --rm --build migrate
 $compose run --rm temporal-schema
-# Real credentials go from the keychain into the gateway's compose secrets only.
-# A missing item leaves its secret empty: the stack starts and the gateway says what is missing.
+# Real credentials go from the keychain into the gateway's compose secrets only. A missing item leaves
+# its secret empty: the gateway still starts and says what is missing. Compose does not notice a
+# changed secret, so the gateway is always recreated.
 TERRARIUM_ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s terrarium-anthropic-api-key -w 2>/dev/null || true)" \
 TERRARIUM_OPENAI_API_KEY="$(security find-generic-password -a "$USER" -s terrarium-openai-api-key -w 2>/dev/null || true)" \
 TERRARIUM_GITHUB_TOKEN="$(security find-generic-password -a "$USER" -s terrarium-github -w 2>/dev/null || true)" \
+  $compose up -d --build --force-recreate --no-deps --wait gateway
 TERRARIUM_GIT_USER_NAME="$(git config --global user.name || true)" \
 TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
 TERRARIUM_WEB_SECRET="$(cat ~/.terrarium/web.secret)" \
-  $compose up -d --build --wait postgres temporal temporal-ui server gateway worker web
+  $compose up -d --build --wait postgres temporal temporal-ui server worker web
 echo "Web UI: http://127.0.0.1:3000   API docs: http://127.0.0.1:8080/docs   Temporal UI: http://127.0.0.1:8233"
 '''
 
