@@ -118,7 +118,7 @@ run "deploy" {
   }
 }
 
-# A mock makes up a new id for a new instance.
+# A mock does not know which changes replace an instance, so this checks that there is no change at all.
 run "upgrade_keeps_the_instance" {
   variables {
     revision = "2222222222222222222222222222222222222222"
@@ -129,7 +129,7 @@ run "upgrade_keeps_the_instance" {
   }
   assert {
     condition = (
-      aws_instance.terrarium.id == run.deploy.instance_id &&
+      aws_instance.terrarium.ami == "ami-11111111111111111" &&
       strcontains(aws_instance.terrarium.user_data, "1111111111111111111111111111111111111111")
     )
     error_message = "A new revision or image must not replace or stop the instance."
