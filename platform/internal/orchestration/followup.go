@@ -199,11 +199,9 @@ func (a *Activities) earlierRuns(ctx context.Context, c SandboxAPI, f *run.Follo
 // the user should know, but the run can go on without it.
 func (a *Activities) checkOut(ctx context.Context, c SandboxAPI, id uuid.UUID, branch string) error {
 	exit, stderr, err := a.command(ctx, c, sandboxclient.CommandRequest{
-		ID: branchCommand,
-		Argv: []string{"sh", "-euc", `git remote set-branches --add origin "$1"
-			git fetch --depth 1 origin "$1"
-			git switch "$1"`, "sh", branch},
-		Cwd: harness.WorkDir,
+		ID:   branchCommand,
+		Argv: []string{"git", "switch", branch},
+		Cwd:  harness.WorkDir,
 	}, cloneTimeout)
 	if err != nil {
 		return err

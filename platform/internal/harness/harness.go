@@ -136,9 +136,34 @@ change it, run "git fetch origin %[1]s" and compare it with FETCH_HEAD.
 	return guide
 }
 
+// historyGuide tells the agent what the clone lacks. Without it, commands that read many old versions of a
+// file run into the time limits of the agent's tools.
+func historyGuide(f *run.FollowUp) string {
+	guide := `
+# Repository history
+
+The clone has all commits, branches and tags, but git downloads the contents of older file versions only when
+a command needs them. "git log" and "git diff" between two commits are fast. "git blame", "git log -p",
+"git log -S" and "git log -L" download one version after the other, which takes minutes. Always run this before
+them, which gets all versions of a file in seconds:
+
+   git rev-list --objects --missing=print HEAD -- <path> | sed -n 's/^?//p' |
+     git -c fetch.negotiationAlgorithm=noop fetch -q --stdin origin
+`
+	if f != nil && f.Inherited != run.InheritedResult {
+		// Snapshots from before the clone had all commits.
+		guide += `
+An older workspace can lack most commits, and git does not say so: counts, logs and blame are then wrong. If
+"git rev-parse --is-shallow-repository" prints true, run "git fetch --unshallow --filter=blob:none" before you
+look at the history.
+`
+	}
+	return guide
+}
+
 // agentGuide is the harness's user-level memory file (CLAUDE.md / AGENTS.md): how to submit
-// the result and, for runs with a repository, how to publish work within what the gateway
-// allows.
+// the result and, for runs with a repository, how to read its history and how to publish work
+// within what the gateway allows.
 func agentGuide(spec run.Spec, runID string, f *run.FollowUp) string {
 	guide := resultGuide + followUpGuide(f)
 	if spec.Repo == "" {
@@ -153,7 +178,7 @@ For separate work:
 `, f.Branch)
 		except = " than these"
 	}
-	return guide + fmt.Sprintf(`
+	return guide + historyGuide(f) + fmt.Sprintf(`
 # Publishing changes
 
 Only when the user asks you to push or open a pull request:

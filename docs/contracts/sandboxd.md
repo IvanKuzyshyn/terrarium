@@ -104,4 +104,9 @@ from a worker that died between the upload and recording it.
   conversation, and `branch`, which checks out the earlier branch. Every attempt starts them by these ids, so a worker
   that takes over attaches to the running process instead of starting a second one. The log offsets are
   stored in Postgres together with the events read up to them.
+- `clone` runs `git clone --filter=blob:none`: all commits, branches and tags, but of the files only the versions
+  that are checked out. git downloads others when a command needs them, and the agent's instructions have a command
+  that gets all versions of a file at once. Snapshots keep such a clone as it is, so git in a follow-up downloads
+  what is missing with the new run's credentials. Workspaces from before this have only the latest commit; the
+  instructions of their follow-ups say how to get the others.
 - The container is never restarted once the agent has started. If it is gone, the run fails.

@@ -177,6 +177,7 @@ func TestProvision(t *testing.T) {
 	g.Expect(e.fleet.Starts(id)).To(Equal(1), "clones")
 	clone, _ := e.fleet.Command(id, cloneCommand)
 	g.Expect(clone.Argv).To(ContainElements("https://github.com/octo/hello.git", harness.WorkDir))
+	g.Expect(clone.Argv).NotTo(ContainElement("--depth"), "the agent would take the last commit for the whole history")
 	_, ok := e.fleet.File(id, harness.Home+"/.codex/config.toml")
 	g.Expect(ok).To(BeTrue(), "codex config")
 }
