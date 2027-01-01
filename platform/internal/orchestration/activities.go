@@ -18,6 +18,7 @@ import (
 
 	"terrarium/internal/credentials"
 	"terrarium/internal/harness"
+	"terrarium/internal/pullrequest"
 	"terrarium/internal/run"
 	"terrarium/internal/sandbox"
 	"terrarium/internal/sandboxclient"
@@ -38,6 +39,7 @@ const (
 type SandboxAPI interface {
 	Health(ctx context.Context) error
 	PutFile(ctx context.Context, path string, data []byte, mode fs.FileMode) error
+	GetFile(ctx context.Context, path string, limit int64) ([]byte, error)
 	StartCommand(ctx context.Context, req sandboxclient.CommandRequest) (sandboxclient.Command, error)
 	Command(ctx context.Context, id string) (sandboxclient.Command, error)
 	Logs(ctx context.Context, id, stream string, offset int64) ([]byte, int64, string, error)
@@ -161,22 +163,79 @@ func (a *Activities) clone(ctx context.Context, c SandboxAPI, repo string) error
 	return nil
 }
 
+var (
+	errNoResult      = errors.New("agent submitted no result")
+	errInvalidResult = errors.New("agent submitted an invalid result")
+)
+
 // RunAgent starts the agent, or attaches to it if an earlier attempt did, stores its output as run
-// events until it exits, and returns the outcome.
+// events until it exits, and returns the outcome. If the agent submitted a result, RunAgent also ends the
+// run with it: how the agent exited, or that it was being stopped, no longer matters then.
 func (a *Activities) RunAgent(ctx context.Context, id uuid.UUID) (Outcome, error) {
 	defer heartbeat(ctx)()
 	r, err := a.Store.GetRun(ctx, id)
 	if err != nil {
 		return Outcome{}, err
 	}
+	if run.Terminal(r.Status) { // an earlier attempt ended the run, but its answer was lost
+		return Outcome{r.Status, r.Error}, nil
+	}
 	exit, err := a.collect(ctx, r)
-	if err != nil {
+	var res run.Result
+	if err == nil {
+		res, err = a.submitted(ctx, r)
+	}
+	switch {
+	case errors.Is(err, errNoResult):
+		return a.outcomeWithoutResult(ctx, id, exit)
+	case errors.Is(err, errInvalidResult):
+		return failed(err.Error()), nil
+	case err != nil:
 		if sb, gerr := a.Sandboxes.Get(ctx, id); errors.Is(gerr, sandbox.ErrNotFound) || (gerr == nil && !sb.Running) {
 			return failed("sandbox lost"), nil
 		}
 		return Outcome{}, err
 	}
-	return a.outcome(ctx, id, exit)
+	o := Outcome{res.Status, "agent submitted its result"}
+	if res.Status == run.StatusFailed {
+		o.Reason = "agent reported failure: " + res.Summary
+	}
+	_, err = a.Store.FinishRun(ctx, id, res, o.Reason)
+	return o, err
+}
+
+// submitted reads the result that submit-result left in the sandbox and checks its pull request. The
+// agent can write that file without the command, so it can hold anything.
+func (a *Activities) submitted(ctx context.Context, r store.Run) (run.Result, error) {
+	sb, err := a.Sandboxes.Get(ctx, r.ID)
+	if err != nil {
+		return run.Result{}, err
+	}
+	data, err := a.client(sb).GetFile(ctx, run.ResultPath, run.MaxResultBytes)
+	switch {
+	case errors.Is(err, sandboxclient.ErrNotFound):
+		return run.Result{}, errNoResult
+	case errors.Is(err, sandboxclient.ErrUnreadable):
+		return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
+	case err != nil:
+		return run.Result{}, err
+	}
+	res, err := run.ParseResult(data, r.Spec.Repo != "")
+	if err != nil {
+		return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
+	}
+	if res.PullRequest != nil {
+		github := harness.GitHubURL(a.Gateway, credentials.GatewaySecret(a.SessionKey, r.ID.String()))
+		checked, err := pullrequest.Check(ctx, github, res.PullRequest.Number)
+		switch {
+		case errors.Is(err, pullrequest.ErrUnavailable):
+			return run.Result{}, err // another attempt asks again
+		case err != nil:
+			return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
+		}
+		res.PullRequest.CheckedCommit = checked.Commit
+	}
+	return res, nil
 }
 
 func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err error) {
@@ -309,47 +368,32 @@ func Updates(ctx context.Context, st *store.Store, id uuid.UUID) iter.Seq2[harne
 	}
 }
 
-// outcome reads the stored events, not what this attempt collected: the decisive ones may have been
-// collected by a worker that died.
-func (a *Activities) outcome(ctx context.Context, id uuid.UUID, exit int) (Outcome, error) {
+// outcomeWithoutResult says why the agent submitted nothing. It reads the stored events, not what this
+// attempt collected: the decisive ones may have been collected by a worker that died.
+func (a *Activities) outcomeWithoutResult(ctx context.Context, id uuid.UUID, exit int) (Outcome, error) {
 	r, err := a.Store.GetRun(ctx, id)
 	if err != nil {
 		return Outcome{}, err
 	}
-	var (
-		final   *harness.Update
-		message string
-	)
+	var final harness.Update
 	for u, err := range Updates(ctx, a.Store, id) {
 		if err != nil {
 			return Outcome{}, err
 		}
-		if message == "" {
-			message = u.Message
-		}
-		if final == nil && u.Final {
-			final = &u
-		}
-		if final != nil && message != "" {
+		if u.Final {
+			final = u
 			break
 		}
 	}
-	reported, reportedFailure := harness.ReportedFailure(message)
 	switch {
-	case spent(r) != "" && (final == nil || final.Failed):
+	case spent(r) != "":
 		return failed(spent(r)), nil
-	case final == nil:
-		return failed(fmt.Sprintf("agent exited %d without a result", exit)), nil
 	case final.Failed && strings.HasPrefix(final.Error, "error_max_turns"):
 		return failed("max agent steps reached"), nil
 	case final.Failed:
 		return failed("agent failed: " + final.Error), nil
-	case reportedFailure:
-		return failed("agent reported failure: " + reported), nil
-	case exit != 0:
-		return failed(fmt.Sprintf("agent exited %d after reporting success", exit)), nil
 	}
-	return Outcome{run.StatusSucceeded, "agent finished"}, nil
+	return failed(fmt.Sprintf("agent exited %d without submitting a result", exit)), nil
 }
 
 func spent(r store.Run) string { return r.Spec.Limits.Spent(r.TokensUsed, r.CostUSD) }

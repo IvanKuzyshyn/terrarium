@@ -35,11 +35,13 @@ type Run struct {
 	Status            string
 	CancelRequestedAt *time.Time
 	Error             string
-	CreatedAt         time.Time
-	StartedAt         *time.Time
-	EndedAt           *time.Time
-	TokensUsed        int64
-	CostUSD           float64
+	// Result is what the agent submitted, if anything.
+	Result     *run.Result
+	CreatedAt  time.Time
+	StartedAt  *time.Time
+	EndedAt    *time.Time
+	TokensUsed int64
+	CostUSD    float64
 	// CostComplete is false if CostUSD is only a lower bound.
 	CostComplete bool
 	// Runtime is Docker's name of the runtime the run's sandbox was created with; empty without a
@@ -70,7 +72,7 @@ type RunEvent struct {
 	TS      time.Time       `json:"ts"`
 }
 
-const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), created_at, started_at, ended_at,
+const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), result, created_at, started_at, ended_at,
 	tokens_used, cost_usd::float8, cost_complete, coalesce(runtime,''), stdout_offset, stderr_offset`
 
 // scanRun scans runCols, then any extra columns selected after them.
@@ -79,7 +81,7 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 		r    Run
 		spec []byte
 	)
-	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error,
+	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error, &r.Result,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
 		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Runtime, &r.Output.Stdout, &r.Output.Stderr}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -187,6 +189,25 @@ func (s *Store) TransitionRun(ctx context.Context, id uuid.UUID, to, reason stri
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		changed, err = transitionRun(ctx, tx, id, to, reason)
+		return err
+	})
+	return changed, err
+}
+
+// FinishRun ends a running run with the result its agent submitted. Like TransitionRun, it reports
+// whether the run changed, so at most one result is ever stored.
+func (s *Store) FinishRun(ctx context.Context, id uuid.UUID, res run.Result, reason string) (bool, error) {
+	b, err := json.Marshal(res)
+	if err != nil {
+		return false, err
+	}
+	var changed bool
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		if changed, err = transitionRun(ctx, tx, id, res.Status, reason); err != nil || !changed {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE runs SET result = $2 WHERE id = $1`, id, b)
 		return err
 	})
 	return changed, err

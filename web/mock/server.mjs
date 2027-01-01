@@ -11,6 +11,7 @@ const CANCEL_MS = 3000;
 // token -> user; POST /login adds users (token "<name>-token").
 const TOKENS = { "dev-token": "dev", "mallory-token": "mallory" };
 const PRESETS = [{ name: "default" }, { name: "explore" }];
+const ALLOWED_REPOS = ["acme/payments", "acme/web", "octo/cli", "expressjs/cors"];
 const STATUSES = ["queued", "running", "succeeded", "failed", "needs_input", "cancelled"];
 
 /** @type {Map<string, any>} newest last */
@@ -33,8 +34,8 @@ function setStatus(r, status, message, ts = new Date().toISOString()) {
 }
 
 function view(r, withPrompt) {
-  const out = { ...r, events: undefined };
-  if (!withPrompt) out.prompt = undefined;
+  const out = { ...r, events: undefined, old: undefined };
+  if (!withPrompt) out.prompt = out.result = undefined;
   return out;
 }
 
@@ -92,6 +93,23 @@ function codexSteps() {
   ];
 }
 
+// What the agent submits at the end. Results are untrusted input.
+const HOSTILE = '<img src=x onerror="alert(1)"> <script>alert(1)</script> [click](javascript:alert(1)) https://evil.example.net/';
+function resultOf(r) {
+  if (/\bask\b/.test(r.prompt)) return { status: "needs_input", summary: "Which database should the migration use, billing or ledger? Both match the description." };
+  if (/\bfail\b/.test(r.prompt)) return { status: "failed", summary: "DEPLOY.md does not exist" };
+  if (r.name.startsWith("<img")) return { status: "succeeded", summary: HOSTILE, report: `# Report\n\n${HOSTILE}\n\n${"x".repeat(300)}` };
+  if (r.harness === "codex") return { status: "succeeded", summary: "Updated main.go.", report: "# Changes\n\n- main.go: one fix\n\nThe package index host was blocked, so the dependencies are unchanged." };
+  if (r.repo) return { status: "succeeded", summary: "Updated the README and opened a draft pull request.", pull_request: { number: 12, checked_commit: r.old ? undefined : "3f2a1c9d5e7b8a6041c2d3e4f5a6b7c8d9e0f1a2" } };
+  return { status: "succeeded", summary: "Updated the README.", answer: "The install script host is blocked, so I updated the README instead." };
+}
+
+function submitResult(r, ts) {
+  const result = resultOf(r);
+  setStatus(r, result.status, result.status === "failed" ? `agent reported failure: ${result.summary}` : "agent submitted its result", ts);
+  r.result = result;
+}
+
 const stepsOf = (r) => (r.harness === "codex" ? codexSteps() : claudeSteps(r));
 
 function addUsage(r) {
@@ -102,16 +120,16 @@ function addUsage(r) {
 }
 
 // A prompt with the word "slow" runs ten times longer; one with "fail" ends with a failure the agent
-// reports itself; one with "unsafe" runs in a plain container.
+// reports itself, one with "ask" with a question; one with "unsafe" runs in a plain container.
 function simulate(r) {
   const fails = /\bfail\b/.test(r.prompt);
   const stepMs = /\bslow\b/.test(r.prompt) ? STEP_MS * 10 : STEP_MS;
-  const steps = fails ? [say("I cannot do this.\n\nTERRARIUM_OUTCOME: failed - DEPLOY.md does not exist")] : stepsOf(r);
+  const steps = fails ? [say("I cannot do this.")] : stepsOf(r);
   const next = () => {
     if (hasEnded(r) || r.cancel_requested) return;
     const step = steps.shift();
     if (!step) {
-      setStatus(r, fails ? "failed" : "succeeded", fails ? "agent reported failure: DEPLOY.md does not exist" : "agent finished");
+      submitResult(r);
       return;
     }
     emit(r, ...step);
@@ -181,6 +199,9 @@ function invalid(body) {
   if (body.repo && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(body.repo)) return "repo must be owner/name";
   if (!["claude-code", "codex"].includes(body.harness)) return `unknown harness "${body.harness}"`;
   if (body.preset && !PRESETS.some((p) => p.name === body.preset)) return `unknown preset "${body.preset}"`;
+  if (body.repo && !ALLOWED_REPOS.includes(body.repo)) {
+    return `repository ${body.repo} is not on this deployment's list (TERRARIUM_GITHUB_REPOS), which allows: ${ALLOWED_REPOS.join(", ")}`;
+  }
   return "";
 }
 
@@ -286,6 +307,7 @@ const FAILURES = [
   'provisioning failed: git clone exited 128: remote: {"error":"route not allowed"}',
   "token budget exhausted",
   "timed out after 30m0s",
+  "agent exited 0 without submitting a result",
 ];
 
 function seedPast(i) {
@@ -295,7 +317,7 @@ function seedPast(i) {
   const r = newRun(
     i % 9 === 4 ? "mallory" : "dev",
     {
-      name, prompt: `${name}.`, harness: i % 3 === 1 ? "codex" : "claude-code", repo: REPOS[i % REPOS.length],
+      name, prompt: i % 9 === 1 ? `${name}, and ask if anything is unclear.` : `${name}.`, harness: i % 3 === 1 ? "codex" : "claude-code", repo: REPOS[i % REPOS.length],
       preset: i % 5 === 3 ? "explore" : "default", model: i % 8 === 2 ? "experimental-preview" : undefined,
     },
     at(0),
@@ -305,6 +327,7 @@ function seedPast(i) {
     return;
   }
   setStatus(r, "running", "creating sandbox", at(1000));
+  r.old = i > 40; // from before pull requests were checked
   r.runtime = i % 7 === 3 ? "runc" : "runsc";
   const failure = i % 6 === 5 ? FAILURES[i % FAILURES.length] : "";
   const steps = stepsOf(r);
@@ -312,7 +335,8 @@ function seedPast(i) {
     emit(r, ...step, at(4000 + i * 700));
     addUsage(r);
   }
-  setStatus(r, failure ? "failed" : "succeeded", failure || "agent finished", at(500));
+  if (failure) setStatus(r, "failed", failure, at(500));
+  else submitResult(r, at(500));
 }
 
 for (let i = 69; i >= 0; i--) seedPast(i);

@@ -11,7 +11,7 @@ architecture.
 |---|---|---|
 | Anthropic API key | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
 | OpenAI API key (optional; Codex is experimental) | Same as above | Sandboxes, logs, the database |
-| Engineer's GitHub token | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
+| GitHub token, one fine-grained token for all users | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
 | Session key (derives each run's gateway secret and sandboxd token, and user tokens) | Server and worker containers only (compose secret) | Sandboxes, gateway, database, Temporal |
 | User API tokens | Derived from the server's session key (HMAC of the user name); the database stores sha256 only; the web UI keeps it in an encrypted httpOnly cookie | Browser JS, other engineers |
 | Money on the API accounts | Upstream vendors | Runaway or hijacked agents |
@@ -47,7 +47,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 |---|---|---|
 | Internet (arbitrary host) | No | `terrarium-sandbox` is an `internal` Docker network: no route, no external DNS. Only the gateway is reachable |
 | Allowlisted hosts (package registries) | Yes, port 443 only | CONNECT proxy with per-run allowlist from the frozen spec |
-| GitHub | The run's repository only: fetch, update existing branches (including the default branch), create branches named `terrarium/<run-id>/*`, open PRs from its own branches | Gateway `/github/` route; GitHub is not on the CONNECT allowlist |
+| GitHub | The run's repository only, if the operator lists it: fetch, create and update branches named `terrarium/<run-id>/*`, open draft PRs from them | Gateway `/github/` route; GitHub is not on the CONNECT allowlist |
 | Real API keys | No | The sandbox holds placeholders derived from a per-run secret; the gateway swaps them |
 | Inference paid by the deployment's API keys | Yes, until the run ends or reaches its cost limit or token budget | The placeholder is a capability for the gateway; it works only while the run is `running` |
 | Other runs' sandboxes | Network yes, control no | Shared network; sandboxd requires a per-sandbox token that agents never see |
@@ -77,8 +77,9 @@ flags naive payloads; it is not a boundary.
 | Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the agent fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
 | Tool-level deny rules (e.g. WebFetch) | Demonstrated for Claude Code | `/etc/claude-code/managed-settings.json` in the image. Codex: `web_search = "disabled"` in its config |
 | Agent output read by a local MCP client | Residual | `/mcp` labels it as untrusted in the tool descriptions, which an injected client can ignore. That client can then start runs with the user's token, each up to the run limits |
-| Output review: agent changes land only as PRs | Design | §3.4 |
-| Task outcome is self-reported | Residual | A run is `failed` when the agent ends its reply with `TERRARIUM_OUTCOME: failed`; an injected agent can omit it, so `succeeded` means "the agent claims success". Egress denials remain visible either way |
+| Output review: agent changes land only on the run's own branches and as draft PRs | Demonstrated (tests + live) | §3.4 |
+| A result cannot attack its readers | Demonstrated (tests + live) | The worker validates it again: 256 KB at most, known fields only, valid text without control characters. Anything else in its place, such as a pipe or a directory, fails the run. The web UI shows it as plain text and builds the pull request link from the run's repository and a number. MCP clients: see above |
+| Task outcome is self-reported | Residual | The agent submits the status itself, and any process in the sandbox can write the result, so `succeeded` means "the agent claims success". Only a pull request is checked: the worker has the gateway ask GitHub whether it is an open draft from this run's branch, not whether it is any good. Egress denials remain visible either way |
 
 ### 3.2 Credential theft
 
@@ -101,8 +102,10 @@ flags naive payloads; it is not a boundary.
 |---|---|---|
 | Arbitrary HTTPS | Default deny | Demonstrated |
 | DNS tunnelling | No external DNS on the internal network | Demonstrated (`getent hosts example.com` fails in the sandbox) |
-| `git push` to an attacker repo, gist | GitHub only via the gateway route: the run's repository only; new branches only as `terrarium/<run-id>/*`; no deletes or tags; PR creation only | Demonstrated (live drill: fetch of another repo `403`, recorded as an egress event; gateway tests) |
-| Pushes to existing branches | Allowed for any existing branch, so agents can continue work on a feature branch | **Residual risk.** A prompt-injected agent can push (including force-push) to any existing branch, the default branch included. Protect important branches with GitHub branch protection; the gateway cannot tell a force-push from a normal one |
+| `git push` to an attacker repo, gist | GitHub only via the gateway route: the run's repository only, and only if it is on the operator's list; pushes only to `terrarium/<run-id>/*`; no deletes or tags; only draft PRs | Demonstrated (live drill: fetch of another repo `403`, recorded as an egress event; gateway tests) |
+| Pushes to existing branches | Refused, unless the run created the branch | Demonstrated (tests + live). Branch protection is still recommended: it also holds if the gateway has a bug or the token leaks |
+| Access through the shared GitHub token | Repository list of the operator (`TERRARIUM_GITHUB_REPOS`), empty by default, checked when a run is created and on every request | Demonstrated (tests + live). **Residual risk.** Every user can have agents read and change every listed repository, whatever access they have on GitHub, and can read the runs of others. GitHub shows the token's owner as the author |
+| CI of the repository | The token must not have the *Workflows* permission, so GitHub refuses pushes that change workflows | **Residual risk.** Terrarium does not check the token's permissions. Existing workflows for pushes and pull requests run the agent's code, with whatever secrets they have |
 | Pushed content on the run's branches / PR | Visible to everyone who can read the repository; never merged automatically | **Residual risk.** A prompt-injected agent can publish workspace data to a branch or PR body |
 | Allowed hosts: `npm publish` | Allowlist by host only today | **Residual risk.** Design: package registries through a read-only mirror |
 | The model API itself (data in prompts) | Cannot be closed; inference is the product | Residual, documented. Data reaching the vendor is what the engineer already accepts by using the agent |
@@ -117,7 +120,7 @@ flags naive payloads; it is not a boundary.
 | `npm install` / `pip install` runs attacker code | It runs inside the same sandbox boundary: non-root, no capabilities, read-only root, no host mounts, egress allowlist | Demonstrated (isolation tests, from inside the sandbox) |
 | Typosquatted or malicious package | Design: internal registry mirror with allowlisted packages, lockfile-only installs | Design |
 | Container escape via kernel bug | gVisor by default: the sandbox talks to its userspace kernel, not to the host's. The worker refuses to start if Docker's `runsc` is missing or does not identify itself as gVisor. Plain containers need `TERRARIUM_SANDBOX_RUNTIME=unsafe-runc`, which only the operator can set; each run records its runtime and the web UI marks unsafe ones. On macOS the stack runs in a VM that sees no files of the Mac | Demonstrated (live, `docs/drills.md`). Residual: gVisor is not a hardware boundary, an escape into the macOS VM reaches services on the Mac's 127.0.0.1, and with the unsafe setting the kernel is shared. Design: Kata/Firecracker microVM per sandbox in the real setup |
-| Agent-written code with vulnerabilities or backdoors | The platform cannot merge anything; agents have no push credentials | Demonstrated (no git credentials exist). Design: PR-only output, branch protection, required review and CI, SAST on agent PRs |
+| Agent-written code with vulnerabilities or backdoors | The gateway refuses merging, approving, marking a PR as ready and pushes to other branches; agents have no push credentials | Demonstrated (tests + live). Recommended on GitHub: branch protection with required review and CI. Design: SAST on agent PRs |
 | Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (isolation tests and live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
 
 ### 3.5 Runaway spend
@@ -160,10 +163,11 @@ uid 1000.
    limits); one agent can fill the Docker VM disk. Real setup: XFS project quotas or a sized
    block volume per sandbox.
 8. The sandboxd token is visible to operators via `docker inspect` (not to agents).
-9. The GitHub token is the engineer's `gh` OAuth token (`repo` scope on every repository they can
-   reach). The gateway narrows use to one repository and branch prefix, but a gateway compromise
-   exposes the full token. Real setup: a GitHub App user-to-server token per engineer.
-10. Login has no password; anyone who can reach the UI on an allowed host can act as any user
+9. All users share one GitHub token. The gateway narrows each run to one repository and branch prefix, but a
+   gateway compromise exposes the token with all its repositories. A classic token or a `gh` login's token
+   still works if it was stored earlier, and reaches far more. Planned: a GitHub App.
+10. A run can use up the token's GitHub rate limit, which then delays the pull request checks of other runs.
+11. Login has no password; anyone who can reach the UI on an allowed host can act as any user
     (localhost only by default).
-11. Temporal has no authentication; anyone on the machine can start, read or end workflows. They hold run ids and outcomes, not prompts
+12. Temporal has no authentication; anyone on the machine can start, read or end workflows. They hold run ids and outcomes, not prompts
     or output. If a run's workflow is terminated, the run fails and its sandbox is removed.

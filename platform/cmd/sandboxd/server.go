@@ -146,7 +146,8 @@ func (s *server) getFile(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "path must be absolute and clean")
 		return
 	}
-	f, err := os.Open(path)
+	// Agents can put anything at a path the worker reads. Without O_NONBLOCK, opening a FIFO would hang.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		httpError(w, http.StatusNotFound, "not found")
 		return

@@ -68,7 +68,7 @@ mise trust && mise install
 |---|---|---|
 | [Anthropic API key](https://platform.claude.com/settings/keys) | Runs with `"harness": "claude-code"` | Those runs fail with an error naming the missing key |
 | [OpenAI API key](https://platform.openai.com/api-keys), optional | Runs with `"harness": "codex"` | Same, for Codex runs |
-| GitHub (`gh` logged in, or a fine-grained token), optional | Agents pushing branches and opening PRs on your behalf; private repositories | Public repositories still clone; pushes and PRs are refused |
+| [GitHub fine-grained token](https://github.com/settings/personal-access-tokens/new), optional; see [GitHub](#github) | Agents pushing branches and opening draft PRs; private repositories | Public repositories still clone; pushes and PRs are refused |
 
 Every request is billed to these keys. A run stops at $2 or 30 minutes by default, but there is no limit
 per user or day yet, so also set a monthly spend limit in the vendor's console.
@@ -120,6 +120,37 @@ containers; on Linux it ends on the host. The web UI marks every run that used a
 On Linux no VM is needed: [install gVisor](https://gvisor.dev/docs/user_guide/install/), run
 `sudo runsc install` and restart Docker.
 
+### GitHub
+
+Runs can use only the repositories you list, public ones included. The list is empty at first, so set it
+before you try the examples below and in the web UI:
+
+```bash
+mise set --file mise.local.toml TERRARIUM_GITHUB_REPOS=octocat/Hello-World,expressjs/cors
+```
+
+Separate them with commas, and run `mise run up` after a change. Without a GitHub token this is all you need
+to clone public repositories.
+
+To let agents push and open draft pull requests, create a fine-grained token and store it with
+`mise run credentials`:
+
+- **Repository access:** only the repositories on your list that agents should change.
+- **Permissions:** *Contents* and *Pull requests*, both read and write. GitHub adds *Metadata*, read-only.
+  Nothing else, above all not *Workflows*: with it, an agent could push a workflow that runs with the
+  repository's secrets.
+- **All users act through this one token.** Every user of this deployment can have agents read and change
+  these repositories, whatever access they have themselves, and GitHub shows the token's owner as the
+  author of every pull request. A separate GitHub account for it makes this visible.
+
+A run can push only to new branches of its own, `terrarium/<run-id>/...`, and open only draft pull requests
+from them. It cannot merge, approve or change a pull request. Still protect important branches on GitHub:
+this keeps them safe if the gateway has a bug or the token leaks. Workflows that start on a push or a pull
+request also run for the agent's code, so check what they can access. Private repositories need a GitHub
+plan that has draft pull requests.
+
+If you stored your `gh` login's token with an earlier version, replace it: it reaches all your repositories.
+
 ## Run
 
 ```bash
@@ -153,12 +184,13 @@ TOKEN=$(curl -s -XPOST localhost:8080/login -d '{"name":"alice"}' | jq -r .token
 RUN=$(curl -s -XPOST localhost:8080/runs -H "Authorization: Bearer $TOKEN" -d '{
   "name": "first run", "harness": "claude-code", "repo": "octocat/Hello-World",
   "prompt": "What is in this repository?"}' | jq -r .id)
-# Live events until the run ends, then its outcome.
+# Live events until the run ends, then its status and result.
 curl -sN localhost:8080/runs/$RUN/events -H "Authorization: Bearer $TOKEN" -H 'Accept: text/event-stream'
 curl -s localhost:8080/runs/$RUN -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-`POST /runs/$RUN/cancel` stops it. Presets (`platform/config/presets.yaml`) set the limits and the hosts
+The agent submits a result: `succeeded`, `failed` or `needs_input`, a summary, and an answer, a report or a
+draft pull request, which is checked on GitHub. A run without one is `failed`. `POST /runs/$RUN/cancel` stops a run. Presets (`platform/config/presets.yaml`) set the limits and the hosts
 a sandbox may reach; run `mise run up` after changing them.
 
 ## Tests
@@ -168,9 +200,9 @@ mise run test
 ```
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
-UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, lost sandbox,
+UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
 orphan cleanup, lost start or cancel), the gateway (key swap, route allowlist, budget, usage
-accounting, CONNECT allowlist, GitHub repository and branch checks), sandboxd and the API (auth,
+accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
 ownership, idempotency, SSE). It needs Postgres but no Temporal server.
 
 ```bash

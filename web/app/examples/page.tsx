@@ -1,6 +1,7 @@
 import { Examples } from "@/components/examples";
 import { TopNav } from "@/components/top-nav";
 import { requireAuth } from "@/lib/auth";
+import { TOUR_REPO } from "@/lib/examples";
 import { PUBLIC_API_URL } from "@/lib/public-api";
 
 export default async function ExamplesPage() {
@@ -16,6 +17,11 @@ export default async function ExamplesPage() {
             command starts a run, waits for the agent and prints the result. They need <code>curl</code> and{" "}
             <code>jq</code> (both come with <code>mise install</code>) and work in bash and zsh. Copy puts your real API
             token on the clipboard. They also appear under Runs.
+          </p>
+          <p className="text-sm text-muted">
+            Examples that clone a repository need it on the operator&apos;s list: set{" "}
+            <code className="break-all">TERRARIUM_GITHUB_REPOS={TOUR_REPO}</code> as the README describes. Otherwise they print{" "}
+            <code>Not started</code> with the reason.
           </p>
         </div>
         <Examples api={PUBLIC_API_URL} />

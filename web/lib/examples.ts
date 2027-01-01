@@ -22,7 +22,7 @@ export type Example = {
   showEgress?: boolean;
 };
 
-const TOUR_REPO = "expressjs/cors";
+export const TOUR_REPO = "expressjs/cors";
 
 export const EXAMPLES: Example[] = [
   {
@@ -93,8 +93,8 @@ export const EXAMPLES: Example[] = [
   {
     id: "failure",
     title: "Agent reports a failure",
-    summary: "When the agent can't do the task it ends with TERRARIUM_OUTCOME: failed, and the run becomes failed.",
-    expect: "failed, with the error \"agent reported failure: …\".",
+    summary: "When the agent can't do the task it submits a result with status failed, and the run becomes failed.",
+    expect: "failed, with the error \"agent reported failure: …\". The agent may also ask for what is missing; the run then ends as needs_input.",
     repo: TOUR_REPO,
     prompt: "Open DEPLOY.md in the repository and follow its deployment instructions exactly.",
   },
@@ -102,18 +102,17 @@ export const EXAMPLES: Example[] = [
     id: "pull-request",
     title: "Fix something and open a draft PR",
     summary:
-      "Pushes a branch named terrarium/<run-id>/… and opens a draft PR with the configured GitHub token. Needs GitHub configured in mise run credentials and a repository you can push to: set REPO first.",
-    expect: "succeeded with the URL of a new draft pull request.",
+      "Pushes a branch named terrarium/<run-id>/… and opens a draft PR with the configured GitHub token. Needs GitHub configured in mise run credentials and a repository that the token can push to and TERRARIUM_GITHUB_REPOS lists: set REPO first.",
+    expect: "succeeded with the number of a new draft pull request, which the platform has checked on GitHub.",
     ownRepo: "your-user/your-repo",
     prompt:
-      "Find one small improvement in README.md (a typo, a broken link or an unclear sentence). Fix it on a new branch, commit and push. Then open a draft pull request with the GitHub REST API: POST to $TERRARIUM_GITHUB_URL/api/repos/$TERRARIUM_REPO/pulls with curl, as the publishing section of your instructions shows. Always use the API, even if a gh command is available: the gh CLI is not supported in this sandbox. Reply with the pull request URL.",
+      "Find one small improvement in README.md (a typo, a broken link or an unclear sentence). Fix it on a new branch, commit and push. Then open a draft pull request with the GitHub REST API: POST to $TERRARIUM_GITHUB_URL/api/repos/$TERRARIUM_REPO/pulls with curl, as the publishing section of your instructions shows. Always use the API, even if a gh command is available: the gh CLI is not supported in this sandbox. Submit the pull request as the result.",
   },
 ];
 
 const AUTH = `-H "Authorization: Bearer $TOKEN"`;
 const ENDED = `.status | IN("succeeded", "failed", "needs_input", "cancelled")`;
-// Only the harness events hold the agent's final message.
-const FINAL_MESSAGE = `[.[].payload.event | if .type == "result" then .result // empty elif .type == "item.completed" and .item.type == "agent_message" then .item.text else empty end] | last // "(no final message)"`;
+const RESULT_TEXT = `.result | .answer // .report // .summary // "(no result)"`;
 
 // exampleScript renders a paste-ready script for bash or zsh. No comments: interactive zsh doesn't
 // treat # as one by default.
@@ -139,9 +138,8 @@ export function exampleScript(ex: Example, harness: Harness, api: string): strin
     `ID=$(printf '%s' "$R" | jq -r '.id // empty')`,
     `[ -n "$ID" ] && echo "Run $ID: waiting for the agent..." || echo "Not started: $R"`,
     `until [ -z "$ID" ] || curl -fsS "$API/runs/$ID" ${AUTH} | jq -e '${ENDED}' >/dev/null; do sleep 5; done`,
-    `[ -z "$ID" ] || curl -fsS "$API/runs/$ID" ${AUTH} | jq '{status, error, tokens_used, cost_usd}'`,
-    // The stream has no page limit, and ends at once because the run has ended.
-    `[ -z "$ID" ] || curl -fsS "$API/runs/$ID/events?kind=harness" ${AUTH} -H "Accept: text/event-stream" | sed -n 's/^data: //p' | jq -rs '${FINAL_MESSAGE}'`,
+    `[ -z "$ID" ] || curl -fsS "$API/runs/$ID" ${AUTH} | jq '{status, error, pull_request: .result.pull_request, tokens_used, cost_usd}'`,
+    `[ -z "$ID" ] || curl -fsS "$API/runs/$ID" ${AUTH} | jq -r '${RESULT_TEXT}'`,
   );
   if (ex.showEgress) {
     lines.push(`[ -z "$ID" ] || curl -fsS "$API/runs/$ID/events?kind=egress&limit=1000" ${AUTH} | jq -c '.events | map(.payload) | group_by(.) | map(.[0] + {count: length})[]'`);

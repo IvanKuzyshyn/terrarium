@@ -54,7 +54,7 @@ func TestClientRequestsAndErrors(t *testing.T) {
 	g.Expect(c.Signal(ctx, "c1", "TERM")).To(MatchError(ErrExited), "Signal 409")
 	_, err = c.Command(ctx, "missing")
 	g.Expect(err).To(MatchError(ErrNotFound), "Command 404")
-	_, err = c.GetFile(ctx, "/missing")
+	_, err = c.GetFile(ctx, "/missing", 1)
 	g.Expect(err).To(MatchError(ErrNotFound), "GetFile 404")
 	_, err = c.Command(ctx, "broken")
 	g.Expect(err).To(MatchError(And(ContainSubstring("500"), ContainSubstring("boom"))), "Command 500")

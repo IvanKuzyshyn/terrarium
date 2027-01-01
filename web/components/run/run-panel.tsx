@@ -214,7 +214,8 @@ function StateNote({ run }: { run: Run }) {
   let note = "";
   if (isCancelling(run)) note = "Cancellation requested. The agent is being stopped; if it finishes first, the run keeps that outcome.";
   else if (run.status === "queued") note = "Waiting for a worker to start this run.";
-  else if (run.cancel_requested && run.status === "succeeded") note = "The agent finished before the cancellation took effect.";
+  else if (run.cancel_requested && run.status !== "cancelled") note = "The agent submitted its result before the cancellation took effect.";
+  else if (run.status === "needs_input") note = "The agent needs input to go on, see the result. Start a new run that includes it.";
   return note && <p className="text-xs text-muted">{note}</p>;
 }
 
@@ -308,6 +309,7 @@ function Result({ run, events, complete }: { run: Run; events: RunEvent[]; compl
   const message = useMemo(() => lastMessage(events), [events]);
   return (
     <div className="flex flex-col gap-3">
+      <Submitted run={run} />
       <Section title={hasEnded(run.status) ? "Final message" : "Latest message"}>
         {message ? (
           <p className="text-sm break-words whitespace-pre-wrap text-fg">{message}</p>
@@ -317,6 +319,49 @@ function Result({ run, events, complete }: { run: Run; events: RunEvent[]; compl
       </Section>
       {run.repo && <GitHubSection repo={run.repo} events={events} />}
     </div>
+  );
+}
+
+function Submitted({ run }: { run: Run }) {
+  const { result } = run;
+  if (!result) {
+    return (
+      <Section title="Result">
+        <p className="text-sm text-muted">{hasEnded(run.status) ? "The agent did not submit a result." : "Not submitted yet."}</p>
+      </Section>
+    );
+  }
+  const text = result.answer ?? result.report;
+  return (
+    <>
+      <Section title={result.status === "needs_input" ? "Needs input" : "Summary"}>
+        <p className="text-sm break-words whitespace-pre-wrap text-fg">{result.summary}</p>
+      </Section>
+      {text && (
+        <Section title={result.answer ? "Answer" : "Report"}>
+          <p className="text-sm break-words whitespace-pre-wrap text-fg">{text}</p>
+        </Section>
+      )}
+      {result.pull_request && run.repo && (
+        <Section title="Pull request">
+          <p className="text-sm">
+            <GitHubLink path={`${run.repo}/pull/${result.pull_request.number}`}>
+              {run.repo}#{result.pull_request.number}
+            </GitHubLink>
+          </p>
+          <p className="mt-1 text-xs break-words text-muted">
+            {result.pull_request.checked_commit ? (
+              <>
+                Checked on GitHub when the run ended: an open draft from this run&apos;s branch, at commit{" "}
+                <span className="font-mono">{result.pull_request.checked_commit.slice(0, 7)}</span>. It may have changed since.
+              </>
+            ) : (
+              "Reported by the agent, not checked."
+            )}
+          </p>
+        </Section>
+      )}
+    </>
   );
 }
 

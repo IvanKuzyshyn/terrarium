@@ -4,6 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +20,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"terrarium/internal/credentials"
+	"terrarium/internal/gateway"
 	"terrarium/internal/harness"
 	"terrarium/internal/run"
 	"terrarium/internal/sandboxclient"
@@ -78,6 +85,13 @@ func (e env) provisioned(t *testing.T, spec run.Spec) uuid.UUID {
 		}
 	}
 	return id
+}
+
+const answer = `{"status":"succeeded","summary":"Done.","answer":"ok"}`
+
+// submit is what submit-result does to the sandbox.
+func submit(result string) testutil.Program {
+	return testutil.Program{testutil.WriteFile(run.ResultPath, result)}
 }
 
 func (e env) runAgent(t *testing.T, id uuid.UUID) Outcome {
@@ -189,7 +203,6 @@ func TestRemoveSandboxAfterLostCreateResponse(t *testing.T) {
 func TestRunAgent(t *testing.T) {
 	t.Parallel()
 	big := `{"type":"assistant","message":{"content":[{"type":"text","text":"` + strings.Repeat("x", 600<<10) + `"}]}}`
-	reported := `{"type":"result","subtype":"success","result":"No access.\nTERRARIUM_OUTCOME: failed - host is unreachable"}`
 	for name, c := range map[string]struct {
 		harness string
 		prog    testutil.Program
@@ -200,18 +213,19 @@ func TestRunAgent(t *testing.T) {
 			testutil.Line(testutil.ClaudeInit), testutil.Stderr("warning\n"), testutil.Pause(),
 			testutil.Line(testutil.ClaudeMessage), testutil.Line("not json"), testutil.Pause(),
 			testutil.Stdout(testutil.ClaudeResult[:40]), testutil.Pause(), testutil.Line(testutil.ClaudeResult[40:]),
+			testutil.WriteFile(run.ResultPath, answer),
 		}, succeeded, []string{"system", "warning", "assistant", "not json", "result"}},
 		"codex": {run.HarnessCodex, testutil.Program{
 			testutil.Line(testutil.CodexThread), testutil.Line(testutil.CodexMessage), testutil.Line(testutil.CodexDone),
+			testutil.WriteFile(run.ResultPath, answer),
 		}, succeeded, []string{"thread.started", "item.completed", "turn.completed"}},
-		"no newline at the end": {run.HarnessClaude, testutil.Program{testutil.Stdout(testutil.ClaudeResult)}, succeeded, []string{"result"}},
+		"no newline at the end": {run.HarnessClaude, testutil.Program{testutil.WriteFile(run.ResultPath, answer), testutil.Stdout(testutil.ClaudeResult)}, succeeded, []string{"result"}},
 		// More than one 1 MiB chunk, all of it written before the first read.
-		"large output": {run.HarnessClaude, testutil.Program{testutil.Line(big), testutil.Line(big), testutil.Line(testutil.ClaudeResult)},
+		"large output": {run.HarnessClaude, testutil.Program{testutil.WriteFile(run.ResultPath, answer), testutil.Line(big), testutil.Line(big), testutil.Line(testutil.ClaudeResult)},
 			succeeded, []string{"assistant", "assistant", "result"}},
-		"reported failure": {run.HarnessClaude, testutil.Program{testutil.Line(reported)}, failed("agent reported failure: host is unreachable"), []string{"result"}},
-		"max steps":        {run.HarnessClaude, testutil.Program{testutil.Line(testutil.ClaudeMaxTurns), testutil.Exit(1)}, failed("max agent steps reached"), []string{"result"}},
-		"no result":        {run.HarnessClaude, testutil.Program{testutil.Line(testutil.ClaudeMessage), testutil.Exit(2)}, failed("agent exited 2 without a result"), []string{"assistant"}},
-		"bad exit status":  {run.HarnessClaude, testutil.Program{testutil.Line(testutil.ClaudeResult), testutil.Exit(3)}, failed("agent exited 3 after reporting success"), []string{"result"}},
+		"max steps":     {run.HarnessClaude, testutil.Program{testutil.Line(testutil.ClaudeMaxTurns), testutil.Exit(1)}, failed("max agent steps reached"), []string{"result"}},
+		"not submitted": {run.HarnessClaude, testutil.Program{testutil.Line(testutil.ClaudeResult)}, failed("agent exited 0 without submitting a result"), []string{"result"}},
+		"crashed":       {run.HarnessClaude, testutil.Program{testutil.Line(testutil.ClaudeMessage), testutil.Exit(2)}, failed("agent exited 2 without submitting a result"), []string{"assistant"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -221,9 +235,132 @@ func TestRunAgent(t *testing.T) {
 			id := e.provisioned(t, testutil.Spec(c.harness))
 			g.Expect(e.runAgent(t, id)).To(Equal(c.want))
 			g.Expect(output(t, e.st, id)).To(ConsistOf(c.output))
-			g.Expect(testutil.MustRun(t, e.st, id).Status).To(Equal(run.StatusRunning), "the workflow ends the run")
+			if c.want == succeeded {
+				g.Expect(testutil.MustRun(t, e.st, id)).To(And(HaveField("Status", run.StatusSucceeded), HaveField("Result.Answer", "ok")))
+			} else {
+				g.Expect(testutil.MustRun(t, e.st, id).Status).To(Equal(run.StatusRunning), "the workflow ends the run")
+			}
 		})
 	}
+}
+
+func TestRunAgentResult(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		prog   testutil.Program
+		want   Outcome
+		result *run.Result
+	}{
+		"failed": {submit(`{"status":"failed","summary":"No access."}`), failed("agent reported failure: No access."),
+			&run.Result{Status: "failed", Summary: "No access."}},
+		"needs input": {submit(`{"status":"needs_input","summary":"Which database?"}`), Outcome{run.StatusNeedsInput, "agent submitted its result"},
+			&run.Result{Status: "needs_input", Summary: "Which database?"}},
+		"the last submission counts": {slices.Concat(submit(`{"status":"failed","summary":"No access."}`), submit(answer)), succeeded,
+			&run.Result{Status: "succeeded", Summary: "Done.", Answer: "ok"}},
+		"crash afterwards": {append(submit(answer), testutil.Line(testutil.ClaudeMaxTurns), testutil.Exit(1)), succeeded,
+			&run.Result{Status: "succeeded", Summary: "Done.", Answer: "ok"}},
+		// The file can be written without submit-result.
+		"invalid":   {submit(`{"status":"succeeded","summary":"Done.","html":"<b>"}`), failed("agent submitted an invalid result: "), nil},
+		"too large": {submit(strings.Repeat(" ", run.MaxResultBytes) + answer), failed("agent submitted an invalid result: "), nil},
+		"no repository": {submit(`{"status":"succeeded","summary":"Done.","pull_request":{"number":1}}`),
+			failed("agent submitted an invalid result: pull_request is not possible, because this run has no repository"), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			e := newEnv(t)
+			e.agentRuns(c.prog)
+			id := e.provisioned(t, testutil.Spec(run.HarnessClaude))
+			got := e.runAgent(t, id)
+			g.Expect(got).To(And(HaveField("Status", c.want.Status), HaveField("Reason", HavePrefix(c.want.Reason))))
+			g.Expect(testutil.MustRun(t, e.st, id).Result).To(Equal(c.result))
+			g.Expect(e.do(t.Context(), e.a.Finish, nil, id, failed("timed out"))).To(Succeed())
+			if c.result != nil {
+				g.Expect(testutil.MustRun(t, e.st, id).Status).To(Equal(c.want.Status), "a result outlives a stop")
+			}
+		})
+	}
+}
+
+// The worker asks the real gateway, which asks a fake GitHub. The result is written without submit-result,
+// so nothing has checked it before.
+func TestRunAgentChecksPullRequest(t *testing.T) {
+	t.Parallel()
+	const draft = `{"state":"open","draft":true,"head":{"ref":"terrarium/%s/fix","sha":"abc123","repo":{"full_name":"octo/hello"}}}`
+	for name, c := range map[string]struct {
+		status int
+		pr     string
+		want   Outcome
+		retry  string // error of the attempt, which Temporal repeats
+	}{
+		"draft":   {200, draft, succeeded, ""},
+		"ready":   {200, strings.Replace(draft, "true", "false", 1), failed("agent submitted an invalid result: pull request #12: it is not a draft"), ""},
+		"missing": {404, "", failed("agent submitted an invalid result: pull request #12: it does not exist in this run's repository"), ""},
+		"down":    {502, "", Outcome{}, "pull request #12 could not be checked: GitHub answered 502"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			e := newEnv(t)
+			spec := testutil.Spec(run.HarnessClaude)
+			spec.Repo = "octo/hello"
+			var id uuid.UUID
+			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.status)
+				if c.pr != "" {
+					fmt.Fprintf(w, c.pr, id)
+				}
+			}))
+			defer github.Close()
+			token := filepath.Join(t.TempDir(), "token")
+			g.Expect(os.WriteFile(token, []byte("t"), 0o600)).To(Succeed())
+			gw := httptest.NewServer((&gateway.Gateway{Store: e.st, GitHubTokenFile: token, GitHubAPIBaseURL: github.URL, GitHubRepos: run.Repos{"octo/hello"}}).Handler())
+			defer gw.Close()
+			e.a.Gateway.URL = gw.URL
+			e.agentRuns(submit(`{"status":"succeeded","summary":"Done.","pull_request":{"number":12}}`))
+			id = e.provisioned(t, spec)
+
+			if c.retry != "" {
+				g.Expect(e.do(t.Context(), e.a.RunAgent, nil, id)).To(MatchError(ContainSubstring(c.retry)))
+				c.status, c.pr = 200, draft // GitHub is back
+				g.Expect(e.runAgent(t, id)).To(Equal(succeeded))
+			} else {
+				g.Expect(e.runAgent(t, id)).To(Equal(c.want))
+			}
+			if c.want.Status != run.StatusFailed {
+				g.Expect(testutil.MustRun(t, e.st, id).Result.PullRequest).To(Equal(&run.PullRequest{Number: 12, CheckedCommit: "abc123"}))
+			}
+		})
+	}
+}
+
+// The worker stored the result, but died before Temporal learned about it. The next attempt must not
+// depend on the sandbox.
+func TestRunAgentAfterTheResultWasStored(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t)
+	e.agentRuns(submit(`{"status":"failed","summary":"No access."}`))
+	id := e.provisioned(t, testutil.Spec(run.HarnessClaude))
+	first := e.runAgent(t, id)
+	stored := testutil.MustRun(t, e.st, id)
+	e.fleet.Lose(id)
+	g.Expect(e.runAgent(t, id)).To(Equal(first))
+	g.Expect(testutil.MustRun(t, e.st, id)).To(Equal(stored))
+}
+
+// A result submitted before the run is stopped counts, and the stop cannot interrupt its collection.
+func TestRunAgentStoppedAfterSubmitting(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t)
+	e.agentRuns(append(submit(answer), testutil.Line(testutil.ClaudeInit), testutil.WaitSignal(false)))
+	id := e.provisioned(t, testutil.Spec(run.HarnessClaude))
+	_, err := e.st.AddUsage(t.Context(), id, 1, 2, true)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(e.runAgent(t, id)).To(Equal(succeeded))
+	cmd, _ := e.fleet.Command(id, agentCommand)
+	g.Expect(cmd.Signals).To(Equal([]string{"TERM"}))
 }
 
 // A worker dies after storing some of the output and another one takes over. In the second case the
@@ -242,6 +379,7 @@ func TestRunAgentReattaches(t *testing.T) {
 			e.agentRuns(testutil.Program{
 				testutil.Line(testutil.ClaudeInit), testutil.Stderr("one\n"), testutil.Pause(), testutil.Pause(),
 				testutil.Line(testutil.ClaudeMessage), testutil.Stderr("two\n"), testutil.Line(testutil.ClaudeResult),
+				testutil.WriteFile(run.ResultPath, answer),
 			})
 			id := e.provisioned(t, testutil.Spec(run.HarnessClaude))
 			ctx, die := context.WithCancel(t.Context())
@@ -339,12 +477,12 @@ func TestFinishKeepsTheFirstOutcome(t *testing.T) {
 	g := NewWithT(t)
 	e := newEnv(t)
 	id := e.provisioned(t, testutil.Spec(run.HarnessClaude))
-	for _, o := range []Outcome{succeeded, succeeded, failed("late")} {
+	for _, o := range []Outcome{failed("boom"), failed("boom"), {run.StatusCancelled, "late"}} {
 		g.Expect(e.do(t.Context(), e.a.Finish, nil, id, o)).To(Succeed())
 	}
-	g.Expect(testutil.MustRun(t, e.st, id)).To(And(HaveField("Status", run.StatusSucceeded), HaveField("Error", "")))
+	g.Expect(testutil.MustRun(t, e.st, id)).To(And(HaveField("Status", run.StatusFailed), HaveField("Error", "boom")))
 	var last map[string]string
 	events := testutil.MustEvents(t, e.st, id)
 	g.Expect(json.Unmarshal(events[len(events)-1].Payload, &last)).To(Succeed())
-	g.Expect(last).To(Equal(map[string]string{"status": "succeeded", "message": "agent finished"}))
+	g.Expect(last).To(Equal(map[string]string{"status": "failed", "message": "boom"}))
 }

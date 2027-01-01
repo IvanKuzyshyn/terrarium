@@ -47,6 +47,9 @@ func TestArgv(t *testing.T) {
 	argv := Argv(spec, "-rf /")
 	g.Expect(argv).To(ContainElements("--max-turns", "5"), "claude argv")
 	g.Expect(argv[len(argv)-2:]).To(Equal([]string{"--", "-rf /"}), "claude argv")
+	g.Expect(argv).To(ContainElements("--append-system-prompt", resultReminder), "claude argv")
+	spec.Instructions = "Be brief."
+	g.Expect(Argv(spec, "hi")).To(ContainElement("Be brief.\n\n"+resultReminder), "the preset's instructions are kept")
 	spec.Harness = run.HarnessCodex
 	want := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--", "-rf /"}
 	g.Expect(Argv(spec, "-rf /")).To(Equal(want), "codex argv")
@@ -71,6 +74,7 @@ func TestCodexUsesAPIKeyPlaceholder(t *testing.T) {
 	g.Expect(string(files[1].Data)).To(And(
 		ContainSubstring(`base_url = "http://gateway:8080/openai"`),
 		ContainSubstring(`env_key = "OPENAI_API_KEY"`),
+		ContainSubstring(`developer_instructions = "`+resultReminder+`"`),
 		Not(ContainSubstring("requires_openai_auth")),
 	))
 }
@@ -102,31 +106,8 @@ func TestSetupFilesPublishGuide(t *testing.T) {
 			files = SetupFiles("sid", run.Spec{Harness: harness}, gw)
 			guide := string(files[0].Data)
 			g.Expect(files[0].Path).To(Equal(path), "without a repo")
-			g.Expect(guide).To(ContainSubstring(OutcomeMarker), "without a repo")
+			g.Expect(guide).To(ContainSubstring(run.ResultFormat), "without a repo")
 			g.Expect(guide).NotTo(ContainSubstring("/pulls"), "without a repo")
-		})
-	}
-}
-
-func TestReportedFailure(t *testing.T) {
-	cases := []struct {
-		reply, reason string
-		failed        bool
-	}{
-		{"Done.", "", false},
-		{"", "", false},
-		{"I could not reach it.\n\nTERRARIUM_OUTCOME: failed - wttr.in is not reachable\n", "wttr.in is not reachable", true},
-		{"TERRARIUM_OUTCOME: failed: denied", "denied", true},
-		{"Sorry.\nTERRARIUM_OUTCOME: failed", "no reason given", true},
-		// Only the last line counts: quoting the marker mid-reply is not a failure.
-		{"Use TERRARIUM_OUTCOME: failed when stuck.\nAll good.", "", false},
-	}
-	for _, c := range cases {
-		t.Run(c.reply, func(t *testing.T) {
-			g := NewWithT(t)
-			reason, failed := ReportedFailure(c.reply)
-			g.Expect(reason).To(Equal(c.reason))
-			g.Expect(failed).To(Equal(c.failed))
 		})
 	}
 }

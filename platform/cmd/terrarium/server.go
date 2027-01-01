@@ -59,7 +59,7 @@ func runServer(ctx context.Context) error {
 		Handler: (&api.Server{
 			Store: st, Catalog: cat, SessionKey: key, Workflows: orchestration.Runs{Client: tc},
 			LoginHosts: cfg.LoginAllowedHosts, Log: slog.Default(), EventPoll: 500 * time.Millisecond,
-			DenyNet: sandboxNet,
+			DenyNet: sandboxNet, Repos: cfg.GitHubRepos,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

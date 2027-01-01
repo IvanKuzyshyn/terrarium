@@ -1,6 +1,6 @@
 // Command credentials stores the credentials the gateway uses in the macOS keychain: the Anthropic
 // and OpenAI API keys and the GitHub token. It runs on the host, never in a container, because it
-// needs the keychain, the browser and gh.
+// needs the keychain.
 package main
 
 import (
@@ -38,7 +38,7 @@ func main() {
 		Long: "Pick what to configure. Everything is stored in the macOS keychain:\n" +
 			"  Anthropic  API key for Claude Code, as " + anthropicKeychain + "\n" +
 			"  OpenAI     API key for Codex (experimental, optional), as " + openaiKeychain + "\n" +
-			"  GitHub     the gh login's token or a pasted fine-grained token (optional), as " + githubKeychain + "\n" +
+			"  GitHub     fine-grained token for pushes and pull requests (optional), as " + githubKeychain + "\n" +
 			"Run on the host (mise run credentials); it needs a terminal and the macOS keychain.",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -122,42 +122,21 @@ func setupOpenAI() error {
 	return keychainSet(openaiKeychain, key)
 }
 
-// setupGitHub copies the gh login's token into the keychain; without gh it falls back to a pasted
-// fine-grained personal access token.
 func setupGitHub() error {
-	var token string
-	if _, err := exec.LookPath("gh"); err == nil {
-		if exec.Command("gh", "auth", "status", "--hostname", "github.com").Run() != nil {
-			if err := run(exec.Command("gh", "auth", "login", "--web", "--hostname", "github.com", "--git-protocol", "https")); err != nil {
-				return err
-			}
-		}
-		out, err := exec.Command("gh", "auth", "token", "--hostname", "github.com").Output()
-		if err != nil {
-			return fmt.Errorf("gh auth token: %w", err)
-		}
-		token = strings.TrimSpace(string(out))
-	} else {
-		fmt.Printf("gh is not installed. Create a fine-grained token with Contents and Pull requests\n"+
-			"read/write for the repositories agents may use: %s\n", githubPATURL)
-		_ = exec.Command("open", githubPATURL).Run()
-		var err error
-		if token, err = askSecret("Paste the GitHub token"); err != nil {
-			return err
-		}
+	fmt.Printf("Create a fine-grained token at %s\n"+
+		"  Repository access: only the repositories in TERRARIUM_GITHUB_REPOS\n"+
+		"  Permissions:       Contents and Pull requests, read and write; nothing else\n"+
+		"All users of this deployment act through this token.\n", githubPATURL)
+	token, err := askSecret("Paste the GitHub token")
+	if err != nil {
+		return err
 	}
-	if token == "" {
-		return errors.New("empty token")
+	// The gh login's token and classic tokens reach every repository of the user, and often allow
+	// changing workflows, which run with the repository's secrets.
+	if !strings.HasPrefix(token, "github_pat_") {
+		return errors.New("not a fine-grained GitHub token (expected github_pat_...)")
 	}
 	return keychainSet(githubKeychain, token)
-}
-
-func run(cmd *exec.Cmd) error {
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w", strings.Join(cmd.Args, " "), err)
-	}
-	return nil
 }
 
 func askSecret(title string) (string, error) {

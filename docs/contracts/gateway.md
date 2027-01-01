@@ -113,9 +113,8 @@ estimate. Usage parsing must never block or alter the stream.
 after them), Codex's trailing
 `*_call_output` input items. Earlier history was scanned when it was new. Normalize (lowercase,
 drop Unicode format characters, collapse whitespace) and match the rules in
-`internal/gateway/guard.go` (`override`, `prompt_leak`, `mode_switch`, `chat_markup`,
-`outcome_marker`). On a match record egress event `{decision, via: inference, reason: injection,
-rules, excerpt}`: `monitor` → `flagged`, request forwarded unchanged; `block` → `denied`, `403`
+`internal/gateway/guard.go` (`override`, `prompt_leak`, `mode_switch`, `chat_markup`).
+On a match record egress event `{decision, via: inference, reason: injection, rules, excerpt}`: `monitor` → `flagged`, request forwarded unchanged; `block` → `denied`, `403`
 `{"error":"request blocked by injection guard"}`. `off` skips the scan.
 The guard is a tripwire for naive payloads, not a boundary.
 
@@ -126,20 +125,43 @@ Sandboxes get `GIT_CONFIG_*` env rewriting `https://github.com/` to
 Only the run's `spec.repo` is reachable (case-insensitive, `.git` optional); upstream paths use
 the spec's spelling.
 
+The repository must also be in `TERRARIUM_GITHUB_REPOS`, a comma-separated list of `owner/name` without
+wildcards. The server reads the same list when a run is created; the gateway's check also covers runs from
+before the list changed. An empty list allows no repository, and an invalid entry stops both at startup.
+Otherwise → `403`, egress event `denied` reason `repository`. Public repositories are no exception: what an
+agent reads can carry instructions, and the gateway attaches the token to clones too.
+
 | Route | Upstream | Checks |
 |---|---|---|
 | `GET /github/{repo}.git/info/refs?service=git-upload-pack` | `https://github.com/{repo}.git/...` | only the `service` query parameter |
 | `POST /github/{repo}.git/git-upload-pack` | same | – |
 | `GET /github/{repo}.git/info/refs?service=git-receive-pack` | same | GitHub token required |
-| `POST /github/{repo}.git/git-receive-pack` | same | Every ref update is a branch (`refs/heads/*`) and not a delete. Existing branches (non-zero old id) may be updated; new branches (zero old id) must be `refs/heads/terrarium/<run-id>/*`. GitHub applies an update only if the old id matches, so a non-zero old id cannot create a branch. Encoded bodies `415` |
-| `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON `head` is a branch name of this repository (no `owner:` fork prefix) |
+| `POST /github/{repo}.git/git-receive-pack` | same | Every ref update creates or updates `refs/heads/terrarium/<run-id>/*`; no other branch, no tags, no deletes, no signed pushes. Encoded bodies `415` |
+| `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON with only `title`, `body`, `head`, `base` and `draft`, each at most once. `head` is a branch of this run, `draft` is `true`. The body is encoded again before it is sent |
+| `GET /github/check/pulls/{number}` | `https://api.github.com/repos/{repo}/pulls/{number}` | GitHub token required; see below |
 | anything else | – | `403`, egress event `denied` |
+
+So a run cannot merge, approve, comment on or close a pull request, mark it as ready, change its base, enable
+auto-merge, or use GraphQL. Creating a pull request refuses GitHub's other fields because `head_repo` takes
+the branch from a fork and `issue` turns an existing issue into the pull request. Of the sandbox's headers
+only those git needs are forwarded, so `X-HTTP-Method-Override` cannot change what a request does.
+
+**Checking a pull request.** The gateway asks GitHub and answers:
+
+| Answer | When |
+|---|---|
+| `200 {"commit":"<head sha>"}` | It is open and a draft, and its head is a `terrarium/<run-id>/` branch in this repository, not in a fork |
+| `422 {"error":"it is not a draft"}` | It is not, it does not exist, or there is no GitHub token |
+| `503 {"error":"GitHub's rate limit is reached"}` | GitHub does not answer within 15 seconds or answers anything but `200` and `404`, redirects included |
+
+`submit-result` asks when the agent submits, and the worker asks again at the end of the run with the same
+run secret ([api.md](api.md#results)).
 
 - No `Authorization` → `401` with `WWW-Authenticate: Basic` (git only sends credentials after a
   challenge).
 - Real credential: token string in `TERRARIUM_GITHUB_TOKEN_FILE`. git routes get
   `Basic base64("x-access-token:<token>")`, the API route `Bearer <token>`.
-- Without a token, fetches are forwarded unauthenticated (public repositories still clone);
+- Without a token, fetches are forwarded unauthenticated (listed public repositories still clone);
   pushes and PRs → `503`.
 - Pushes and PR creations are recorded as egress events `allowed` (`via: github`, with `refs` or
   `head`); fetches are not.

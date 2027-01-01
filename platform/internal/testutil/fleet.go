@@ -48,6 +48,7 @@ type Cmd struct {
 	Argv    []string
 	Signals []string
 
+	box      *Box
 	prog     Program
 	pc       int
 	stdout   []byte
@@ -204,6 +205,7 @@ const (
 	stepGate
 	stepWaitSignal
 	stepExit
+	stepFile
 )
 
 type step struct {
@@ -234,6 +236,9 @@ func Gate(ch <-chan struct{}) step { return step{kind: stepGate, gate: ch} }
 func WaitSignal(ignoreTerm bool) step { return step{kind: stepWaitSignal, ignoreTerm: ignoreTerm} }
 func Exit(code int) step              { return step{kind: stepExit, code: code} }
 
+// WriteFile writes a file into the sandbox.
+func WriteFile(path, data string) step { return step{kind: stepFile, stream: path, data: data} }
+
 // run advances until the program blocks or exits. consumePause lets one Pause through.
 func (c *Cmd) run(consumePause bool) {
 	for c.exitCode == nil {
@@ -260,6 +265,8 @@ func (c *Cmd) run(consumePause bool) {
 			default:
 				return
 			}
+		case stepFile:
+			c.box.Files[s.stream] = []byte(s.data)
 		case stepWaitSignal:
 			return
 		case stepExit:
@@ -332,6 +339,23 @@ func (c *Client) PutFile(ctx context.Context, path string, data []byte, _ fs.Fil
 	return nil
 }
 
+func (c *Client) GetFile(ctx context.Context, path string, limit int64) ([]byte, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	b, err := c.box(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, ok := b.Files[path]
+	if !ok {
+		return nil, sandboxclient.ErrNotFound
+	}
+	if int64(len(data)) > limit {
+		return nil, sandboxclient.ErrUnreadable
+	}
+	return data, nil
+}
+
 func (c *Client) StartCommand(ctx context.Context, req sandboxclient.CommandRequest) (sandboxclient.Command, error) {
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
@@ -346,7 +370,7 @@ func (c *Client) StartCommand(ctx context.Context, req sandboxclient.CommandRequ
 	if c.f.Program != nil {
 		prog = c.f.Program(c.id, req)
 	}
-	cmd := &Cmd{Argv: append([]string(nil), req.Argv...), prog: prog, started: time.Now()}
+	cmd := &Cmd{Argv: append([]string(nil), req.Argv...), box: b, prog: prog, started: time.Now()}
 	b.cmds[req.ID] = cmd
 	cmd.run(false)
 	return cmd.status(req.ID), nil

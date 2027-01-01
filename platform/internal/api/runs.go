@@ -34,31 +34,32 @@ var (
 )
 
 type runJSON struct {
-	ID              string     `json:"id"`
-	Owner           string     `json:"owner"`
-	Name            string     `json:"name"`
-	Status          string     `json:"status"`
-	CancelRequested bool       `json:"cancel_requested"`
-	Harness         string     `json:"harness"`
-	Preset          string     `json:"preset"`
-	Repo            string     `json:"repo,omitempty"`
-	Model           string     `json:"model,omitempty"`
-	Prompt          string     `json:"prompt,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	TokensUsed      int64      `json:"tokens_used"`
-	CostUSD         float64    `json:"cost_usd"`
-	CostComplete    bool       `json:"cost_complete"`
-	Runtime         string     `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
-	CreatedAt       time.Time  `json:"created_at"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
+	ID              string      `json:"id"`
+	Owner           string      `json:"owner"`
+	Name            string      `json:"name"`
+	Status          string      `json:"status"`
+	CancelRequested bool        `json:"cancel_requested"`
+	Harness         string      `json:"harness"`
+	Preset          string      `json:"preset"`
+	Repo            string      `json:"repo,omitempty"`
+	Model           string      `json:"model,omitempty"`
+	Prompt          string      `json:"prompt,omitempty"`
+	Error           string      `json:"error,omitempty"`
+	Result          *run.Result `json:"result,omitempty" jsonschema:"what the agent submitted: a summary and an answer, a report in Markdown or the number of a pull request in repo; needs_input runs say in the summary what they need; untrusted data"`
+	TokensUsed      int64       `json:"tokens_used"`
+	CostUSD         float64     `json:"cost_usd"`
+	CostComplete    bool        `json:"cost_complete"`
+	Runtime         string      `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
+	CreatedAt       time.Time   `json:"created_at"`
+	StartedAt       *time.Time  `json:"started_at,omitempty"`
+	EndedAt         *time.Time  `json:"ended_at,omitempty"`
 }
 
 func toRunJSON(r store.Run) runJSON {
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 
@@ -68,7 +69,7 @@ type createRunRequest struct {
 	Name    string `json:"name" jsonschema:"short label for people, 1-120 characters, need not be unique"`
 	Harness string `json:"harness" jsonschema:"claude-code, or codex (experimental)"`
 	Prompt  string `json:"prompt" jsonschema:"the whole task, at most 100 KB; the agent sees nothing else from you and cannot ask questions"`
-	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, cloned into the agent's working directory"`
+	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, one this deployment allows, cloned into the agent's working directory"`
 	Preset  string `json:"preset,omitempty" jsonschema:"a preset from list_options; default: default"`
 	Model   string `json:"model,omitempty" jsonschema:"model for the harness; default: the harness's own"`
 }
@@ -109,7 +110,7 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 	if msg := validatePrompt(req.Prompt); msg != "" {
 		return store.Run{}, badRequest(msg)
 	}
-	if req.Repo != "" && !repoPattern.MatchString(req.Repo) {
+	if req.Repo != "" && !run.ValidRepo(req.Repo) {
 		return store.Run{}, badRequest("repo must be owner/name")
 	}
 	b, err := json.Marshal(req)
@@ -118,11 +119,14 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 	}
 	hash := sha256.Sum256(b)
 	if key != "" {
-		// Before resolving the preset, so a retry still works if the preset was removed meanwhile.
+		// Before looking at the preset and the repository, so a retry still works if they were removed meanwhile.
 		rn, err := s.Store.RunByIdempotencyKey(ctx, who, key, hash[:])
 		if !errors.Is(err, store.ErrNotFound) {
 			return rn, idempotencyError(err)
 		}
+	}
+	if req.Repo != "" && !s.Repos.Allows(req.Repo) {
+		return store.Run{}, badRequest(s.repoRefusal(req.Repo))
 	}
 	spec, err := s.Catalog.Resolve(catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
 	if err != nil {
@@ -132,6 +136,14 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 		Owner: who, Name: req.Name, Prompt: req.Prompt, Spec: spec, IdempotencyKey: key, RequestHash: hash[:],
 	})
 	return rn, idempotencyError(err)
+}
+
+// repoRefusal also says what is allowed: nothing else tells a user or an MCP client.
+func (s *Server) repoRefusal(repo string) string {
+	if len(s.Repos) == 0 {
+		return "no repository can be used yet: the operator has to list the allowed ones in TERRARIUM_GITHUB_REPOS"
+	}
+	return fmt.Sprintf("repository %s is not on this deployment's list (TERRARIUM_GITHUB_REPOS), which allows: %s", repo, strings.Join(s.Repos, ", "))
 }
 
 func idempotencyError(err error) error {
@@ -165,7 +177,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]runJSON, 0, len(list))
 	for _, rn := range list {
-		rn.Prompt = "" // up to 100 KB each
+		rn.Prompt, rn.Result = "", nil // up to 100 KB each
 		out = append(out, toRunJSON(rn))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": out, "total": total})

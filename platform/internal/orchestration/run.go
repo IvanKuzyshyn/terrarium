@@ -105,7 +105,9 @@ func execute(ctx, always workflow.Context, id uuid.UUID, timeout time.Duration) 
 	var outcome Outcome
 	err = agent.Get(always, &outcome)
 	switch {
-	case interrupted && outcome.Status != run.StatusSucceeded:
+	case interrupted:
+		// If the agent had already submitted a result, RunAgent has ended the run with it and Finish
+		// changes nothing.
 		return stopped()
 	case err != nil:
 		return failed("running the agent failed: " + message(err))

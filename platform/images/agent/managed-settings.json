@@ -1,1 +1,4 @@
-{"permissions":{"deny":["WebFetch","WebSearch"]}}
+{
+  "permissions": { "deny": ["WebFetch", "WebSearch"] },
+  "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "/usr/local/bin/submit-result stop-hook" }] }] }
+}

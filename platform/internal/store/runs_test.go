@@ -368,3 +368,19 @@ func TestEventsKeepTextThatJSONBRejects(t *testing.T) {
 	g.Expect(events[1].Payload).To(MatchJSON(`{"event":{"nul":"a\ufffdb","cut":"\ufffd","escaped":"\\u0000","big":12345678901234567890}}`))
 	g.Expect(events[2].Payload).To(MatchJSON(`{"line":"a\ufffdb\ufffd"}`))
 }
+
+func TestFinishRun(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	st := testutil.NewStore(t)
+	id := createRun(t, st, run.StatusRunning)
+	g.Expect(mustRun(t, st, id).Result).To(BeNil())
+	first := run.Result{Status: run.StatusSucceeded, Summary: `</script> \u0000 "é"`, PullRequest: &run.PullRequest{Number: 12}}
+	for i, res := range []run.Result{first, {Status: run.StatusFailed, Summary: "late"}} {
+		changed, err := st.FinishRun(context.Background(), id, res, "why")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(changed).To(Equal(i == 0))
+		g.Expect(mustRun(t, st, id)).To(And(HaveField("Status", run.StatusSucceeded), HaveField("Result", &first), HaveField("Error", "")))
+	}
+	g.Expect(eventStatuses(t, st, id)).To(Equal([]string{"queued", "succeeded"}))
+}

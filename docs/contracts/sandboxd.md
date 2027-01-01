@@ -21,7 +21,7 @@
 |---|---|---|
 | `GET` | `/healthz` | `200 {"ok":true}`, no auth |
 | `PUT` | `/files?path=<abs>&mode=0644` | Write body to `path` (create parent dirs, atomic rename). `204` |
-| `GET` | `/files?path=<abs>` | File bytes, `404` if missing |
+| `GET` | `/files?path=<abs>` | File bytes, `404` if missing, `400` if it is not a regular file |
 | `POST` | `/commands` | Body `{"id":"...", "argv":["..."], "env":{"K":"V"}, "cwd":"/home/agent/work"}`. Starts the command in its own process group, stdin `/dev/null`, stdout → `.sandboxd/<id>.out`, stderr → `.sandboxd/<id>.err`. **Idempotent by `id`:** if `id` exists, return its current status and start nothing. `200 Command` |
 | `GET` | `/commands/{id}` | `200 Command`, `404` if unknown |
 | `GET` | `/commands/{id}/logs?stream=stdout\|stderr&offset=N` | Body: bytes from `offset`, at most 1 MiB. Headers `X-Next-Offset: <n>`, `X-Command-State: running\|exited`. `404` if unknown |
@@ -41,8 +41,27 @@ all output (the state is captured after the process's pipes are closed and logs 
 - Pinned `@anthropic-ai/claude-code@2.1.296` and `@openai/codex@0.162.1`.
 - `sandboxd` built from `platform/cmd/sandboxd` in a Go build stage (static).
 - User `agent` uid/gid 1000, `HOME=/home/agent`, workdir `/home/agent/work`, `ENTRYPOINT ["/usr/local/bin/sandboxd"]`.
-- `/etc/claude-code/managed-settings.json`: `{"permissions":{"deny":["WebFetch","WebSearch"]}}`
-  (defence in depth; the sandbox has no direct internet anyway).
+- `submit-result` built from `platform/cmd/submit-result` in the same stage.
+- `/etc/claude-code/managed-settings.json`: denies `WebFetch` and `WebSearch` (defence in depth; the
+  sandbox has no direct internet anyway) and sets the stop hook below. `/etc/codex/requirements.toml` sets
+  the same hook for Codex.
+
+## Submitting a result
+
+`submit-result` reads one JSON object from stdin; [api.md](api.md#results) lists its fields. It checks the
+object with `run.ParseResult` and then replaces `/home/agent/.terrarium/result.json` in one step. If
+something is wrong, it exits with status 1, names every problem it found and leaves an earlier result as it is.
+Unknown or repeated fields, invalid UTF-8 and control characters other than line breaks and tabs are refused.
+A pull request is also checked on GitHub through the gateway ([api.md](api.md#pull-requests)).
+
+After the agent has exited, the worker reads the file with `GET /files`, at most 256 KB of it, and applies
+the same checks. The command is only a convenience for the agent, which can write the file itself.
+
+The agent learns about the command in three ways, none of which changes the user's prompt:
+- the format, in `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`;
+- a reminder in the system prompt (`--append-system-prompt`, `developer_instructions`);
+- a stop hook, `submit-result stop-hook`: if the agent wants to finish without a result, it is sent back
+  once with the format. Claude Code prints this message, so the timeline shows it; Codex does not.
 
 ## How the worker runs it
 

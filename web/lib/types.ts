@@ -10,6 +10,16 @@ export type Harness = "claude-code" | "codex";
 
 export const HARNESSES: Harness[] = ["claude-code", "codex"];
 
+// What the agent submitted. Its texts are untrusted: render them as text, never as HTML or Markdown.
+export interface RunResult {
+  status: RunStatus;
+  summary: string;
+  answer?: string;
+  report?: string;
+  // checked_commit: the head commit when the platform checked it; missing for runs from before it did.
+  pull_request?: { number: number; checked_commit?: string };
+}
+
 export interface Run {
   id: string;
   owner: string;
@@ -22,6 +32,7 @@ export interface Run {
   model?: string;
   prompt?: string;
   error?: string;
+  result?: RunResult;
   tokens_used: number;
   cost_usd: number;
   cost_complete: boolean;

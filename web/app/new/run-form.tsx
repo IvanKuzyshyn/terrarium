@@ -67,7 +67,7 @@ export function RunForm({ presets }: { presets: string[] }) {
             ))}
           </select>
         </Field>
-        <Field label="Repository (optional)" hint="A GitHub repository to clone.">
+        <Field label="Repository (optional)" hint="A GitHub repository to clone. The operator lists the allowed ones in TERRARIUM_GITHUB_REPOS.">
           <input name="repo" autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="owner/name" className={CONTROL} />
         </Field>
         <Field label="Model (optional)" hint="Empty: the harness default.">

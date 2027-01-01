@@ -1,12 +1,15 @@
-# Sandbox image: Claude Code, Codex and sandboxd. Build context: platform/. The harness versions
+# Sandbox image: Claude Code, Codex, sandboxd and submit-result. Build context: platform/. The harness versions
 # come from mise.toml: `mise run image-agent`.
 
-FROM golang:1.27-bookworm AS sandboxd
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY internal/sandboxclient internal/sandboxclient
+COPY internal/pullrequest internal/pullrequest
+COPY internal/run internal/run
 COPY cmd/sandboxd cmd/sandboxd
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/sandboxd ./cmd/sandboxd
+COPY cmd/submit-result cmd/submit-result
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/ ./cmd/sandboxd ./cmd/submit-result
 
 FROM node:24-bookworm-slim
 
@@ -44,7 +47,8 @@ RUN userdel --remove node \
  && install -d -o agent -g agent /home/agent/work
 
 COPY images/agent/managed-settings.json /etc/claude-code/managed-settings.json
-COPY --from=sandboxd /out/sandboxd /usr/local/bin/sandboxd
+COPY images/agent/codex-requirements.toml /etc/codex/requirements.toml
+COPY --from=build /out/ /usr/local/bin/
 
 USER agent
 ENV HOME=/home/agent
