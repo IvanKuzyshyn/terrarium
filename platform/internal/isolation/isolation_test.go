@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	. "github.com/onsi/gomega"
 	"go.temporal.io/sdk/testsuite"
+	"golang.org/x/sync/errgroup"
 
 	"terrarium/internal/catalog"
 	"terrarium/internal/config"
@@ -316,10 +317,21 @@ func testProcessLimit(t *testing.T, a, b *box, pids int64) {
 
 	for range 5 {
 		b.run(t, startThirty...) // the other sandbox is not affected
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		g.Expect(a.api.Health(ctx)).To(Succeed(), "sandboxd during the fork bomb")
-		cancel()
-		time.Sleep(time.Second)
+		// Requests in parallel make sandboxd need threads, and it aborts if it cannot get one.
+		var requests errgroup.Group
+		for range 8 {
+			requests.Go(func() error {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+					if _, _, _, err := a.api.Logs(ctx, bomb, "stdout", 0); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		g.Expect(requests.Wait()).To(Succeed(), "sandboxd during the fork bomb")
 	}
 	g.Expect(a.api.Signal(t.Context(), bomb, "KILL")).To(Succeed())
 	g.Eventually(func() int { _, _, code := a.try(t, startThirty...); return code }, "30s", "1s").Should(BeZero(), "the sandbox works again")
