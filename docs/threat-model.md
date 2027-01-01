@@ -70,7 +70,7 @@ flags naive payloads; it is not a boundary.
 |---|---|---|
 | Nothing to steal in the sandbox (placeholders only) | Demonstrated | Real key searched for in a live Claude Code sandbox (`docker inspect`, process environments, home volume, root filesystem), all container logs and a full database dump: 0 matches |
 | Default-deny egress | Demonstrated | Agent asked to `curl https://example.com`: CONNECT `403`, recorded as egress event `denied`; with `--noproxy`: DNS fails |
-| Egress decisions visible to the engineer | Demonstrated | `GET /runs/{id}/events?kind=egress` (verified live). The web UI shows them again after #33. Codex's plugins and apps, which call chatgpt.com, are switched off so real attempts stand out |
+| Egress decisions visible to the engineer | Demonstrated | `GET /runs/{id}/events?kind=egress` (verified live). The web UI lists them per run. Codex's plugins and apps, which call chatgpt.com, are switched off so real attempts stand out |
 | Per-run token budget and step cap | Demonstrated (unit + integration tests) | Gateway `429` after budget; the worker stops the agent and the run is `failed`; Claude `--max-turns` |
 | Agent cannot widen its own permissions | Demonstrated | Spec frozen at creation; gateway and worker read only the frozen spec |
 | Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the agent fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
