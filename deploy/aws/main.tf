@@ -52,6 +52,22 @@ variable "settings" {
   }
 }
 
+variable "idle_minutes" {
+  description = "The instance stops after this time without runs and without an open Session Manager session."
+  type        = number
+  default     = 30
+  validation {
+    # A missed backup starts within 16 minutes after the stack is up. After 120, idle.sh stops the instance anyway.
+    condition     = var.idle_minutes >= 20 && var.idle_minutes <= 120 && floor(var.idle_minutes) == var.idle_minutes
+    error_message = "Use a whole number from 20 to 120."
+  }
+}
+
+variable "alert_email" {
+  description = "AWS sends the budget alerts here."
+  type        = string
+}
+
 variable "deletion_protection" {
   description = "Set to false, and apply, before `terraform destroy`. Until then AWS refuses to delete the instance and buckets that are not empty. The data volume has a protection of its own."
   type        = bool

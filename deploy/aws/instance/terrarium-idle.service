@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop the instance if Terrarium is not used
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/run/terrarium/settings
+# A check that hangs would prevent the next ones.
+TimeoutStartSec=2min
+ExecStart=/opt/terrarium/deploy/aws/instance/idle.sh

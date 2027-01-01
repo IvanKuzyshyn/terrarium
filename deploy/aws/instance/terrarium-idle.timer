@@ -1,0 +1,8 @@
+[Unit]
+Description=Stop the instance if Terrarium is not used
+
+[Timer]
+OnCalendar=minutely
+
+[Install]
+WantedBy=timers.target

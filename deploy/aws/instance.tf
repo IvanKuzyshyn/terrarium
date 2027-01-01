@@ -15,6 +15,8 @@ resource "aws_instance" "terrarium" {
   vpc_security_group_ids  = [aws_security_group.terrarium.id]
   iam_instance_profile    = aws_iam_instance_profile.instance.name
   disable_api_termination = var.deletion_protection
+  # instance/idle.sh shuts the instance down. `terminate` would delete it.
+  instance_initiated_shutdown_behavior = "stop"
 
   user_data = join("\n", [
     "#!/bin/bash",
@@ -64,6 +66,7 @@ resource "aws_ssm_parameter" "settings" {
     TERRARIUM_SERVER_ROLE       = aws_iam_role.snapshots["server"].arn
     TERRARIUM_DATA_VOLUME       = aws_ebs_volume.data.id
     TERRARIUM_BACKUP_BUCKET     = aws_s3_bucket.backups.bucket
+    TERRARIUM_IDLE_MINUTES      = var.idle_minutes
     TERRARIUM_COMPOSE_OVERRIDE  = "deploy/aws/instance/compose.yaml"
   }) : "${name}='${value}'"])
 }

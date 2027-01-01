@@ -3,9 +3,8 @@
 `deploy/aws` runs the stack of `deploy/compose.yaml` on one EC2 instance, with gVisor. Nothing can connect to
 the instance from the internet: you reach it through AWS Session Manager.
 
-> **Not verified on AWS yet** ([#40](https://github.com/IvanKuzyshyn/terrarium/issues/40)). Also still missing:
-> the automatic stop with a budget alert ([#39](https://github.com/IvanKuzyshyn/terrarium/issues/39)), so you have
-> to stop the instance yourself.
+> **Not verified on AWS yet** ([#40](https://github.com/IvanKuzyshyn/terrarium/issues/40)), and that includes the
+> automatic stop. Until then, check in the EC2 console that the instance has stopped.
 
 ## Cost
 
@@ -19,9 +18,11 @@ US dollars per month in `eu-north-1`, without tax and model usage:
 | Data volume, 10 GB gp3, also while stopped | $0.0836 per GB | 0.84 | 0.84 | 0.84 |
 | Snapshots in S3, for 10 GB | $0.023 per GB | 0.23 | 0.23 | 0.23 |
 | Backups in S3, for 10 GB | $0.023 per GB | 0.23 | 0.23 | 0.23 |
+| Budget with email alerts | $0 | 0 | 0 | 0 |
 | **Total** | | **108.74** | **29.74** | **50.27** |
 
-**Always on costs about twice the budget of $50 to 60.** That budget pays for 318 to 388 hours.
+**Always on costs about twice the budget of $50 to 60.** That budget pays for 318 to 388 hours. The instance
+[stops itself](#operate) when nobody uses it; the 30 minutes until then cost $0.07 each time.
 
 - On top: more than 100 GB a month of traffic to the internet, and CPU bursts. Above an average of 40% of its
   CPU the instance costs up to $0.096 more per hour.
@@ -29,11 +30,23 @@ US dollars per month in `eu-north-1`, without tax and model usage:
 - Prices are from AWS's public price lists, published on 2026-12-29 (EC2, EBS, NAT) and 2026-12-14 (addresses,
   S3) and read on 2027-01-01. The same on the price pages:
   [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/),
-  [VPC](https://aws.amazon.com/vpc/pricing/), [S3](https://aws.amazon.com/s3/pricing/).
+  [VPC](https://aws.amazon.com/vpc/pricing/), [S3](https://aws.amazon.com/s3/pricing/),
+  [Budgets](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/).
+
+**Budget alerts.** AWS sends an email when the account has cost $40 and $50 in a month, and when it forecasts more than
+$50. Change the amount in `budget.tf`.
+
+- **An alert stops nothing.** AWS keeps running and charging.
+- **It comes late.** AWS updates the numbers up to three times a day, and usage is billed with a delay. An instance that is always on
+  costs $3.42 a day, so it takes about three days from $40 to $50.
+- The forecast needs about five weeks of data, so it does not work in the first month.
+- The budget covers the whole account, not only Terrarium. A filter by the tag `Project` would work only after you activate the
+  tag in the billing console, and would miss costs that have no tag. An account only for Terrarium is best.
+- Credits lower the costs that the budget sees. While they last, no alert comes.
 
 ## Deploy
 
-You need an AWS account with a login that may create networks, instances, roles, buckets and parameters, the
+You need an AWS account with a login that may create networks, instances, roles, buckets, parameters and budgets, the
 [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) version 2 with its
 [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html),
 and Terraform, which `mise install` provides.
@@ -59,13 +72,15 @@ put_key github-token
 ```hcl
 # A commit on main, in full: git rev-parse origin/main
 revision = "..."
+# For the budget alerts.
+alert_email = "you@example.com"
 # Any setting from docs/operations.md, such as TERRARIUM_MAX_RUNS. Never a key.
 settings = {
   TERRARIUM_GITHUB_REPOS = "octocat/Hello-World,expressjs/cors"
 }
 ```
 
-`region` and `instance_type` (arm64 only) can be set too.
+`region`, `instance_type` (arm64 only) and `idle_minutes` can be set too.
 
 **3. Create it.** To restore a backup into this deployment, skip step 5: see [Restore](#restore).
 
@@ -104,15 +119,43 @@ aws ssm start-session --target "$(terraform output -raw instance_id)" \
 
 ## Operate
 
-**Stop and start.** A stopped instance costs only its storage. After a start, the stack is back in a few minutes.
+**Start.** This starts the stopped instance, waits until Terrarium is up and prints the date of the last backup and the
+command for the web UI. It needs the directory with the Terraform state. If the instance is just stopping, AWS refuses: try again after a minute.
+
+```bash
+./start-instance.sh
+```
+
+**Automatic stop.** The instance shuts itself down after 30 minutes without use (`idle_minutes`, 20 to 120). A stopped instance
+costs only its storage. Every minute it checks:
+
+| | |
+|---|---|
+| A run is queued or running, or the snapshot of an ended run is being made | In use |
+| A Session Manager session is open: a shell, or a tunnel to the web UI or API | In use |
+| A backup is running | Not in use, but the stop waits for it |
+| The stack is starting, its start keeps failing, or the database does not answer | Cannot tell: stops after 2 hours without use |
+
+- **The time starts when the stack is up**, so a missed backup is made first.
+- **To repair a failing start**, open a shell: the instance stays on while it is open. Session Manager closes a session after 20
+  minutes without input, unless you change that in its preferences. If the instance has stopped, start it again; you have two hours to log in.
+- **An open tunnel counts as use**, also if nobody opens the web UI. Close it when you are done.
+- **A run that hangs does not keep the instance on.** If no run was created, started or ended for an hour beyond the time limit of the last one,
+  the remaining ones no longer count.
+- **A run started in the last moment**, between the check and the shutdown, is not lost if it was still queued: it starts after the next
+  start. If it was running already, it fails with `sandbox lost`. This takes a tunnel opened in that same second.
+- **If the first boot could not download the repository**, the instance stops after 2 hours, but once started again it does not stop
+  itself. Replace it, as described below, instead of starting it.
+- To keep the instance on, run `sudo systemctl stop terrarium-idle.timer` on it. This lasts until the next start of the instance or of
+  `terrarium.service`.
+- `journalctl -u terrarium-idle -g stopping` shows when and why it stopped. To stop it yourself, from your machine:
 
 ```bash
 aws ec2 stop-instances --instance-ids "$(terraform output -raw instance_id)"
-aws ec2 start-instances --instance-ids "$(terraform output -raw instance_id)"
 ```
 
 **Upgrade, or change a setting or key.** Change `revision` or `settings` and run `terraform apply`, or run
-`put_key` again. Then, on the instance:
+`put_key` again. If the instance is off, start it. Otherwise, on the instance:
 
 ```bash
 sudo systemctl restart terrarium
@@ -308,5 +351,5 @@ Ubuntu's and Debian's signed packages. Sandboxes get out only through the gatewa
 is blocked. Terrarium deletes snapshots after 30 days, but only while the instance runs; a lifecycle rule
 deletes them after 31 days in any case.
 
-**Terraform state** is a local file, `deploy/aws/terraform.tfstate`. It holds no keys, but ids of your account and your
-settings. Git ignores it. Keep a copy: without it Terraform cannot change or delete the deployment.
+**Terraform state** is a local file, `deploy/aws/terraform.tfstate`. It holds no keys, but ids of your account, your
+settings and the address for alerts. Git ignores it. Keep a copy: without it Terraform cannot change or delete the deployment.
