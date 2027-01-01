@@ -5,6 +5,9 @@
 .env
 .env.*
 
+# Developer's own settings, such as TERRARIUM_SANDBOX_RUNTIME
+mise.local.toml
+
 # Go
 platform/bin/
 
