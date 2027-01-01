@@ -8,7 +8,7 @@ import { LiveDuration, LocalTime } from "@/components/live";
 import { RelTime } from "@/components/rel-time";
 import { RunStatusDot } from "@/components/status-dot";
 import { shortId } from "@/lib/format";
-import type { Run } from "@/lib/types";
+import { isUnsafeRuntime, type Run } from "@/lib/types";
 
 interface Props {
   runs: Run[];
@@ -75,6 +75,7 @@ export function RunsTable({ runs, open, hrefFor, activeId }: Props) {
                 </td>
                 <td className="px-3 py-2.5 align-middle">
                   <RunStatusDot run={r} />
+                  <UnsafeRuntime run={r} />
                 </td>
                 <td className="max-w-0 px-3 py-2.5 align-middle">
                   <RunName r={r} href={hrefFor(r.id)} onClick={(e) => onLink(e, r.id)} />
@@ -113,6 +114,7 @@ export function RunsTable({ runs, open, hrefFor, activeId }: Props) {
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
               <RunStatusDot run={r} />
+              <UnsafeRuntime run={r} />
               <Meta>
                 <LocalTime iso={r.created_at} /> · <RelTime iso={r.created_at} />
               </Meta>
@@ -145,6 +147,18 @@ function RunName({ r, href, onClick }: { r: Run; href: string; onClick: (e: Mous
         </div>
       )}
     </div>
+  );
+}
+
+function UnsafeRuntime({ run }: { run: Run }) {
+  if (!isUnsafeRuntime(run)) return null;
+  return (
+    <span
+      title={`The sandbox was a plain container (${run.runtime}), not gVisor.`}
+      className="block w-max rounded border border-amber-500/40 bg-amber-500/10 px-1.5 text-[11px] leading-4 whitespace-nowrap text-amber-200"
+    >
+      Unsafe runtime
+    </span>
   );
 }
 

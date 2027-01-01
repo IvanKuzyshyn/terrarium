@@ -102,7 +102,7 @@ function addUsage(r) {
 }
 
 // A prompt with the word "slow" runs ten times longer; one with "fail" ends with a failure the agent
-// reports itself.
+// reports itself; one with "unsafe" runs in a plain container.
 function simulate(r) {
   const fails = /\bfail\b/.test(r.prompt);
   const stepMs = /\bslow\b/.test(r.prompt) ? STEP_MS * 10 : STEP_MS;
@@ -121,6 +121,7 @@ function simulate(r) {
   setTimeout(() => {
     if (hasEnded(r)) return;
     setStatus(r, "running", "creating sandbox");
+    r.runtime = /\bunsafe\b/.test(r.prompt) ? "runc" : "runsc";
     if (r.repo) emit(r, "system", { message: `cloning ${r.repo}` });
     setTimeout(next, stepMs);
   }, 1500);
@@ -304,6 +305,7 @@ function seedPast(i) {
     return;
   }
   setStatus(r, "running", "creating sandbox", at(1000));
+  r.runtime = i % 7 === 3 ? "runc" : "runsc";
   const failure = i % 6 === 5 ? FAILURES[i % FAILURES.length] : "";
   const steps = stepsOf(r);
   for (const step of failure ? steps.slice(0, 1 + (i % 4)) : steps) {

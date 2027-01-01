@@ -32,7 +32,7 @@ built from the repository, branch and pull request number.
 The mock (`mock/server.mjs`, no dependencies) implements the API contract in memory, including SSE,
 and simulates runs with Claude- and Codex-shaped events and a blocked request. Log in with any user
 name; `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
-longer run, one with `fail` a failed run.
+longer run, one with `fail` a failed run, one with `unsafe` a run marked as using the unsafe runtime.
 
 ```sh
 npm install
