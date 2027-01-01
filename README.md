@@ -173,6 +173,17 @@ orphan cleanup, lost start or cancel), the gateway (key swap, route allowlist, b
 accounting, CONNECT allowlist, GitHub repository and branch checks), sandboxd and the API (auth,
 ownership, idempotency, SSE). It needs Postgres but no Temporal server.
 
+```bash
+mise run test-isolation
+```
+
+This attacks real sandboxes of the running stack, under gVisor and in plain containers: container
+hardening, connections to the host, the cloud metadata address, the stack's services and the internet, the
+egress proxy, the `sandboxd` token and the process limit. Nothing is skipped, so it fails where gVisor is
+missing (Docker Desktop). It takes about a minute. Meanwhile the worker is stopped, so runs wait, and the host
+listens on ports 18080 and 18081. Its own runs stay in the list as `isolation test`. CI runs it on every pull
+request.
+
 ## What was built vs reused
 
 | Built | Reused |
