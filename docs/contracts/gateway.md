@@ -169,6 +169,9 @@ run secret ([api.md](api.md#results)).
   `Basic base64("x-access-token:<token>")`, the API route `Bearer <token>`.
 - Without a token, fetches are forwarded unauthenticated (listed public repositories still clone);
   pushes and PRs → `503`.
+- Clones lack the contents of old file versions, so git also fetches during a run, by object id. Each
+  such fetch is two requests to GitHub. If one is refused or GitHub is down, the git command fails; it does not
+  answer from what it has.
 - Pushes and PR creations are recorded as egress events `allowed` (`via: github`, with `refs` or
   `head`); fetches are not.
 

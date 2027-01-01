@@ -40,10 +40,11 @@ jobs:
   temporal:
     runs-on: ubuntu-latest
     env:
-      # The gateway starts only if these are set. The tests send nothing to a model or to GitHub.
+      # The gateway starts only if these are set. The tests send nothing to a model, and only clone from GitHub.
       TERRARIUM_ANTHROPIC_API_KEY: ""
       TERRARIUM_OPENAI_API_KEY: ""
       TERRARIUM_GITHUB_TOKEN: ""
+      TERRARIUM_GITHUB_REPOS: octocat/Hello-World
     steps:
       - uses: actions/checkout@v7
       # The worker derives secrets from this key; `mise run up` creates it on a developer machine.
