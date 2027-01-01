@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -168,13 +169,14 @@ func TestStoreBacked(t *testing.T) {
 		secret, id := insertRun(t, st, run.HarnessClaude, run.StatusRunning, 1000, 0, "example.test")
 		resp, _, _ := connect(t, e.proxy.URL, "CONNECT", "github.com:443", basic(secret), "")
 		g.Expect(resp.StatusCode).To(Equal(403), "denied host")
-		resp, c, br := connect(t, e.proxy.URL, "CONNECT", "example.test:443", basic(secret), "ping")
+		hello := string(clientHello(t, &tls.Config{ServerName: "example.test"}))
+		resp, c, br := connect(t, e.proxy.URL, "CONNECT", "example.test:443", basic(secret), hello)
 		g.Expect(resp.StatusCode).To(Equal(200), "allowed host")
-		buf := make([]byte, 4)
+		buf := make([]byte, len(hello))
 		c.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, err := io.ReadFull(br, buf)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(string(buf)).To(Equal("ping"))
+		g.Expect(string(buf)).To(Equal(hello))
 		evs := egressEvents(t, st, id)
 		g.Expect(evs).To(HaveLen(2))
 		g.Expect(evs[0]).To(And(
