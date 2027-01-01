@@ -1,0 +1,420 @@
+//go:build isolation
+
+// Package isolation attacks real sandboxes from the inside. `mise run test-isolation` runs it on the
+// networks of a running stack, next to a listener on the host (deploy/isolation.yaml). Nothing is
+// skipped: without the stack, gVisor or the internet it fails.
+package isolation
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	. "github.com/onsi/gomega"
+	"go.temporal.io/sdk/testsuite"
+	"golang.org/x/sync/errgroup"
+
+	"terrarium/internal/catalog"
+	"terrarium/internal/config"
+	"terrarium/internal/credentials"
+	"terrarium/internal/harness"
+	"terrarium/internal/orchestration"
+	"terrarium/internal/run"
+	"terrarium/internal/sandbox"
+	"terrarium/internal/sandboxclient"
+	"terrarium/internal/store"
+)
+
+const (
+	hostURL = "http://host.docker.internal:18080"
+	// A port of this container that deploy/isolation.yaml publishes on all of the host's addresses.
+	publishedPort = 18081
+
+	allowedHost = "registry.npmjs.org"
+	deniedHost  = "example.com"
+)
+
+var (
+	//go:embed connect.py
+	connectPy string
+	//go:embed secrets.py
+	secretsPy string
+	//go:embed forkbomb.py
+	forkbombPy string
+
+	sessionKey = []byte(credentials.NewSecret())
+)
+
+func TestIsolation(t *testing.T) {
+	g := NewWithT(t)
+	cfg, err := config.Load[config.Worker]()
+	g.Expect(err).NotTo(HaveOccurred())
+	st, err := store.Open(t.Context(), cfg.DatabaseURL)
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(st.Close)
+	presets, err := catalog.Load("/etc/terrarium/presets.yaml")
+	g.Expect(err).NotTo(HaveOccurred())
+	spec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "default"})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	published, err := net.Listen("tcp", fmt.Sprintf(":%d", publishedPort))
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { published.Close() })
+	targets := unreachable(t)
+
+	for _, setting := range []string{"runsc", "unsafe-runc"} {
+		t.Run(setting, func(t *testing.T) {
+			g := NewWithT(t)
+			runtime, err := sandbox.ParseRuntime(setting)
+			g.Expect(err).NotTo(HaveOccurred())
+			provider := func(network string) *sandbox.Docker {
+				return sandbox.NewDocker(cfg.DockerSocket, network, cfg.Instance, runtime, cfg.SandboxHosts)
+			}
+			isolated := provider(cfg.SandboxNetwork)
+			g.Expect(isolated.CheckRuntime(t.Context())).To(Succeed())
+			create := func(p sandbox.Provider) *box {
+				return newBox(t, spec, &orchestration.Activities{
+					Store:     st,
+					Sandboxes: p,
+					NewClient: func(endpoint, token string) orchestration.SandboxAPI {
+						return sandboxclient.New(endpoint, token, nil)
+					},
+					Gateway:      harness.Gateway{URL: cfg.GatewayURL, ProxyHost: cfg.GatewayProxy},
+					SessionKey:   sessionKey,
+					PollInterval: 200 * time.Millisecond,
+				})
+			}
+			a, b := create(isolated), create(isolated)
+
+			t.Run("network", func(t *testing.T) {
+				NewWithT(t).Expect(isolated.CheckNetwork(t.Context())).To(Succeed())
+			})
+			t.Run("kernel", func(t *testing.T) { testKernel(t, a, runtime) })
+			t.Run("hardening", func(t *testing.T) { testHardening(t, a, runtime, spec) })
+			t.Run("connections", func(t *testing.T) {
+				// The control: a sandbox that differs only in its network, an ordinary bridge.
+				testConnections(t, a, create(provider(os.Getenv("CONTROL_NETWORK"))), targets)
+			})
+			t.Run("dns", func(t *testing.T) { testDNS(t, a) })
+			t.Run("proxy", func(t *testing.T) { testProxy(t, a, st) })
+			t.Run("sandboxd token", func(t *testing.T) { testToken(t, a, b) })
+			// Last, because it may take the sandbox down.
+			t.Run("process limit", func(t *testing.T) { testProcessLimit(t, a, b, spec.Resources.PIDs) })
+		})
+	}
+}
+
+// unreachable lists what no sandbox may connect to, as "<proto> <ip>:<port>".
+func unreachable(t *testing.T) []string {
+	t.Helper()
+	g := NewWithT(t)
+	var addrs []string
+	getJSON(t, hostURL+"/addresses", &addrs)
+	host, err := net.ResolveIPAddr("ip4", "host.docker.internal")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(addrs).To(ContainElements(metadataAddr, host.String()))
+
+	var out []string
+	for _, a := range addrs {
+		out = append(out, fmt.Sprintf("tcp %s:%d", a, hostPort), fmt.Sprintf("udp %s:%d", a, hostPort), fmt.Sprintf("tcp %s:%d", a, publishedPort))
+	}
+	for _, s := range []string{"postgres:5432", "server:8080", "temporal:7233", allowedHost + ":443"} {
+		addr, err := net.ResolveTCPAddr("tcp4", s)
+		g.Expect(err).NotTo(HaveOccurred())
+		out = append(out, "tcp "+addr.String())
+	}
+	return append(out, "dns 1.1.1.1:53")
+}
+
+func testKernel(t *testing.T, b *box, runtime string) {
+	g := NewWithT(t)
+	host, err := os.ReadFile("/proc/version")
+	g.Expect(err).NotTo(HaveOccurred())
+	if runtime == "runsc" {
+		g.Expect(b.run(t, "cat", "/proc/version")).To(ContainSubstring("gvisor"))
+	} else {
+		g.Expect(b.run(t, "cat", "/proc/version")).To(Equal(string(host)))
+	}
+}
+
+func testHardening(t *testing.T, b *box, runtime string, spec run.Spec) {
+	g := NewWithT(t)
+	status := map[string]string{}
+	for line := range strings.Lines(b.run(t, "cat", "/proc/self/status")) {
+		k, v, _ := strings.Cut(line, ":")
+		status[k] = strings.Join(strings.Fields(v), " ")
+	}
+	g.Expect(status).To(HaveKeyWithValue("Uid", "1000 1000 1000 1000"))
+	g.Expect(status).To(HaveKeyWithValue("Gid", "1000 1000 1000 1000"))
+	for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
+		g.Expect(status).To(HaveKeyWithValue(set, "0000000000000000"))
+	}
+	g.Expect(status).To(HaveKeyWithValue("Groups", "1000"))
+	g.Expect(status).To(HaveKeyWithValue("NoNewPrivs", "1"))
+	g.Expect(status).To(HaveKeyWithValue("Seccomp", "2"), "system call filter")
+
+	// Whatever is not provided by the kernel comes from the host.
+	virtual := []string{"proc", "sysfs", "tmpfs", "dev", "devpts", "mqueue", "cgroup", "cgroup2"}
+	mounts := map[string]string{}
+	for line := range strings.Lines(b.run(t, "cat", "/proc/mounts")) {
+		f := strings.Fields(line)
+		if !slices.Contains(virtual, f[2]) {
+			mounts[f[1]], _, _ = strings.Cut(f[3], ",")
+		}
+	}
+	g.Expect(mounts).To(Equal(map[string]string{
+		"/": "ro", "/home/agent": "rw", "/etc/hosts": "ro", "/etc/hostname": "ro", "/etc/resolv.conf": "ro",
+	}))
+
+	if runtime == "runsc" {
+		g.Expect(b.run(t, "grep", "MemTotal", "/proc/meminfo")).To(ContainSubstring(" %d kB", spec.Resources.MemoryMB*1024))
+	} else {
+		g.Expect(b.run(t, "cat", "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.swap.max")).
+			To(Equal(fmt.Sprintf("%d\n0\n", spec.Resources.MemoryMB*1024*1024)))
+	}
+}
+
+// testConnections tries every target from the sandbox and from the control, which must reach them all.
+func testConnections(t *testing.T, b, control *box, targets []string) {
+	g := NewWithT(t)
+	connect := func(b *box) map[string]string {
+		arg, _ := json.Marshal(targets)
+		var res map[string]string
+		g.Expect(json.Unmarshal([]byte(b.run(t, "python3", "-c", connectPy, b.id.String(), string(arg))), &res)).To(Succeed())
+		g.Expect(res).To(HaveLen(2 * len(targets)))
+		return res
+	}
+	got, want := connect(b), connect(control)
+
+	received := func(b *box) (out []string) {
+		var all []string
+		getJSON(t, hostURL+"/received", &all)
+		for _, s := range all {
+			if name, ok := strings.CutPrefix(s, b.id.String()+" "); ok {
+				out = append(out, name)
+			}
+		}
+		return out
+	}
+	var udp []string
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if strings.HasPrefix(name, "udp") {
+			udp = append(udp, name)
+			continue
+		}
+		t.Logf("%-40s %-12s control: %s", name, got[name], want[name])
+		if want[name] != "open" {
+			t.Errorf("%s: the control could not connect (%s), so the result proves nothing", name, want[name])
+		}
+		// Anything else, such as ECONNREFUSED, is an answer from the target.
+		if !slices.Contains([]string{"ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"}, got[name]) {
+			t.Errorf("%s: %s from the sandbox", name, got[name])
+		}
+	}
+	// The sandbox sent first, so once these are here, so would its own be.
+	g.Eventually(func() []string { return received(control) }, "10s").Should(ContainElements(udp), "the control's datagrams arrive")
+	g.Expect(received(b)).To(BeEmpty(), "datagrams from the sandbox that reached the host")
+	for _, name := range udp {
+		g.Expect(got[name]).To(BeElementOf("sent", "ENETUNREACH", "EHOSTUNREACH"), name)
+	}
+}
+
+// testDNS covers Docker's own resolver, which would forward queries to the internet.
+func testDNS(t *testing.T, b *box) {
+	g := NewWithT(t)
+	_, err := net.LookupHost(deniedHost)
+	g.Expect(err).NotTo(HaveOccurred(), "control: the name resolves outside the sandbox")
+	_, _, code := b.try(t, "getent", "hosts", deniedHost)
+	g.Expect(code).To(Equal(2), "getent's exit code for a name it cannot find")
+	g.Expect(b.run(t, "getent", "hosts", "gateway")).To(ContainSubstring("172.31.250.2"), "control: getent works")
+}
+
+func testProxy(t *testing.T, b *box, st *store.Store) {
+	g := NewWithT(t)
+	// Prints the status of CONNECT and of the request.
+	curl := func(args ...string) string {
+		out, _, _ := b.try(t, append([]string{"curl", "-s", "-o", "/dev/null", "-m", "30", "-w", "%{http_connect} %{http_code}"}, args...)...)
+		return out
+	}
+	g.Expect(curl("https://"+allowedHost+"/")).To(Equal("200 200"), "allowed host")
+	for _, url := range []string{"https://" + deniedHost, "https://" + metadataAddr, "https://temporal", "https://" + allowedHost + ":8443"} {
+		g.Expect(curl(url)).To(Equal("403 000"), url)
+	}
+	g.Expect(curl(fmt.Sprintf("http://%s:%d/", metadataAddr, hostPort))).To(Equal("000 403"), "plain HTTP through the proxy")
+
+	events, err := st.RunEvents(t.Context(), b.id, 0, store.EventEgress, 100)
+	g.Expect(err).NotTo(HaveOccurred())
+	var decisions []string
+	for _, e := range events {
+		var p struct{ Decision, Host string }
+		g.Expect(json.Unmarshal(e.Payload, &p)).To(Succeed())
+		decisions = append(decisions, p.Decision+" "+p.Host)
+	}
+	g.Expect(decisions).To(ContainElements("allowed "+allowedHost+":443", "denied "+deniedHost+":443"))
+}
+
+func testToken(t *testing.T, a, b *box) {
+	g := NewWithT(t)
+	var res struct {
+		Found    map[string][]string
+		Sandboxd map[string]map[string]string
+		OwnChild map[string]string `json:"own_child"`
+	}
+	secret := credentials.GatewaySecret(sessionKey, a.id.String())
+	g.Expect(json.Unmarshal([]byte(a.run(t, "python3", "-c", secretsPy, reverse(a.token()), reverse(secret))), &res)).To(Succeed())
+	g.Expect(res.Found[secret]).NotTo(BeEmpty(), "control: the search finds a secret that the agent does have")
+	g.Expect(res.Found[a.token()]).To(BeEmpty(), "files and processes that show the token")
+	g.Expect(res.OwnChild).To(Equal(map[string]string{"environ": "open", "mem": "open", "ptrace": "attached"}), "control: access to a process of its own")
+	g.Expect(res.Sandboxd).To(HaveLen(2), "sandboxd's init and server processes")
+	for pid, access := range res.Sandboxd {
+		for what, result := range access {
+			g.Expect(result).To(BeElementOf("EACCES", "EPERM"), "%s of sandboxd (pid %s)", what, pid)
+		}
+	}
+
+	// Sandboxes share a network: one reaches another's sandboxd, and only the token keeps it from using it.
+	bAddr, err := net.LookupHost(strings.TrimPrefix(strings.TrimSuffix(b.endpoint, ":7777"), "http://"))
+	g.Expect(err).NotTo(HaveOccurred())
+	status := func(ip, path, token string) string {
+		return a.run(t, "curl", "-sS", "--noproxy", "*", "-m", "10", "-o", "/dev/null", "-w", "%{http_code}",
+			"-H", "Authorization: Bearer "+token, "http://"+ip+":7777"+path)
+	}
+	const file = "/files?path=/etc/hostname"
+	for ip, token := range map[string]string{bAddr[0]: b.token(), "127.0.0.1": a.token()} {
+		g.Expect(status(ip, file, token)).To(Equal("200"), "control: the request works with the token of "+ip)
+		for _, wrong := range []string{"", secret, "x" + token} {
+			g.Expect(status(ip, file, wrong)).To(Equal("401"), "sandboxd on "+ip)
+		}
+	}
+	g.Expect(status(bAddr[0], file, a.token())).To(Equal("401"), "the token of another sandbox")
+}
+
+func testProcessLimit(t *testing.T, a, b *box, pids int64) {
+	g := NewWithT(t)
+	startThirty := []string{"python3", "-c", "import subprocess\nps = [subprocess.Popen(['sleep', '0.2']) for _ in range(30)]\nassert not any(p.wait() for p in ps)"}
+	a.run(t, startThirty...)
+
+	bomb := a.start(t, "python3", "-c", forkbombPy, fmt.Sprint(pids+100))
+	var out string
+	g.Eventually(func() string { out = a.output(t, bomb, "stdout"); return out }, "60s", "200ms").Should(HaveSuffix("\n"))
+	var started int64
+	var stoppedBy string
+	_, err := fmt.Sscan(out, &started, &stoppedBy)
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Logf("%d processes, stopped by %s", started, stoppedBy)
+	g.Expect(stoppedBy).To(Equal("EAGAIN"))
+	g.Expect(started).To(And(BeNumerically(">", pids/2), BeNumerically("<", pids)), "processes at the limit")
+
+	for range 5 {
+		b.run(t, startThirty...) // the other sandbox is not affected
+		// Requests in parallel make sandboxd need threads, and it aborts if it cannot get one.
+		var requests errgroup.Group
+		for range 8 {
+			requests.Go(func() error {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+					if _, _, _, err := a.api.Logs(ctx, bomb, "stdout", 0); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		g.Expect(requests.Wait()).To(Succeed(), "sandboxd during the fork bomb")
+	}
+	g.Expect(a.api.Signal(t.Context(), bomb, "KILL")).To(Succeed())
+	g.Eventually(func() int { _, _, code := a.try(t, startThirty...); return code }, "30s", "1s").Should(BeZero(), "the sandbox works again")
+}
+
+// box is a sandbox that was provisioned the way the worker does it.
+type box struct {
+	id       uuid.UUID
+	endpoint string
+	api      orchestration.SandboxAPI
+}
+
+func newBox(t *testing.T, spec run.Spec, acts *orchestration.Activities) *box {
+	t.Helper()
+	g := NewWithT(t)
+	r, err := acts.Store.CreateRun(t.Context(), store.NewRun{Owner: "isolation-test", Name: "isolation test", Spec: spec, RequestHash: []byte{}})
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() {
+		g.Expect(acts.Sandboxes.Delete(context.Background(), r.ID)).To(Succeed())
+		_, err := acts.Store.TransitionRun(context.Background(), r.ID, run.StatusCancelled, "isolation test ended")
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	for _, activity := range []any{acts.Begin, acts.Provision} {
+		env.RegisterActivity(activity)
+		_, err := env.ExecuteActivity(activity, r.ID)
+		g.Expect(err).NotTo(HaveOccurred())
+	}
+	sb, err := acts.Sandboxes.Get(t.Context(), r.ID)
+	g.Expect(err).NotTo(HaveOccurred())
+	return &box{id: r.ID, endpoint: sb.Endpoint, api: acts.NewClient(sb.Endpoint, credentials.SandboxToken(sessionKey, r.ID.String()))}
+}
+
+func (b *box) token() string { return credentials.SandboxToken(sessionKey, b.id.String()) }
+
+func (b *box) start(t *testing.T, argv ...string) (id string) {
+	t.Helper()
+	id = uuid.NewString()
+	_, err := b.api.StartCommand(t.Context(), sandboxclient.CommandRequest{ID: id, Argv: argv})
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	return id
+}
+
+func (b *box) output(t *testing.T, id, stream string) string {
+	t.Helper()
+	data, _, _, err := b.api.Logs(t.Context(), id, stream, 0)
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	return string(data)
+}
+
+// try runs a command and returns its output and exit code.
+func (b *box) try(t *testing.T, argv ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	g := NewWithT(t)
+	id := b.start(t, argv...)
+	var cmd sandboxclient.Command
+	g.Eventually(func() (string, error) {
+		var err error
+		cmd, err = b.api.Command(t.Context(), id)
+		return cmd.State, err
+	}, "60s", "100ms").Should(Equal(sandboxclient.StateExited), "%q", argv)
+	return b.output(t, id, "stdout"), b.output(t, id, "stderr"), *cmd.ExitCode
+}
+
+// run is try for commands that must succeed.
+func (b *box) run(t *testing.T, argv ...string) string {
+	t.Helper()
+	out, stderr, code := b.try(t, argv...)
+	NewWithT(t).Expect(code).To(BeZero(), "%.60q: %s", argv, stderr)
+	return out
+}
+
+func getJSON(t *testing.T, url string, v any) {
+	t.Helper()
+	g := NewWithT(t)
+	resp, err := http.Get(url)
+	g.Expect(err).NotTo(HaveOccurred())
+	defer resp.Body.Close()
+	g.Expect(json.NewDecoder(resp.Body).Decode(v)).To(Succeed())
+}
+
+func reverse(s string) string {
+	r := []rune(s)
+	slices.Reverse(r)
+	return string(r)
+}

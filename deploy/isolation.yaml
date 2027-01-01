@@ -1,0 +1,35 @@
+# Isolation tests (platform/internal/isolation), added to compose.yaml by `mise run test-isolation`.
+
+x-tests: &tests
+  build:
+    context: ../platform
+    dockerfile: ../deploy/Dockerfile
+    target: isolation
+  image: terrarium-isolation:local
+
+services:
+  # Where the worker runs: on both networks, with the Docker socket.
+  isolation:
+    <<: *tests
+    user: root
+    environment:
+      DATABASE_URL: postgres://terrarium:terrarium@postgres:5432/terrarium?sslmode=disable
+      CONTROL_NETWORK: ${COMPOSE_PROJECT_NAME}_default
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, sandbox]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    # On all addresses, unlike the stack's own ports, so that only the network keeps sandboxes away.
+    ports: ["18081:18081"]
+    depends_on: { isolation-host: { condition: service_healthy } }
+
+  # The host as a target: listens on all its addresses and adds the metadata address to them.
+  isolation-host:
+    <<: *tests
+    entrypoint: ["/isolation.test", "host"]
+    network_mode: host
+    privileged: true
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:18080/addresses"]
+      interval: 1s
+      retries: 30

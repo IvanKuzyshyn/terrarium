@@ -8,6 +8,7 @@ build:
 
 vet:
 	go vet ./...
+	go vet -tags isolation ./internal/isolation
 
 # Needs Postgres for the store-backed tests: `mise run test` starts it and sets the URL.
 test:

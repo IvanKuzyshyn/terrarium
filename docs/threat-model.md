@@ -56,7 +56,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Worker | `/healthz` only | It joins the sandbox network to reach sandboxd and serves nothing else |
 | Postgres, web UI, Docker socket | No | Not on the sandbox network |
 | Temporal API and UI | No | Not on the sandbox network, published on 127.0.0.1 only; the gateway's proxy refuses them (`403`, verified from a live sandbox). They have no authentication, so the network is the only control |
-| Ports of the host, published container ports included, and the metadata address | No | The sandbox network is a macvlan network without a parent interface, so the host is not on it. The worker refuses to start on any other kind. Verified from live sandboxes, plain and gVisor (`docs/drills.md`) |
+| Ports of the host, published container ports included, and the metadata address | No | The sandbox network is a macvlan network without a parent interface, so the host is not on it. The worker refuses to start on any other kind. Tested from sandboxes, plain and gVisor, on every pull request (`mise run test-isolation`) |
 | Host filesystem | No | No host mounts; read-only root; home is a per-run volume |
 
 ## 3. Threats and controls
@@ -89,7 +89,7 @@ flags naive payloads; it is not a boundary.
 | Use the placeholder elsewhere | Placeholder only works against the gateway, which is only reachable from the sandbox network, only while the run is running | Demonstrated (`403` for unknown and ended runs in gateway tests) |
 | Make the gateway call other endpoints with the real key | Exact method+path allowlist, encoded paths rejected | Demonstrated (gateway tests) |
 | Send own credentials, or pick the billed organization or project, through the gateway | Credential and account headers from the sandbox are dropped | Demonstrated (gateway tests) |
-| Steal the sandboxd token to drive another sandbox | The token is derived from the session key and not stored. It is unset from sandboxd's env, `/proc/1/environ` unreadable, children don't inherit it | Demonstrated (sandboxd tests). Residual: visible to operators via `docker inspect` |
+| Steal the sandboxd token to drive another sandbox | The token is derived from the session key and not stored. It is unset from sandboxd's env, `/proc/1/environ` unreadable, children don't inherit it | Demonstrated (sandboxd tests; isolation tests search a sandbox for it and try to open and trace `sandboxd`). Residual: visible to operators via `docker inspect` |
 | Read real keys from logs | Gateway logs header names only | Demonstrated (log grep: 0 matches) |
 | Read part of a key from an upstream error | The gateway replaces upstream `401` bodies; OpenAI's quotes part of the key | Demonstrated (gateway tests) |
 | Log in as someone else | Login is by name only (no password); `POST /login` answers only for hosts in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`) and the ports bind to 127.0.0.1 | **Residual.** Anyone with access to the machine can act as any user. Exposing the UI to other hosts needs real authentication first |
@@ -117,11 +117,11 @@ flags naive payloads; it is not a boundary.
 
 | Risk | Control | Status |
 |---|---|---|
-| `npm install` / `pip install` runs attacker code | It runs inside the same sandbox boundary: non-root, no capabilities, read-only root, no host mounts, egress allowlist | Demonstrated (container hardening checked with `docker inspect`) |
+| `npm install` / `pip install` runs attacker code | It runs inside the same sandbox boundary: non-root, no capabilities, read-only root, no host mounts, egress allowlist | Demonstrated (isolation tests, from inside the sandbox) |
 | Typosquatted or malicious package | Design: internal registry mirror with allowlisted packages, lockfile-only installs | Design |
 | Container escape via kernel bug | gVisor by default: the sandbox talks to its userspace kernel, not to the host's. The worker refuses to start if Docker's `runsc` is missing or does not identify itself as gVisor. Plain containers need `TERRARIUM_SANDBOX_RUNTIME=unsafe-runc`, which only the operator can set; each run records its runtime and the web UI marks unsafe ones. On macOS the stack runs in a VM that sees no files of the Mac | Demonstrated (live, `docs/drills.md`). Residual: gVisor is not a hardware boundary, an escape into the macOS VM reaches services on the Mac's 127.0.0.1, and with the unsafe setting the kernel is shared. Design: Kata/Firecracker microVM per sandbox in the real setup |
 | Agent-written code with vulnerabilities or backdoors | The gateway refuses merging, approving, marking a PR as ready and pushes to other branches; agents have no push credentials | Demonstrated (tests + live). Recommended on GitHub: branch protection with required review and CI. Design: SAST on agent PRs |
-| Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
+| Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (isolation tests and live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
 
 ### 3.5 Runaway spend
 
