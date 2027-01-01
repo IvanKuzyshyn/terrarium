@@ -1,5 +1,5 @@
 # Terrarium developer setup. One-time: `mise trust && mise install`; then `mise tasks` lists the
-# commands below. Not managed by mise: Docker Desktop and the macOS keychain (credentials).
+# commands below. Not managed by mise: Docker, Lima and the macOS keychain (credentials).
 
 [env]
 # Harness versions baked into the sandbox image (image-agent).
@@ -46,6 +46,7 @@ TERRARIUM_GITHUB_TOKEN="$(security find-generic-password -a "$USER" -s terrarium
   $compose up -d --build --force-recreate --no-deps --wait gateway
 TERRARIUM_GIT_USER_NAME="$(git config --global user.name || true)" \
 TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
+TERRARIUM_SESSION_KEY="$(cat ~/.terrarium/session.key)" \
 TERRARIUM_WEB_SECRET="$(cat ~/.terrarium/web.secret)" \
   $compose up -d --build --wait postgres temporal temporal-ui server worker web || {
     # Compose only reports that a container is unhealthy. The worker says why it refuses to start.
@@ -82,6 +83,29 @@ run = "docker compose -f deploy/compose.yaml up -d --wait postgres"
 [tasks.image-agent]
 description = "Build the sandbox image with the pinned Claude Code and Codex versions"
 run = "make -C platform image-agent"
+
+# ---- Linux VM with gVisor (macOS) ----------------------------------------------------------
+
+[tasks.vm-create]
+description = "Create the Linux VM with gVisor, or start it if it exists, and use it in this checkout"
+run = '''
+set -eu
+limactl list -q | grep -qx terrarium || limactl create --tty=false --name=terrarium deploy/lima.yaml
+# With a network extension on the Mac, such as Tailscale, the system's resolver breaks the processes
+# Lima starts later: they spin in fork() and Lima hangs. Go's own resolver avoids it.
+GODEBUG=netdns=go limactl start --tty=false terrarium
+# Only this checkout's tasks use the VM; the global Docker context stays as it is.
+mise set --file mise.local.toml DOCKER_HOST="unix://$(limactl list --format json terrarium | jq -r .dir)/sock/docker.sock"
+'''
+
+[tasks.vm-delete]
+description = "Delete the Linux VM and everything in it"
+confirm = "Delete the VM and its Docker volumes? All users, runs and their history are lost."
+run = '''
+set -eu
+limactl delete --force terrarium
+mise unset --file mise.local.toml DOCKER_HOST
+'''
 
 # ---- Credentials ---------------------------------------------------------------------------
 

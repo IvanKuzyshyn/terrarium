@@ -45,9 +45,7 @@ services:
       <<: *cp-env
       # Login is by user name only, so it is served only to these hosts (comma-separated).
       TERRARIUM_LOGIN_ALLOWED_HOSTS: ${TERRARIUM_LOGIN_ALLOWED_HOSTS:-localhost}
-    secrets: [session_key]
-    volumes:
-      - ../platform/config:/etc/terrarium:ro
+    secrets: [{ source: session_key, uid: "65532", mode: 0400 }]
     ports: ["127.0.0.1:8080:8080"]
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
@@ -60,8 +58,6 @@ services:
     command: ["gateway"]
     restart: unless-stopped
     secrets: [anthropic_api_key, openai_api_key, github_token]
-    volumes:
-      - ../platform/config/pricing.yaml:/etc/terrarium/pricing.yaml:ro
     networks:
       default: {}
       # Written into every sandbox's hosts file (TERRARIUM_SANDBOX_HOSTS).
@@ -176,7 +172,9 @@ services:
 secrets:
   session_key:
     # Derives user API tokens and each run's gateway and sandboxd secrets; created once by `mise run up`.
-    file: ${HOME}/.terrarium/session.key
+    # Not a `file`: that is a bind mount, which keeps the owner and mode 0600 of the host user, so the
+    # server cannot read it on Linux, and which a Docker daemon in a VM cannot find.
+    environment: TERRARIUM_SESSION_KEY
   # `mise run up` fills these from the macOS keychain; they are never written to disk in the repo.
   # Empty: requests for that provider are refused with an error naming the key.
   anthropic_api_key:

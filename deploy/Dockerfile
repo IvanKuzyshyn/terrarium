@@ -10,4 +10,6 @@ RUN CGO_ENABLED=0 go build -trimpath -o /terrarium ./cmd/terrarium
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /terrarium /terrarium
+# Not mounted at run time: a Docker daemon in a VM does not see the repository.
+COPY config /etc/terrarium
 ENTRYPOINT ["/terrarium"]
