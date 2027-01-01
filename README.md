@@ -23,10 +23,10 @@ The research behind this project was influenced by
 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox),
 [Google AX](https://github.com/google/ax), and [Omnigent](https://github.com/omnigent-ai/omnigent).
 
-> **The web UI and MCP do not work at the moment.** Runs have replaced sessions in the server. The web
+> **The web UI does not work at the moment.** Runs have replaced sessions in the server. The web
 > UI still expects sessions until [#33](https://github.com/IvanKuzyshyn/terrarium/issues/33); you can
-> log in and copy your token, but not start or view runs. MCP returns in
-> [#34](https://github.com/IvanKuzyshyn/terrarium/issues/34). Use the HTTP API until then.
+> log in and copy your token, but not start or view runs. Use the HTTP API or
+> [MCP](docs/contracts/mcp.md) until then.
 
 ## Architecture
 
@@ -37,7 +37,7 @@ your own API key, and the real credentials never enter a sandbox.
 
 - Design: `docs/decisions/0001-run-first-platform.md` (the earlier plan is in `docs/plan/`)
 - Threat model (demonstrated vs design-only controls): `docs/threat-model.md`
-- Contracts: `docs/contracts/` (API, sandboxd, gateway)
+- Contracts: `docs/contracts/` (API, MCP, sandboxd, gateway)
 
 ```mermaid
 flowchart LR

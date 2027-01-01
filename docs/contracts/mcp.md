@@ -1,0 +1,46 @@
+# MCP contract (v1)
+
+The server offers the run operations of the [HTTP API](api.md) as MCP tools, so another agent (Claude
+Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/internal/api/mcp.go`.
+
+- Endpoint: `POST http://127.0.0.1:8080/mcp`, Streamable HTTP, stateless (no `Mcp-Session-Id`), JSON
+  responses. Same process and port as the HTTP API.
+- Auth: `Authorization: Bearer <user token>` from `POST /login`; missing or unknown → `401`. Runs started
+  over MCP belong to that user.
+- Requests from the sandbox network → `403`, as for the HTTP API. Request bodies are limited to 200 KB.
+- The tools call the same functions as the HTTP handlers, so validation, limits, idempotency and ownership
+  are the same: everyone can read every run, only its owner can cancel it. Caller mistakes come back as
+  tool errors (`isError: true`) with the message, internal failures as "internal error".
+- When a client disconnects, its call stops. The run itself goes on.
+
+## Tools
+
+| Tool | Input | Output |
+|---|---|---|
+| `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`) |
+| `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
+| `get_run` | `id` | Result |
+| `list_runs` | `status[]`?, `limit`? (1–50, default 20), `offset`? | `{runs[], total}`, newest first, without `prompt` |
+| `wait_for_run` | `id`, `timeout_seconds`? (1–50, default 30) | Result, as soon as the run has ended. At the timeout: its current state with `timed_out: true`; call again to go on waiting |
+| `get_run_events` | `id`, `after`?, `kind`?, `limit`? (1–50, default 20) | `{events[], next_after, has_more}`, oldest first. `payload` is the event's JSON as a string |
+| `cancel_run` | `id` | Result |
+
+A Result is the `Run` of the HTTP API plus `final_message`, the agent's last message, once the run has
+ended. If the run did not succeed, that can be an intermediate message.
+
+The wait is at most 50 seconds because common MCP clients give up on a call after 60.
+
+Long text is cut and ends with `... [cut, N bytes in total]`: `final_message` at 20,000 bytes, `error` at
+2000 (200 in lists), `prompt` at 1000, each event payload at 2000. A page of events holds at most 20,000
+bytes of payload. The HTTP API returns everything in full.
+
+Agent output is untrusted. The tool descriptions say so, but a client can still be influenced by it.
+
+## Client setup
+
+```bash
+export TERRARIUM_TOKEN="$(curl -s http://127.0.0.1:8080/login -d '{"name":"<your name>"}' | jq -r .token)"
+claude mcp add --transport http --scope user terrarium http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $TERRARIUM_TOKEN"
+codex mcp add terrarium --url http://127.0.0.1:8080/mcp --bearer-token-env-var TERRARIUM_TOKEN
+```

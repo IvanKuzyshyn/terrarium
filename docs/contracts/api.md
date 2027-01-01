@@ -9,8 +9,8 @@ status.
 the user's token from `POST /login`. Missing or unknown token → `401`. Every user can list and read
 every run; only its owner (the user who created it) can cancel it, anyone else → `403`.
 
-The web UI and MCP do not work with this API yet: the UI still calls the removed session endpoints
-until #33, and MCP tools return in #34.
+The web UI does not work with this API yet: it still calls the removed session endpoints until #33. The
+same operations are available as MCP tools: [mcp.md](mcp.md).
 
 ## Endpoints
 
