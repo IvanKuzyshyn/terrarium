@@ -8,6 +8,14 @@ x-control-plane: &control-plane
   environment: &cp-env
     DATABASE_URL: postgres://terrarium:terrarium@postgres:5432/terrarium?sslmode=disable
 
+# Temporal takes separate connection settings, not a URL. The defaults are the bundled Postgres;
+# override them to use another server.
+x-temporal-db:
+  host: &temporal-db-host ${TERRARIUM_TEMPORAL_DB_HOST:-postgres}
+  port: &temporal-db-port ${TERRARIUM_TEMPORAL_DB_PORT:-5432}
+  user: &temporal-db-user ${TERRARIUM_TEMPORAL_DB_USER:-terrarium}
+  password: &temporal-db-password ${TERRARIUM_TEMPORAL_DB_PASSWORD:-terrarium}
+
 services:
   postgres:
     image: postgres:16
@@ -67,6 +75,79 @@ services:
       - ../platform/config/pricing.yaml:/etc/terrarium/pricing.yaml:ro
     networks: [default, sandbox]
     depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "/terrarium", "healthcheck", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      retries: 30
+
+  # Creates and upgrades Temporal's databases. Runs on every `up`, before the server, because
+  # Postgres init scripts would skip volumes that already exist and never upgrade the schema.
+  # Keep the version equal to `temporal` and upgrade one minor version at a time.
+  temporal-schema:
+    image: temporalio/admin-tools:1.33.0
+    environment:
+      SQL_PLUGIN: postgres12
+      SQL_HOST: *temporal-db-host
+      SQL_PORT: *temporal-db-port
+      SQL_USER: *temporal-db-user
+      SQL_PASSWORD: *temporal-db-password
+    command:
+      - sh
+      - -euc
+      - |
+        setup() {
+          temporal-sql-tool --db "$$1" create
+          temporal-sql-tool --db "$$1" setup-schema -v 0.0
+          temporal-sql-tool --db "$$1" update-schema -d "/etc/temporal/schema/postgresql/v12/$$2/versioned"
+        }
+        setup temporal temporal
+        setup temporal_visibility visibility
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+    profiles: [tools]
+
+  # Has no authentication, so it must never join the sandbox network.
+  temporal:
+    image: temporalio/server:1.33.0
+    restart: unless-stopped
+    environment:
+      DB: postgres12
+      POSTGRES_SEEDS: *temporal-db-host
+      DB_PORT: *temporal-db-port
+      POSTGRES_USER: *temporal-db-user
+      POSTGRES_PWD: *temporal-db-password
+      BIND_ON_IP: 0.0.0.0
+      # The server refuses to start without this file, and the image has none; empty means defaults.
+      DYNAMIC_CONFIG_FILE_PATH: /dev/null
+      # Cannot be changed once the database exists.
+      NUM_HISTORY_SHARDS: 4
+      # Each of Temporal's four services opens its own pools; the defaults (20 and 10) add up to
+      # more than the 100 connections Postgres allows.
+      SQL_MAX_CONNS: 10
+      SQL_MAX_IDLE_CONNS: 10
+      SQL_VIS_MAX_CONNS: 5
+      SQL_VIS_MAX_IDLE_CONNS: 5
+    ports: ["127.0.0.1:7233:7233"]
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "7233"]
+      interval: 2s
+      retries: 30
+
+  temporal-ui:
+    image: temporalio/ui:2.61.0
+    restart: unless-stopped
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports: ["127.0.0.1:8233:8080"]
+    depends_on: { temporal: { condition: service_healthy } }
+
+  worker:
+    <<: *control-plane
+    command: ["worker"]
+    restart: unless-stopped
+    # Restarted with Temporal so the namespace and startup checks also run against a changed database.
+    depends_on: { temporal: { condition: service_healthy, restart: true } }
     healthcheck:
       test: ["CMD", "/terrarium", "healthcheck", "http://127.0.0.1:8080/healthz"]
       interval: 2s
