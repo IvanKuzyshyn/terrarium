@@ -46,6 +46,7 @@ TERRARIUM_GITHUB_TOKEN="$(security find-generic-password -a "$USER" -s terrarium
   $compose up -d --build --force-recreate --no-deps --wait gateway
 TERRARIUM_GIT_USER_NAME="$(git config --global user.name || true)" \
 TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
+TERRARIUM_SESSION_KEY="$(cat ~/.terrarium/session.key)" \
 TERRARIUM_WEB_SECRET="$(cat ~/.terrarium/web.secret)" \
   $compose up -d --build --wait postgres temporal temporal-ui server worker web || {
     # Compose only reports that a container is unhealthy. The worker says why it refuses to start.
