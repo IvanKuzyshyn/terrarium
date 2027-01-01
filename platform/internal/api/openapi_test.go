@@ -2,8 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -11,7 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// The spec must be valid and describe exactly the REST routes the server registers.
+// The spec must be valid and, like the table in docs/contracts/api.md, describe exactly the REST routes the
+// server registers.
 func TestOpenAPISpecCoversRoutes(t *testing.T) {
 	g := NewWithT(t)
 	doc, err := openapi3.NewLoader().LoadFromData(openapiSpec)
@@ -19,15 +25,24 @@ func TestOpenAPISpecCoversRoutes(t *testing.T) {
 	g.Expect(doc.Validate(context.Background())).To(Succeed(), "invalid spec")
 	var documented []string
 	for path, item := range doc.Paths.Map() {
-		for method := range item.Operations() {
-			documented = append(documented, strings.ToUpper(method)+" "+path)
+		for method, op := range item.Operations() {
+			documented = append(documented, fmt.Sprintf("%s %s public=%t", method, path, op.Security != nil))
 		}
 	}
-	var served []string
+	var served, patterns []string
 	for _, rt := range (&Server{}).restRoutes() {
-		served = append(served, rt.pattern)
+		served = append(served, fmt.Sprintf("%s public=%t", rt.pattern, rt.public))
+		patterns = append(patterns, rt.pattern)
 	}
 	g.Expect(served).To(ConsistOf(documented), "served routes must match the routes in openapi.yaml")
+
+	contract, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "contracts", "api.md"))
+	g.Expect(err).NotTo(HaveOccurred())
+	var table []string
+	for _, row := range regexp.MustCompile("(?m)^\\| `([A-Z]+)` \\| `(/[^`]*)`").FindAllStringSubmatch(string(contract), -1) {
+		table = append(table, row[1]+" "+row[2])
+	}
+	g.Expect(patterns).To(ConsistOf(table), "served routes must match the table in docs/contracts/api.md")
 }
 
 // Every route that is not on this list must refuse a request without a token, and so must /mcp and
@@ -52,4 +67,34 @@ func TestOnlyTheseRoutesArePublic(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(method, strings.NewReplacer("{", "", "}", "").Replace(path), nil))
 		g.Expect(rec.Code).To(Equal(http.StatusUnauthorized), rt)
 	}
+}
+
+// Commands in the docs must work when pasted into zsh, the shell of macOS, which takes # for an argument.
+// The run that the README starts must be one that openapi.yaml allows.
+func TestDocumentedCommands(t *testing.T) {
+	g := NewWithT(t)
+	root := filepath.Join("..", "..", "..")
+	var files, bodies []string
+	for _, pattern := range []string{"README.md", "web/README.md", "docs/*.md", "docs/contracts/*.md"} {
+		found, err := filepath.Glob(filepath.Join(root, pattern))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(found).NotTo(BeEmpty(), pattern)
+		files = append(files, found...)
+	}
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		g.Expect(err).NotTo(HaveOccurred())
+		for _, block := range regexp.MustCompile("(?s)```(?:ba)?sh\n(.*?)```").FindAllStringSubmatch(string(text), -1) {
+			g.Expect(block[1]).NotTo(MatchRegexp(`(?m)(^|\s)#`), file)
+			for _, body := range regexp.MustCompile(`-d '(\{[^']*\})'`).FindAllStringSubmatch(block[1], -1) {
+				bodies = append(bodies, body[1])
+			}
+		}
+	}
+	doc, err := openapi3.NewLoader().LoadFromData(openapiSpec)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(bodies).To(HaveLen(1))
+	var body any
+	g.Expect(json.Unmarshal([]byte(bodies[0]), &body)).To(Succeed())
+	g.Expect(doc.Components.Schemas["CreateRun"].Value.VisitJSON(body)).To(Succeed())
 }

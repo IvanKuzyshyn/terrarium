@@ -28,7 +28,7 @@ import (
 	"terrarium/internal/testutil"
 )
 
-func TestMain(m *testing.M) { testutil.Main(m) }
+func TestMain(m *testing.M) { testutil.Main(m, specCovered) }
 
 const (
 	alice = "alice-token"
@@ -167,7 +167,7 @@ func TestAuth(t *testing.T) {
 			if tc.header != "" {
 				req.Header.Set("Authorization", tc.header)
 			}
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := specClient(t).Do(req)
 			g.Expect(err).NotTo(HaveOccurred())
 			resp.Body.Close()
 			g.Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
@@ -179,6 +179,17 @@ func TestAuth(t *testing.T) {
 	g.Expect(body).To(HaveKeyWithValue("name", "alice"), "whoami")
 	code, _ = e.do(t, http.MethodGet, "/healthz", "", nil)
 	g.Expect(code).To(Equal(http.StatusOK), "healthz without auth")
+	code, body = e.do(t, http.MethodGet, "/presets", alice, nil)
+	g.Expect(code).To(Equal(http.StatusOK))
+	g.Expect(body["presets"]).To(ContainElement(HaveKeyWithValue("name", "default")))
+	for path, item := range specDoc.Paths.Map() {
+		for method, op := range item.Operations() {
+			if op.Security == nil { // else it is public
+				code, _ := e.do(t, method, strings.Replace(path, "{id}", uuid.NewString(), 1), "nope", nil)
+				g.Expect(code).To(Equal(http.StatusUnauthorized), method+" "+path)
+			}
+		}
+	}
 }
 
 type sseEvent struct {
@@ -196,7 +207,7 @@ func (e env) openStream(t *testing.T, ctx context.Context, path, lastEventID str
 	if lastEventID != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := specClient(t).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
