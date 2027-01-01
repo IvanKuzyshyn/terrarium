@@ -1,12 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { logout } from "@/app/actions";
-import { copyWithToken, TOKEN_MASK } from "@/lib/token";
 
 export function UserMenu({ user }: { user: string }) {
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -21,15 +20,6 @@ export function UserMenu({ user }: { user: string }) {
       document.removeEventListener("keydown", close);
     };
   }, [open]);
-
-  async function copyToken() {
-    await copyWithToken(TOKEN_MASK);
-    setCopied(true);
-    setTimeout(() => {
-      setCopied(false);
-      setOpen(false);
-    }, 1000);
-  }
 
   return (
     <div ref={ref} className="relative ml-auto">
@@ -53,9 +43,14 @@ export function UserMenu({ user }: { user: string }) {
       </button>
       {open && (
         <div role="menu" className="absolute right-0 mt-1 w-40 overflow-hidden rounded-md border border-line bg-panel shadow-lg">
-          <button type="button" role="menuitem" onClick={copyToken} className="block w-full px-3 py-2 text-left text-sm text-fg hover:bg-panel2">
-            {copied ? "Token copied" : "Copy token"}
-          </button>
+          <Link
+            href="/account"
+            role="menuitem"
+            onClick={() => setOpen(false)}
+            className="block w-full px-3 py-2 text-left text-sm text-fg hover:bg-panel2"
+          >
+            Account
+          </Link>
           <form action={logout}>
             <button role="menuitem" className="block w-full border-t border-line px-3 py-2 text-left text-sm text-fg hover:bg-panel2">
               Log out

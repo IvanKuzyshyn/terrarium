@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Examples } from "@/components/examples";
 import { TopNav } from "@/components/top-nav";
 import { requireAuth } from "@/lib/auth";
@@ -15,8 +16,12 @@ export default async function ExamplesPage() {
           <p className="text-sm text-muted">
             Ready-to-run scenarios for trying Terrarium from a terminal. Pick the harness you have configured; each
             command starts a run, waits for the agent and prints the result. They need <code>curl</code> and{" "}
-            <code>jq</code> (both come with <code>mise install</code>) and work in bash and zsh. Copy puts your real API
-            token on the clipboard. They also appear under Runs.
+            <code>jq</code> (both come with <code>mise install</code>) and work in bash and zsh. Copy puts a real API
+            token on the clipboard, which works for 24 hours and is listed under{" "}
+            <Link href="/account" className="text-accent hover:underline">
+              Account
+            </Link>
+            . The runs also appear under Runs.
           </p>
           <p className="text-sm text-muted">
             Examples that clone a repository need it on the operator&apos;s list: set{" "}

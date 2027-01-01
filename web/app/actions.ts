@@ -4,7 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import * as api from "@/lib/api";
-import { clearAuth, setAuth } from "@/lib/auth";
+import { clearAuth, getAuth, previousToken, setAuth } from "@/lib/auth";
 
 export interface ActionState {
   error?: string;
@@ -27,12 +27,22 @@ function field(form: FormData, name: string): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
+// Passwords are not trimmed: spaces at their ends count.
+function secret(form: FormData, name: string): string {
+  const v = form.get(name);
+  return typeof v === "string" ? v : "";
+}
+
 export async function login(_: ActionState, form: FormData): Promise<ActionState> {
   const requested = field(form, "name");
-  if (!requested) return { error: "Enter a user name." };
+  const password = secret(form, "password");
+  if (!requested || !password) return { error: "Enter your user name and password." };
   let user: { name: string; token: string };
   try {
-    user = await api.login(requested, (await headers()).get("host") ?? "");
+    user = await api.login(
+      { name: requested, password, previous_token: await previousToken() },
+      (await headers()).get("host") ?? "",
+    );
   } catch (e) {
     if (e instanceof api.ApiError) return { error: e.message };
     return { error: `API unreachable at ${api.API_URL}.` };
@@ -42,8 +52,35 @@ export async function login(_: ActionState, form: FormData): Promise<ActionState
 }
 
 export async function logout(): Promise<void> {
+  const auth = await getAuth();
+  // If the API is down, this browser at least forgets the session.
+  if (auth) await api.logout(auth.token).catch(() => {});
   await clearAuth();
   redirect("/login");
+}
+
+export async function changePassword(_: ActionState, form: FormData): Promise<ActionState> {
+  const next = secret(form, "new");
+  if (next !== secret(form, "repeat")) return { error: "The new passwords are not the same." };
+  const state = await attempt(() => api.changePassword(secret(form, "current"), next));
+  if (state.error) return state;
+  await clearAuth();
+  redirect("/login?changed=1");
+}
+
+export async function createToken(_: ActionState & { token?: string }, form: FormData): Promise<ActionState & { token?: string }> {
+  let token = "";
+  const state = await attempt(async () => {
+    token = (await api.createToken(field(form, "name"))).token;
+  });
+  revalidatePath("/account");
+  return state.error ? state : { token };
+}
+
+export async function revokeToken(_: ActionState, form: FormData): Promise<ActionState> {
+  const state = await attempt(() => api.deleteToken(field(form, "id")));
+  revalidatePath("/account");
+  return state;
 }
 
 export async function startRun(form: FormData): Promise<ActionState> {
