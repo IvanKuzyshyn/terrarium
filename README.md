@@ -41,6 +41,7 @@ flowchart LR
     E --> API[server: API + supervisor]
     API --> PG[(Postgres)]
     API -->|Docker API| SB[sandboxes on internal network]
+    WK[worker] --> T[Temporal] --> PG
     SB -->|placeholders| GW[gateway: real tokens, CONNECT allowlist]
     GW --> V[Anthropic / OpenAI / allowlisted hosts]
 ```
@@ -86,8 +87,9 @@ keychain; the Codex login goes to `~/.terrarium/codex`, separate from your own `
 mise run up
 ```
 
-This builds the images, applies migrations and starts Postgres, the server, the gateway and the web
-UI. `mise run down` stops everything and keeps the data; `mise tasks` lists the other commands.
+This builds the images, applies migrations and starts Postgres, Temporal, the server, the gateway,
+the worker and the web UI. `mise run down` stops everything and keeps the data; `mise tasks` lists
+the other commands.
 
 - Web UI: http://127.0.0.1:3000. Log in with a user name; a new name creates the user. The user
   menu (top right) copies your API token.
@@ -95,8 +97,15 @@ UI. `mise run down` stops everything and keeps the data; `mise tasks` lists the 
   Interactive docs: http://127.0.0.1:8080/docs (also **API** in the web UI's top bar); spec at
   `/openapi.yaml`. A token is also returned by
   `curl -s -XPOST localhost:8080/login -d '{"name":"alice"}'`.
+- Temporal UI: http://127.0.0.1:8233; its API is on `127.0.0.1:7233`. Neither has a login. Sessions
+  do not use Temporal yet: the worker only runs a `Ping` workflow at startup to prove it works.
 - Login has no password, so it only works on `localhost` (`TERRARIUM_LOGIN_ALLOWED_HOSTS`, a
   comma-separated list for the server). Never publish the ports on a public interface.
+
+Temporal keeps its state in two databases, `temporal` and `temporal_visibility`, on the same
+Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
+another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
+allowed to create databases.
 
 ## Try it
 
@@ -129,7 +138,7 @@ sandboxd and the API (auth, ownership, limits, SSE).
 | Built | Reused |
 |---|---|
 | Go control plane: API, reconcile-loop supervisor, Docker provider, harness adapters (`platform/internal/`) | Claude Code, Codex CLI, yq, jq in the sandbox image (pinned) |
-| Credential-swapping gateway + CONNECT allowlist proxy (`platform/internal/gateway`) | Docker Engine, Postgres, Docker Compose |
+| Credential-swapping gateway + CONNECT allowlist proxy (`platform/internal/gateway`) | Docker Engine, Postgres, Temporal, Docker Compose |
 | `sandboxd` in-sandbox exec daemon (`platform/cmd/sandboxd`) | Next.js, pgx, Go stdlib HTTP |
 | Web UI (`web/`) | |
 
@@ -138,7 +147,7 @@ sandboxd and the API (auth, ownership, limits, SSE).
 | Path | Contents |
 |---|---|
 | `mise.toml` | Required tools (pinned) and every developer command: `mise tasks` |
-| `platform/` | Go module: API server, gateway, sandboxd, credentials CLI (`cmd/`, `internal/`), runtime config (`config/`: presets, prices), sandbox image (`images/agent`) and a Go-only `Makefile` |
+| `platform/` | Go module: API server, gateway, worker, sandboxd, credentials CLI (`cmd/`, `internal/`), runtime config (`config/`: presets, prices), sandbox image (`images/agent`) and a Go-only `Makefile` |
 | `web/` | Next.js web UI |
 | `deploy/` | `compose.yaml` and the control-plane `Dockerfile` |
 | `docs/` | Contracts, plan, threat model, drills |

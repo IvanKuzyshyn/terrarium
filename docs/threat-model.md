@@ -26,6 +26,7 @@ flowchart LR
         GW[Gateway: real credentials]
         SRV[Server: API + supervisor + Docker socket]
         PG[(Postgres)]
+        T[Temporal + worker]
     end
     ENG[Engineer device] -->|bearer token| SRV
     SB -->|placeholders only| GW
@@ -50,6 +51,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Gateway account APIs (`/api/oauth/*`, `chatgpt.com/backend-api/*` other than inference) | No | Exact route allowlist |
 | Server API | No | The server joins the sandbox network only to reach sandboxd; the API refuses every request from the pinned sandbox subnet (`403`, verified from a live sandbox) |
 | Postgres, web UI, Docker socket | No | Not on the sandbox network |
+| Temporal API and UI | No | Not on the sandbox network, published on 127.0.0.1 only; the gateway's proxy refuses them (`403`, verified from a live sandbox). They have no authentication, so the network is the only control |
 | Host filesystem | No | No host mounts; read-only root; home is a per-session volume |
 
 ## 3. Threats and controls
@@ -162,3 +164,4 @@ uid 1000.
    exposes the full token. Real setup: a GitHub App user-to-server token per engineer.
 10. Login has no password; anyone who can reach the UI on an allowed host can act as any user
     (localhost only by default).
+11. Temporal has no authentication; anyone on the machine can start, read or end workflows.
