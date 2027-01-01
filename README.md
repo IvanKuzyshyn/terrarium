@@ -51,8 +51,9 @@ flowchart LR
 **Install yourself** (everything else comes from mise):
 
 - macOS (credentials are kept in the macOS keychain)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/), running. It cannot run gVisor, so it
-  needs the unsafe setting below
+- [Lima](https://lima-vm.io) 2.3 or newer (`brew install lima`), for the Linux VM that runs the stack
+- The `docker` command with its Compose and Buildx plugins. [Docker
+  Desktop](https://www.docker.com/products/docker-desktop/) includes them
 - [mise](https://mise.jdx.dev) (`brew install mise`)
 
 Then, in the repository, let mise install the pinned tools (Go, Node, jq and yq):
@@ -85,17 +86,39 @@ Pick what you have and paste each key. They go to the macOS keychain, and from t
 gateway. After changing one, run `mise run up` again.
 
 **Sandbox runtime.** Sandboxes run under [gVisor](https://gvisor.dev), which keeps agents away from the
-host's kernel. The worker refuses to start without it. Docker Desktop has no gVisor, and there is no
-ready-made Linux VM for macOS yet. To use plain containers there, accept the weaker isolation once:
+host's kernel. The worker refuses to start without it. Docker Desktop has no gVisor, so on macOS create a
+Linux VM that has it:
+
+```bash
+mise run vm-create
+```
+
+This downloads about 1 GB the first time and then takes under a minute. It writes `DOCKER_HOST` to
+`mise.local.toml`, so only this checkout uses the VM; your Docker context does not change. The stack's
+ports open on the Mac's 127.0.0.1 only, and the VM sees no files of the Mac.
+
+- **After restarting the Mac**, run `mise run vm-create` again to start the existing VM, then
+  `mise run up`. `limactl stop terrarium` stops the VM and keeps the data.
+- **Memory:** the VM has 4 CPUs and 8 GB, and holds on to all 8 GB until it stops. The idle stack needs
+  about 1.3 GB and each run may use up to 4 GB, so for several heavy runs at once give it more: stop it,
+  then `limactl edit --memory 12 terrarium`.
+- **Disk:** about 10 GB after the first `mise run up`, growing to at most 40 GB, plus 1 GB for the download.
+- **Removing it:** `mise run vm-delete` asks first, because it also deletes the database: all users, runs
+  and their history.
+- **If you used Docker Desktop before**, run `mise run down` before `vm-create`, or the ports clash, and
+  delete `TERRARIUM_SANDBOX_RUNTIME` from `mise.local.toml`. Existing users and runs are not moved.
+
+To use plain containers on Docker Desktop instead, accept the weaker isolation once:
 
 ```bash
 mise set --file mise.local.toml TERRARIUM_SANDBOX_RUNTIME=unsafe-runc
 ```
 
 On Docker Desktop an escape from a plain container ends in Docker's VM, next to all your other
-containers; on Linux it ends on the host. The web UI marks every run that used a plain container. To go
-back to gVisor, delete the line from `mise.local.toml`. On Linux, [install
-gVisor](https://gvisor.dev/docs/user_guide/install/) instead: run `sudo runsc install` and restart Docker.
+containers; on Linux it ends on the host. The web UI marks every run that used a plain container.
+
+On Linux no VM is needed: [install gVisor](https://gvisor.dev/docs/user_guide/install/), run
+`sudo runsc install` and restart Docker.
 
 ## Run
 
@@ -136,7 +159,7 @@ curl -s localhost:8080/runs/$RUN -H "Authorization: Bearer $TOKEN" | jq
 ```
 
 `POST /runs/$RUN/cancel` stops it. Presets (`platform/config/presets.yaml`) set the limits and the hosts
-a sandbox may reach.
+a sandbox may reach; run `mise run up` after changing them.
 
 ## Tests
 
@@ -166,5 +189,5 @@ ownership, idempotency, SSE). It needs Postgres but no Temporal server.
 | `mise.toml` | Required tools (pinned) and every developer command: `mise tasks` |
 | `platform/` | Go module: API server, gateway, worker, sandboxd, credentials CLI (`cmd/`, `internal/`), runtime config (`config/`: presets, prices), sandbox image (`images/agent`) and a Go-only `Makefile` |
 | `web/` | Next.js web UI |
-| `deploy/` | `compose.yaml` and the control-plane `Dockerfile` |
+| `deploy/` | `compose.yaml`, the control-plane `Dockerfile` and the macOS VM (`lima.yaml`) |
 | `docs/` | Contracts, plan, threat model, drills |

@@ -76,3 +76,15 @@ release-20261231.0, `runc` as the daemon's default), 24 on Docker Desktop.
 | 22 | Something else named `runsc` | Register a wrapper around `runc` as `runsc` and restart the worker | Docker runs containers with it, on the host's kernel. The worker refuses to start: it does not identify itself as gVisor |
 | 23 | Process limits | `docker inspect` of both sandboxes, preset `pids: 400` | `runsc`: 3200 host tasks and `nproc` 400. `runc`: 400 and no `nproc` |
 | 24 | No gVisor | Start the worker with the default setting, then with `unsafe-runc` | It refuses to start and names both ways out; then a run `succeeded`, recorded as `runc` and marked in the web UI |
+
+## macOS VM
+
+Run live on 2027-01-01 on an M4 Pro with Lima 2.3.0, a fake model API and the `mise` tasks.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| 25 | VM from nothing | `vm-create`, `up`, a Claude Code run, `vm-create` again | VM in 35 s (image already downloaded), stack in 2 min, run `succeeded` as `runsc`; the second `vm-create` changes nothing |
+| 26 | VM restarted | `limactl stop`, with and without `down` before it, then `vm-create` and `up` | Users and runs are still there, a new run `succeeded` |
+| 27 | Exposure | Connect to the five published ports on 127.0.0.1 and on the Mac's LAN address; look for the Mac's files in the VM | Open on 127.0.0.1 only; no mounts |
+| 28 | VM deleted | `vm-delete` without a terminal, answering no, then yes | Kept, kept, deleted |
+| 29 | Memory and disk | Sample the VM's used memory every 0.5 s during the first `up`, then the size on the Mac | Peak 1.8 GB, idle 1.3 GB, 1.5 GB with two small runs. On the Mac the VM holds all 8 GB, and its disk file takes 10 GB |
