@@ -15,8 +15,8 @@ export function FollowUpForm({ run }: { run: Run }) {
   const mine = useCurrentUser() === run.owner;
   const { submit, error, pending } = useStart(followUp);
   if (!hasEnded(run.status)) return null;
-  if (!mine) {
-    return <p className="shrink-0 border-t border-line px-3 py-2 text-xs text-muted sm:px-5">Only {run.owner} can follow up on this run.</p>;
+  if (!run.allowed_actions.includes("follow_up")) {
+    return <p className="shrink-0 border-t border-line px-3 py-2 text-xs text-muted sm:px-5">You cannot follow up on this run.</p>;
   }
   const asks = run.status === "needs_input";
   const note = snapshotNote(run);
@@ -31,6 +31,7 @@ export function FollowUpForm({ run }: { run: Run }) {
         placeholder={asks ? "Answer the agent. It goes on in a new run." : "What should the agent do next? It goes on in a new run."}
         className="max-h-60 min-h-10 w-full resize-y rounded-md border border-line bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
       />
+      {!mine && <p className="text-xs text-muted">This run belongs to {run.owner}. The new one will be yours and count toward your limits.</p>}
       {note && <p className="text-xs text-amber-200">{note}</p>}
       {error && (
         <p role="alert" className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm break-words text-red-300">

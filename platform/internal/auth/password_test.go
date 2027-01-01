@@ -60,19 +60,28 @@ func login(p *auth.Password, name, password, previous string) error {
 
 func TestUnknownUsersTakeAsLongAsKnownOnes(t *testing.T) {
 	g := NewWithT(t)
-	p, _, _ := setup(t)
-	fastest := func(name string) time.Duration {
-		best := time.Hour
-		for range 5 {
-			start := time.Now()
-			g.Expect(login(p, name, "wrong", "")).To(MatchError(auth.ErrRefused))
-			best = min(best, time.Since(start))
-		}
-		return best
+	_, st, _ := setup(t)
+	known, unknown := time.Hour, time.Hour
+	attempt := func(p *auth.Password, name string, fastest *time.Duration) {
+		start := time.Now()
+		g.Expect(login(p, name, "wrong", "")).To(MatchError(auth.ErrRefused))
+		*fastest = min(*fastest, time.Since(start))
 	}
-	known, unknown := fastest("alice"), fastest("nobody")
-	// Without the dummy hash an unknown user takes about a hundredth of the time.
-	g.Expect(unknown).To(BeNumerically("~", known, known/2))
+	// Other processes can slow down an attempt many times over, and start or stop doing so between two
+	// attempts. So the users take turns, and a difference has to last. Without the dummy hash it does: an
+	// unknown user takes about a hundredth of the time.
+	for range 5 {
+		p, err := auth.NewPassword(st) // has counted no failures yet
+		g.Expect(err).NotTo(HaveOccurred())
+		for range 5 {
+			attempt(p, "alice", &known)
+			attempt(p, "nobody", &unknown)
+		}
+		if (unknown - known).Abs() <= known/2 {
+			return
+		}
+	}
+	t.Errorf("a known user takes %s, an unknown one %s", known, unknown)
 }
 
 func TestFailuresElsewhereDoNotLockOutAKnownBrowser(t *testing.T) {

@@ -56,7 +56,7 @@ func TestSnapshotAfterEveryOutcome(t *testing.T) {
 			g.Expect(e.do(t.Context(), e.a.SaveSnapshot, nil, id)).To(Succeed())
 		}
 		got := e.snapshot(t, id)
-		object, err := e.bucket.Get(t.Context(), snapshotKey(id, got.SHA256))
+		object, err := e.bucket.Get(t.Context(), SnapshotKey(id, got.SHA256))
 		g.Expect(err).NotTo(HaveOccurred())
 		data, _ := io.ReadAll(object)
 		sum := sha256.Sum256(data)
@@ -137,7 +137,7 @@ func TestSnapshotAfterAWorkerDied(t *testing.T) {
 			e.writeFile(t, id, "work/file", "second")
 			g.Expect(e.do(t.Context(), e.a.SaveSnapshot, nil, id)).To(Succeed())
 			r.SweepSnapshots(t.Context())
-			g.Expect(e.bucket.All()).To(Equal([]string{snapshotKey(id, e.snapshot(t, id).SHA256)}))
+			g.Expect(e.bucket.All()).To(Equal([]string{SnapshotKey(id, e.snapshot(t, id).SHA256)}))
 		})
 	}
 }
@@ -199,13 +199,13 @@ func TestSweepSnapshots(t *testing.T) {
 	settle := func(expires time.Time) (uuid.UUID, string) {
 		id := e.ended(t, run.StatusSucceeded, "x")
 		g.Expect(e.st.SettleSnapshot(t.Context(), id, store.Snapshot{Status: store.SnapshotAvailable, Bytes: 1, SHA256: []byte("sum"), ExpiresAt: &expires})).To(Succeed())
-		key := snapshotKey(id, []byte("sum"))
+		key := SnapshotKey(id, []byte("sum"))
 		e.bucket.Set(key, nil)
 		return id, key
 	}
 	kept, keptKey := settle(time.Now().Add(time.Hour))
 	expired, _ := settle(time.Now().Add(-time.Second))
-	e.bucket.Set(snapshotKey(uuid.New(), []byte("sum")), nil) // no such run
+	e.bucket.Set(SnapshotKey(uuid.New(), []byte("sum")), nil) // no such run
 	e.bucket.Set("runs/something else", nil)
 	e.bucket.Set("backups/monday", nil)
 	(&Reconciler{Store: e.st, Snapshots: e.bucket, Log: testutil.Logger()}).SweepSnapshots(t.Context())

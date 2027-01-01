@@ -20,6 +20,11 @@ type Server struct {
 	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
 	// host:port of the Temporal frontend.
 	TemporalAddress string `env:"TERRARIUM_TEMPORAL_ADDRESS" envDefault:"temporal:7233"`
+	// The worker's bucket, for downloads. The server only reads from it, so its key should allow no more.
+	SnapshotBucket   string `env:"TERRARIUM_SNAPSHOT_BUCKET" envDefault:"terrarium-snapshots"`
+	SnapshotRegion   string `env:"TERRARIUM_SNAPSHOT_REGION" envDefault:"us-east-1"`
+	SnapshotEndpoint string `env:"TERRARIUM_SNAPSHOT_ENDPOINT"`
+	StorageKeyFile   string `env:"TERRARIUM_STORAGE_KEY_FILE" envDefault:"/run/secrets/storage_read_key"`
 }
 
 type Gateway struct {

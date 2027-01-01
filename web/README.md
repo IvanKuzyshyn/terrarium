@@ -7,8 +7,9 @@ encrypted (`jose`, A256GCM), httpOnly, SameSite=Lax cookie and never reaches bro
 keeps the last session token for 90 days, so that failed logins of others do not slow this browser's down.
 
 - `/` lists all users' runs with a status filter and paging, and refreshes every 3 s. The view state is
-  in the query string; `?run=<id>` opens a run in a right-side drawer. The owner can cancel it there, and
-  follow up on it once it has ended. A follow-up shows what it inherited, and links lead to the runs before and after it.
+  in the query string; `?run=<id>` opens a run in a right-side drawer. It can be cancelled there, and,
+  once it has ended, continued, and its snapshot downloaded through `/api/runs/<id>/snapshot`. The API decides who
+  may (`allowed_actions`); the UI only reads it. A follow-up shows what it inherited, and links lead to the runs before and after it.
 - The drawer follows the run's events through `/api/runs/<id>/events`. After a dropped connection it
   resumes from the last event id. The result comes with the run. The final message, pushed branches and
   blocked requests are read from these events (`lib/events.ts`), because the run does not contain them.
@@ -35,7 +36,7 @@ built from the repository, branch and pull request number.
 
 The mock (`mock/server.mjs`, no dependencies) implements the API contract in memory, including SSE,
 and simulates runs with Claude- and Codex-shaped events and a blocked request. Log in with any user
-name and the password `mock-password-1`; `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
+name and the password `mock-password-1`; `dev` is an admin. `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
 longer run, one with `fail` a failed run, one with `ask` a run that needs input, one with `unsafe` a run marked as using the unsafe runtime.
 
 ```sh

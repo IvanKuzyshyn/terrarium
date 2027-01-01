@@ -24,6 +24,7 @@ mkdir -p ~/.terrarium
 test -f ~/.terrarium/session.key || (umask 077 && openssl rand -hex 32 > ~/.terrarium/session.key)
 test -f ~/.terrarium/web.secret || (umask 077 && openssl rand -hex 32 > ~/.terrarium/web.secret)
 test -f ~/.terrarium/storage.key || (umask 077 && openssl rand -hex 32 > ~/.terrarium/storage.key)
+test -f ~/.terrarium/storage-read.key || (umask 077 && openssl rand -hex 32 > ~/.terrarium/storage-read.key)
 $compose up -d --wait postgres
 # Old code must not act on rows whose meaning a migration changes.
 $compose stop server worker
@@ -50,7 +51,8 @@ TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
 TERRARIUM_SESSION_KEY="$(cat ~/.terrarium/session.key)" \
 TERRARIUM_WEB_SECRET="$(cat ~/.terrarium/web.secret)" \
 TERRARIUM_STORAGE_KEY="$(cat ~/.terrarium/storage.key)" \
-  $compose up -d --build --wait postgres temporal temporal-ui storage server worker web || {
+TERRARIUM_STORAGE_READ_KEY="$(cat ~/.terrarium/storage-read.key)" \
+  $compose up -d --build --wait postgres temporal temporal-ui storage storage-read server worker web || {
     # Compose only reports that a container is unhealthy. The worker says why it refuses to start.
     $compose logs --tail 5 worker
     exit 1

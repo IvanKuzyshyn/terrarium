@@ -3,7 +3,6 @@
 import { useActionState, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { cancelRun } from "@/app/actions";
 import { useRefresh } from "@/components/auto-refresh";
-import { useCurrentUser } from "@/components/current-user";
 import { costLabel, costTitle } from "@/components/cost";
 import { HARNESS_LABELS, HarnessIcon } from "@/components/harness-icon";
 import { LiveDuration, LocalTime } from "@/components/live";
@@ -11,7 +10,7 @@ import { RelTime } from "@/components/rel-time";
 import { RunStatusDot } from "@/components/status-dot";
 import { githubWork, harnessEvent, lastMessage, repeatedResults } from "@/lib/events";
 import { formatBytes, formatTokens, shortId } from "@/lib/format";
-import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus, type Snapshot } from "@/lib/types";
+import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus } from "@/lib/types";
 import { EventItem, egressReason } from "./event-item";
 import { CloseButton } from "./close-button";
 import { FollowUpForm, inheritedText, Lineage, RunLink, RunLinks } from "./follow-up";
@@ -252,10 +251,9 @@ function RepoLink({ repo }: { repo: string }) {
 }
 
 function CancelControl({ run }: { run: Run }) {
-  const mine = useCurrentUser() === run.owner;
   const [state, action, pending] = useActionState(cancelRun, {});
   if (hasEnded(run.status)) return null;
-  if (!mine) return <span className="text-xs text-muted">Only {run.owner} can cancel</span>;
+  if (!run.allowed_actions.includes("cancel")) return <span className="text-xs text-muted">You cannot cancel this run</span>;
   if (run.cancel_requested) return null;
   return (
     <form
@@ -509,7 +507,7 @@ function Details({ run }: { run: Run }) {
     ["Created", time(run.created_at)],
     ["Started", time(run.started_at)],
     ["Ended", time(run.ended_at)],
-    ["Snapshot", run.snapshot ? <SnapshotState key="snapshot" snapshot={run.snapshot} /> : "–"],
+    ["Snapshot", <SnapshotState key="snapshot" run={run} />],
     ["Follow-up of", run.follow_up ? <RunLink key="before" id={run.follow_up.of} /> : "–"],
     ...(run.follow_up
       ? ([
@@ -532,8 +530,9 @@ function Details({ run }: { run: Run }) {
   );
 }
 
-function SnapshotState({ snapshot }: { snapshot: Snapshot }) {
-  const { status, reason, size_bytes = 0, expires_at = "" } = snapshot;
+function SnapshotState({ run }: { run: Run }) {
+  if (!run.snapshot) return "–";
+  const { status, reason, size_bytes = 0, expires_at = "" } = run.snapshot;
   switch (status) {
     case "pending":
       return "being saved";
@@ -541,6 +540,7 @@ function SnapshotState({ snapshot }: { snapshot: Snapshot }) {
       return (
         <>
           {formatBytes(size_bytes)}, kept until <LocalTime iso={expires_at} />
+          {run.allowed_actions.includes("download_snapshot") && <SnapshotDownload id={run.id} />}
         </>
       );
     case "missing":
@@ -552,6 +552,24 @@ function SnapshotState({ snapshot }: { snapshot: Snapshot }) {
         </>
       );
   }
+}
+
+function SnapshotDownload({ id }: { id: string }) {
+  return (
+    <div className="mt-1 font-sans">
+      <a
+        href={`/api/runs/${encodeURIComponent(id)}/snapshot`}
+        className="inline-flex h-8 items-center rounded-md border border-line bg-panel2 px-3 text-sm text-fg hover:border-accent"
+      >
+        Download (.tar.gz)
+      </a>
+      <p className="mt-1 text-amber-200">
+        Do not trust the content: an agent wrote it. Links in it can point outside the directory you unpack it in, and git hooks, project
+        settings and scripts can run commands. Unpack it in an empty directory inside a container or VM.
+      </p>
+      <p className="mt-1 text-muted">The run&apos;s timeline shows who downloaded it, and why if a download breaks off.</p>
+    </div>
+  );
 }
 
 // Keep the newest events in view while the viewer is already at the bottom of the drawer.
