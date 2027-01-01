@@ -35,6 +35,9 @@ func runWorker(ctx context.Context) error {
 	}
 	defer st.Close()
 	sandboxes := sandbox.NewDocker(cfg.DockerSocket, cfg.SandboxNetwork, cfg.Instance, cfg.SandboxHosts)
+	if err := sandboxes.CheckNetwork(ctx); err != nil {
+		return err
+	}
 
 	c, err := client.DialContext(ctx, client.Options{
 		HostPort: cfg.TemporalAddress,

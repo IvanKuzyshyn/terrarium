@@ -28,8 +28,8 @@ $compose up -d --wait postgres
 $compose stop server worker
 # Docker cannot change an existing network, and Compose does not replace one that sandboxes or
 # unselected services still use. Unfinished runs in the old network fail as "sandbox lost".
-want="$($compose config --format json | jq -c '.networks.sandbox.ipam.config[0] | [.subnet, .ip_range]')"
-have="$(docker network inspect terrarium-sandbox 2>/dev/null | jq -c '.[0].IPAM.Config[0] // empty | [.Subnet, .IPRange]')"
+want="$($compose config --format json | jq -c '.networks.sandbox | [.driver, .ipam.config[0].subnet, .ipam.config[0].ip_range]')"
+have="$(docker network inspect terrarium-sandbox 2>/dev/null | jq -c '.[0] // empty | [.Driver, .IPAM.Config[0].Subnet, .IPAM.Config[0].IPRange]')"
 if [ -n "$have" ] && [ "$have" != "$want" ]; then
   docker ps -aq --filter network=terrarium-sandbox --filter label=terrarium.managed=true | xargs -r docker rm -f
   $compose rm -fs gateway worker

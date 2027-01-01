@@ -189,6 +189,10 @@ networks:
   sandbox:
     name: terrarium-sandbox
     internal: true
+    # Keeps sandboxes away from the host: with the default driver they can connect to every port it
+    # listens on. Without a parent interface nothing but this network's containers is on it. The worker
+    # refuses to start on any other kind of network.
+    driver: macvlan
     # Pinned so the server can refuse API requests from sandboxes (TERRARIUM_SANDBOX_SUBNET).
     # Docker assigns addresses only from ip_range, so no sandbox can take the gateway's address while
     # the gateway is being recreated.

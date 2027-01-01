@@ -2,7 +2,9 @@
 # new runs.
 defaults:
   image: terrarium-agent:local
-  resources: { cpus: 2, memory_mb: 4096, pids: 1024 }
+  # pids counts threads too, about 70 of them sandboxd's. Under gVisor each process costs about 4 MB
+  # of memory_mb, and running out of memory kills the whole sandbox, so raise the two together.
+  resources: { cpus: 2, memory_mb: 4096, pids: 400 }
   # CONNECT allowlist. GitHub is not on it: git and PRs go through the gateway's /github/ route,
   # which is limited to the run's repository.
   network:

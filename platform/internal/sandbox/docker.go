@@ -84,6 +84,42 @@ func endpoint(id uuid.UUID) string {
 	return fmt.Sprintf("http://%s:%d", containerName(id), sandboxdPort)
 }
 
+// CheckNetwork returns an error unless the sandbox network keeps sandboxes away from the host. A bridge
+// does not, even without an address on the host: some kernels still deliver UDP sent through it.
+func (d *Docker) CheckNetwork(ctx context.Context) error {
+	var n struct {
+		Driver   string
+		Internal bool
+		Options  map[string]string
+	}
+	if _, err := d.do(ctx, http.MethodGet, "/networks/"+url.PathEscape(d.network), nil, &n); err != nil {
+		return fmt.Errorf("inspect sandbox network: %w", err)
+	}
+	if n.Driver != "macvlan" || !n.Internal || n.Options["parent"] != "" {
+		return fmt.Errorf("sandboxes on network %q could connect to the host: it must be an internal macvlan network without a parent interface; `mise run up` replaces it", d.network)
+	}
+	return nil
+}
+
+type ulimit struct {
+	Name       string
+	Soft, Hard int64
+}
+
+// gVisorHostTasks is the host tasks allowed per sandboxed process. Fork bombs used up to 4.
+const gVisorHostTasks = 8
+
+// processLimits makes forks fail once the sandbox has `pids` processes and threads. In plain containers
+// the cgroup limit does that. Under gVisor it counts gVisor's own host tasks, and gVisor dies when it
+// gets no more, so there a per-user limit must be reached first. Plain containers must not get that
+// one: the host counts it for all sandboxes together, because they all run as the same user.
+func processLimits(runtime string, pids int64) (cgroup int64, ulimits []ulimit) {
+	if strings.Contains(runtime, "runsc") {
+		return pids * gVisorHostTasks, []ulimit{{Name: "nproc", Soft: pids, Hard: pids}}
+	}
+	return pids, nil
+}
+
 func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error) {
 	env := make([]string, 0, len(req.Env)+1)
 	for k, v := range req.Env {
@@ -91,6 +127,13 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 	}
 	env = append(env, "SANDBOXD_TOKEN="+req.SandboxToken)
 	sort.Strings(env)
+
+	// Sandboxes run on the daemon's default runtime.
+	var info struct{ DefaultRuntime string }
+	if _, err := d.do(ctx, http.MethodGet, "/info", nil, &info); err != nil {
+		return Sandbox{}, fmt.Errorf("docker info: %w", err)
+	}
+	pidsLimit, ulimits := processLimits(info.DefaultRuntime, req.Resources.PIDs)
 
 	body := map[string]any{
 		"Image":  req.Image,
@@ -108,7 +151,8 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 			}},
 			"CapDrop":       []string{"ALL"},
 			"SecurityOpt":   []string{"no-new-privileges:true"},
-			"PidsLimit":     req.Resources.PIDs,
+			"PidsLimit":     pidsLimit,
+			"Ulimits":       ulimits,
 			"NanoCpus":      int64(req.Resources.CPUs * 1e9),
 			"Memory":        req.Resources.MemoryMB * 1024 * 1024,
 			"MemorySwap":    req.Resources.MemoryMB * 1024 * 1024, // equal to Memory: no swap
