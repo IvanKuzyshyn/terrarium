@@ -2,9 +2,12 @@
 package catalog
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 
@@ -54,8 +57,16 @@ func Load(path string) (*Catalog, error) {
 		return nil, err
 	}
 	var f presetFile
-	if err := yaml.Unmarshal(b, &f); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	// A misspelled key would otherwise fall back to the defaults, which can widen network access.
+	dec.KnownFields(true)
+	// An empty file is EOF here; the required preset check below reports it more clearly.
+	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	// Decode reads one document, so settings in a later one would be silently ignored.
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse %s: expected exactly one YAML document", path)
 	}
 	if _, ok := f.Presets["default"]; !ok {
 		return nil, fmt.Errorf("%s: preset %q is required", path, "default")
