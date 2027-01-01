@@ -6,8 +6,8 @@ info:
     Run coding agents (Claude Code, Codex) in disposable sandboxes.
 
     Log in with `POST /login` (or copy your token from the web UI's user menu) and send it as
-    `Authorization: Bearer <token>`. Every user can read every session; only the user who started
-    a session can change it. Lifecycle, listing and event details: `docs/contracts/api.md`.
+    `Authorization: Bearer <token>`. Every user can read every session and run; only the user who
+    started one can change it. Lifecycle, listing and event details: `docs/contracts/api.md`.
 servers:
   - url: /
 security:
@@ -17,6 +17,7 @@ tags:
   - name: Sessions
   - name: Turns
   - name: Events
+  - name: Runs
   - name: Catalog
 
 paths:
@@ -106,7 +107,7 @@ paths:
       operationId: listPresets
       responses:
         "200":
-          description: Preset names accepted by POST /sessions
+          description: Preset names accepted by POST /sessions and POST /runs
           content:
             application/json:
               schema:
@@ -347,6 +348,159 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /runs:
+    get:
+      tags: [Runs]
+      summary: List runs
+      description: Every user's runs, newest first.
+      operationId: listRuns
+      parameters:
+        - name: status
+          in: query
+          description: "Comma-separated statuses, e.g. `queued,running`."
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: One page of runs, without prompts
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [runs, total]
+                properties:
+                  runs:
+                    type: array
+                    items: { $ref: "#/components/schemas/Run" }
+                  total: { type: integer, description: Runs matching the filter. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Runs]
+      summary: Create a run
+      description: |
+        Stores one request with the settings its preset has now; later preset edits do not affect
+        it. Runs are not executed yet, so they stay `queued`.
+      operationId: createRun
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Makes retries safe: the same key and request return the same run. Keys are per user and
+            do not expire.
+          schema: { type: string, pattern: "^[!-~]{1,255}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRun" }
+      responses:
+        "202":
+          description: The queued run, or the current state of the run created earlier with this key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: The idempotency key was used for a different request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /runs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      tags: [Runs]
+      summary: Get a run
+      operationId: getRun
+      responses:
+        "200":
+          description: The run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/RunNotFound" }
+
+  /runs/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    post:
+      tags: [Runs]
+      summary: Cancel a run
+      description: |
+        A queued run becomes `cancelled` at once. A running run keeps its status and gets
+        `cancel_requested: true`. A finished run is returned unchanged. Only the run's owner may.
+      operationId: cancelRun
+      responses:
+        "200":
+          description: The run after the request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: Only the run's owner can cancel it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/RunNotFound" }
+
+  /runs/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      tags: [Runs]
+      summary: Run logs
+      description: |
+        JSON page by default. With `Accept: text/event-stream` it is a live SSE stream (`id`,
+        `event` = kind, `data` = RunEvent JSON) that resumes from `Last-Event-ID` and ends when the
+        run ends. Resuming from the last id received neither loses nor repeats events.
+      operationId: listRunEvents
+      parameters:
+        - name: after
+          in: query
+          description: Only events with a larger id.
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: kind
+          in: query
+          schema: { $ref: "#/components/schemas/EventKind" }
+        - name: limit
+          in: query
+          description: JSON only.
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+        - name: Last-Event-ID
+          in: header
+          description: SSE only; resume after this event id. The larger of this and `after` applies.
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [events, next_after]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/RunEvent" }
+                  next_after: { type: integer, description: Pass as `after` to get the next page. }
+            text/event-stream:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/RunNotFound" }
+
 components:
   securitySchemes:
     bearer:
@@ -356,6 +510,11 @@ components:
 
   parameters:
     SessionID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RunID:
       name: id
       in: path
       required: true
@@ -399,6 +558,12 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     NotFound:
       description: No such session
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+    RunNotFound:
+      description: No such run
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -532,3 +697,48 @@ components:
         failure_rate: { type: number, description: Failed / ended sessions. }
         total_cost_usd: { type: number }
         cost_complete: { type: boolean }
+
+    CreateRun:
+      type: object
+      additionalProperties: false
+      required: [name, harness, prompt]
+      properties:
+        name: { type: string, description: "1-120 characters; need not be unique." }
+        harness: { $ref: "#/components/schemas/Harness" }
+        prompt: { type: string, description: "The task; non-empty, at most 100 KB." }
+        repo: { type: string, description: "GitHub repository owner/name to clone.", examples: [octocat/Hello-World] }
+        preset: { type: string, description: From GET /presets; default `default`. }
+        model: { type: string, description: Model override for the harness. }
+
+    Run:
+      type: object
+      additionalProperties: false
+      required: [id, owner, name, status, cancel_requested, harness, preset, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        owner: { type: string, description: The user who started it; only they can cancel it. }
+        name: { type: string }
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed, needs_input, cancelled]
+        cancel_requested: { type: boolean, description: True once a running run was asked to stop. }
+        harness: { $ref: "#/components/schemas/Harness" }
+        preset: { type: string }
+        repo: { type: string }
+        model: { type: string }
+        prompt: { type: string, description: Omitted in lists. }
+        error: { type: string, description: Why a run failed. }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+
+    RunEvent:
+      type: object
+      additionalProperties: false
+      required: [id, run_id, kind, payload, ts]
+      properties:
+        id: { type: integer }
+        run_id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/EventKind" }
+        payload: { type: object, description: Kind-specific; see docs/contracts/api.md. }
+        ts: { type: string, format: date-time }
