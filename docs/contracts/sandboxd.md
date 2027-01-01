@@ -46,7 +46,7 @@ all output (the state is captured after the process's pipes are closed and logs 
 
 ## How the worker runs it
 
-- `docker create` with: `--read-only`, tmpfs `/tmp`, a per-run volume at `/home/agent`,
+- `docker create` with: `--runtime` `runsc` or, with the unsafe setting, `runc`; `--read-only`, tmpfs `/tmp`, a per-run volume at `/home/agent`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit` (under gVisor 8 times
   the preset's `pids`, with `--ulimit nproc` at `pids`), CPU/memory limits, network
   `terrarium-sandbox` only, `--add-host` for the gateway's fixed address, name `terrarium-sbx-<run-id>`, labels `terrarium.managed` and

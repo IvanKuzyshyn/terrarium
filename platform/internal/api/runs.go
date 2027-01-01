@@ -48,6 +48,7 @@ type runJSON struct {
 	TokensUsed      int64      `json:"tokens_used"`
 	CostUSD         float64    `json:"cost_usd"`
 	CostComplete    bool       `json:"cost_complete"`
+	Runtime         string     `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
 	CreatedAt       time.Time  `json:"created_at"`
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	EndedAt         *time.Time `json:"ended_at,omitempty"`
@@ -57,7 +58,7 @@ func toRunJSON(r store.Run) runJSON {
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 

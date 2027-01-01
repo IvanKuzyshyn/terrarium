@@ -20,6 +20,8 @@ import (
 // reachable only while its sandbox exists and runs; deleting or losing the sandbox discards its
 // commands, like removing the container would.
 type Fleet struct {
+	// Runtime is what new sandboxes are created with.
+	Runtime string
 	// Program decides what a newly started command does. Nil runs every command as "exit 0".
 	Program func(runID uuid.UUID, req sandboxclient.CommandRequest) Program
 	// CreateErr, if set, is consulted on every Create call (1-based); a non-nil error fails it.
@@ -35,6 +37,7 @@ type Fleet struct {
 // Box is one fake sandbox and its sandboxd state.
 type Box struct {
 	Running bool
+	Runtime string
 	Req     sandbox.CreateRequest
 	Files   map[string][]byte
 	cmds    map[string]*Cmd
@@ -70,7 +73,7 @@ func (f *Fleet) Create(_ context.Context, req sandbox.CreateRequest) (sandbox.Sa
 	}
 	b, ok := f.boxes[req.RunID]
 	if !ok {
-		b = &Box{Req: req, Files: map[string][]byte{}, cmds: map[string]*Cmd{}}
+		b = &Box{Req: req, Runtime: f.Runtime, Files: map[string][]byte{}, cmds: map[string]*Cmd{}}
 		f.boxes[req.RunID] = b
 	}
 	b.Running = true
@@ -105,7 +108,7 @@ func (f *Fleet) List(context.Context) ([]sandbox.Sandbox, error) {
 }
 
 func (f *Fleet) view(id uuid.UUID, b *Box) sandbox.Sandbox {
-	return sandbox.Sandbox{RunID: id, ContainerID: "c-" + id.String(), Endpoint: endpoint(id), Running: b.Running}
+	return sandbox.Sandbox{RunID: id, ContainerID: "c-" + id.String(), Endpoint: endpoint(id), Running: b.Running, Runtime: b.Runtime}
 }
 
 func endpoint(id uuid.UUID) string { return fmt.Sprintf("http://sbx-%s:7777", id) }

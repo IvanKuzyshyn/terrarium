@@ -89,6 +89,10 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "cost_usd": 0.42,
   // false if a response broke off without reporting its usage (cost_usd is then a lower bound)
   "cost_complete": true,
+  // Container runtime the run's sandbox was created with: "runsc" is gVisor, anything else a plain
+  // container ("runc"), which is unsafe. Omitted until there is a sandbox, and for runs from before
+  // it was recorded. Requests cannot choose it
+  "runtime": "runsc",
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts
   "ended_at": "RFC3339"            // omitted until it ends

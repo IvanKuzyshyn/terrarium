@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -52,14 +53,12 @@ func TestDockerCreate(t *testing.T) {
 			container := "/" + apiVersion + "/containers/terrarium-sbx-" + id.String()
 			var created struct {
 				HostConfig struct {
+					Runtime    string
 					ExtraHosts []string
 					limits
 				}
 			}
 			mux := http.NewServeMux()
-			mux.HandleFunc("GET /"+apiVersion+"/info", func(w http.ResponseWriter, _ *http.Request) {
-				w.Write([]byte(`{"DefaultRuntime":"` + runtime + `"}`)) //nolint:errcheck
-			})
 			mux.HandleFunc("POST /"+apiVersion+"/containers/create", func(w http.ResponseWriter, r *http.Request) {
 				if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
 					t.Error(err)
@@ -70,13 +69,15 @@ func TestDockerCreate(t *testing.T) {
 				w.WriteHeader(http.StatusNotModified)
 			})
 			mux.HandleFunc("GET "+container+"/json", func(w http.ResponseWriter, _ *http.Request) {
-				w.Write([]byte(`{"Id":"c1","State":{"Running":true}}`)) //nolint:errcheck
+				w.Write([]byte(`{"Id":"c1","State":{"Running":true},"HostConfig":{"Runtime":"earlier"}}`)) //nolint:errcheck
 			})
 
-			sb, err := NewDocker(fakeDocker(t, mux), "net", "test", []string{"gateway:10.0.0.2"}).
+			sb, err := NewDocker(fakeDocker(t, mux), "net", "test", runtime, []string{"gateway:10.0.0.2"}).
 				Create(t.Context(), CreateRequest{RunID: id, Resources: run.Resources{PIDs: 100}})
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(sb).To(Equal(Sandbox{RunID: id, ContainerID: "c1", Endpoint: "http://terrarium-sbx-" + id.String() + ":7777", Running: true}))
+			g.Expect(sb).To(Equal(Sandbox{RunID: id, ContainerID: "c1", Endpoint: "http://terrarium-sbx-" + id.String() + ":7777", Running: true, Runtime: "earlier"}),
+				"the runtime of the existing container")
+			g.Expect(created.HostConfig.Runtime).To(Equal(runtime))
 			g.Expect(created.HostConfig.ExtraHosts).To(Equal([]string{"gateway:10.0.0.2"}))
 			g.Expect(created.HostConfig.limits).To(Equal(want))
 		})
@@ -104,12 +105,60 @@ func TestDockerCheckNetwork(t *testing.T) {
 				w.WriteHeader(tc.status)
 				w.Write([]byte(tc.body)) //nolint:errcheck
 			})
-			err := NewDocker(fakeDocker(t, mux), "net", "test", nil).CheckNetwork(t.Context())
+			err := NewDocker(fakeDocker(t, mux), "net", "test", "runsc", nil).CheckNetwork(t.Context())
 			if tc.wantErr == "" {
 				g.Expect(err).NotTo(HaveOccurred())
 				return
 			}
 			g.Expect(err).To(MatchError(ContainSubstring(tc.wantErr)))
+		})
+	}
+}
+
+func TestParseRuntime(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	g.Expect(ParseRuntime("runsc")).To(Equal("runsc"))
+	g.Expect(ParseRuntime("unsafe-runc")).To(Equal("runc"))
+	for _, setting := range []string{"", "runc", "unsafe", "RUNSC", "unsafe-runsc", "kata"} {
+		_, err := ParseRuntime(setting)
+		g.Expect(err).To(MatchError(ContainSubstring("'"+setting+"', but must be")), setting)
+	}
+}
+
+func TestDockerCheckRuntime(t *testing.T) {
+	t.Parallel()
+	const features = `{"runsc":{"path":"/usr/bin/runsc","status":{"org.opencontainers.runtime-spec.features":"{\"potentiallyUnsafeConfigAnnotations\":[\"%s\"]}"}}}`
+	for name, tc := range map[string]struct {
+		runtime  string
+		status   int
+		runtimes string
+		wantErr  string
+	}{
+		"gVisor":                 {"runsc", 200, fmt.Sprintf(features, "dev.gvisor.flag.debug"), ""},
+		"missing":                {"runsc", 200, `{"runc":{"path":"runc"}}`, "gVisor is missing"},
+		"another program":        {"runsc", 200, fmt.Sprintf(features, "org.systemd.property."), "does not identify itself as gVisor"},
+		"says nothing of itself": {"runsc", 200, `{"runsc":{"path":"/usr/bin/runsc"}}`, "does not identify itself as gVisor"},
+		"docker fails":           {"runsc", 500, `{}`, "docker info"},
+		"unsafe setting":         {"runc", 200, `{"runc":{"path":"runc"}}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /"+apiVersion+"/info", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(`{"DefaultRuntime":"runsc","Runtimes":` + tc.runtimes + `}`)) //nolint:errcheck
+			})
+			err := NewDocker(fakeDocker(t, mux), "net", "test", tc.runtime, nil).CheckRuntime(t.Context())
+			if tc.wantErr == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(tc.wantErr)))
+			if tc.status == http.StatusOK {
+				g.Expect(err).To(MatchError(And(ContainSubstring("install gVisor (https://"), ContainSubstring("TERRARIUM_SANDBOX_RUNTIME=unsafe-runc"))))
+			}
 		})
 	}
 }

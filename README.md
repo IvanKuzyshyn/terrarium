@@ -51,7 +51,8 @@ flowchart LR
 **Install yourself** (everything else comes from mise):
 
 - macOS (credentials are kept in the macOS keychain)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/), running
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/), running. It cannot run gVisor, so it
+  needs the unsafe setting below
 - [mise](https://mise.jdx.dev) (`brew install mise`)
 
 Then, in the repository, let mise install the pinned tools (Go, Node, jq and yq):
@@ -82,6 +83,19 @@ mise run credentials
 
 Pick what you have and paste each key. They go to the macOS keychain, and from there only to the
 gateway. After changing one, run `mise run up` again.
+
+**Sandbox runtime.** Sandboxes run under [gVisor](https://gvisor.dev), which keeps agents away from the
+host's kernel. The worker refuses to start without it. Docker Desktop has no gVisor, and there is no
+ready-made Linux VM for macOS yet. To use plain containers there, accept the weaker isolation once:
+
+```bash
+mise set --file mise.local.toml TERRARIUM_SANDBOX_RUNTIME=unsafe-runc
+```
+
+On Docker Desktop an escape from a plain container ends in Docker's VM, next to all your other
+containers; on Linux it ends on the host. The web UI marks every run that used a plain container. To go
+back to gVisor, delete the line from `mise.local.toml`. On Linux, [install
+gVisor](https://gvisor.dev/docs/user_guide/install/) instead: run `sudo runsc install` and restart Docker.
 
 ## Run
 

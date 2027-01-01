@@ -11,7 +11,7 @@ import { RelTime } from "@/components/rel-time";
 import { RunStatusDot } from "@/components/status-dot";
 import { githubWork, harnessEvent, lastMessage, repeatedResults } from "@/lib/events";
 import { formatTokens, shortId } from "@/lib/format";
-import { hasEnded, isCancelling, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus } from "@/lib/types";
+import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus } from "@/lib/types";
 import { EventItem, egressReason } from "./event-item";
 import { CloseButton } from "./close-button";
 
@@ -191,6 +191,12 @@ function Header({ run, onClose }: { run: Run; onClose: () => void }) {
           <RelTime iso={run.created_at} />
         </Meta>
       </dl>
+      {isUnsafeRuntime(run) && (
+        <p className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-200">
+          <strong>Unsafe runtime.</strong> The sandbox is a plain container ({run.runtime}), not gVisor, and shares the host&apos;s
+          kernel.
+        </p>
+      )}
       <StateNote run={run} />
     </header>
   );
@@ -439,6 +445,7 @@ function Details({ run }: { run: Run }) {
     ["Repo", run.repo ? <RepoLink repo={run.repo} /> : "–"],
     ["Preset", run.preset],
     ["Model", run.model ?? "harness default"],
+    ["Runtime", run.runtime ? `${run.runtime} (${isUnsafeRuntime(run) ? "plain container, unsafe" : "gVisor"})` : "–"],
     ["Tokens", run.tokens_used.toLocaleString("en-US")],
     [
       "Cost",

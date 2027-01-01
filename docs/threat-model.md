@@ -116,7 +116,7 @@ flags naive payloads; it is not a boundary.
 |---|---|---|
 | `npm install` / `pip install` runs attacker code | It runs inside the same sandbox boundary: non-root, no capabilities, read-only root, no host mounts, egress allowlist | Demonstrated (container hardening checked with `docker inspect`) |
 | Typosquatted or malicious package | Design: internal registry mirror with allowlisted packages, lockfile-only installs | Design |
-| Container escape via kernel bug | Shared kernel locally | Design: gVisor or Kata/Firecracker microVM per sandbox in the real setup |
+| Container escape via kernel bug | gVisor by default: the sandbox talks to its userspace kernel, not to the host's. The worker refuses to start if Docker's `runsc` is missing or does not identify itself as gVisor. Plain containers need `TERRARIUM_SANDBOX_RUNTIME=unsafe-runc`, which only the operator can set; each run records its runtime and the web UI marks unsafe ones | Demonstrated (live, `docs/drills.md`). Residual: gVisor is not a hardware boundary, and with the unsafe setting the kernel is shared. Design: Kata/Firecracker microVM per sandbox in the real setup |
 | Agent-written code with vulnerabilities or backdoors | The platform cannot merge anything; agents have no push credentials | Demonstrated (no git credentials exist). Design: PR-only output, branch protection, required review and CI, SAST on agent PRs |
 | Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
 
@@ -151,7 +151,8 @@ uid 1000.
 
 1. The worker holds the Docker socket (root-equivalent on the host).
 2. Sandboxes share one network; isolation between them relies on the sandboxd token.
-3. Docker containers share the host kernel.
+3. With `TERRARIUM_SANDBOX_RUNTIME=unsafe-runc`, the only option on Docker Desktop, sandboxes share the
+   kernel of the host or of Docker's VM.
 4. Allowlisted hosts can receive exfiltrated data.
 5. All engineers share one API key per vendor; a gateway compromise exposes both keys.
 6. No TLS between components on the local machine; the web UI is plain HTTP on localhost.

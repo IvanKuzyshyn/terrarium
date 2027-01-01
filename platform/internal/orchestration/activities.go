@@ -97,6 +97,10 @@ func (a *Activities) Provision(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
+	// Not the configured runtime: an earlier attempt may have created the sandbox under another one.
+	if err := a.Store.SetRunRuntime(ctx, id, sb.Runtime); err != nil {
+		return err
+	}
 	c := a.client(sb)
 	if err := a.waitHealthy(ctx, c, time.Minute); err != nil {
 		return err

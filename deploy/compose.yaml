@@ -146,6 +146,8 @@ services:
       # Commit identity for agent pushes; `mise run up` takes it from the host's git config.
       TERRARIUM_GIT_USER_NAME: ${TERRARIUM_GIT_USER_NAME:-}
       TERRARIUM_GIT_USER_EMAIL: ${TERRARIUM_GIT_USER_EMAIL:-}
+      # Without gVisor the worker refuses to start, unless this is `unsafe-runc` (plain containers).
+      TERRARIUM_SANDBOX_RUNTIME: ${TERRARIUM_SANDBOX_RUNTIME:-runsc}
     secrets: [session_key]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

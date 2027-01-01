@@ -25,6 +25,7 @@ export interface Run {
   tokens_used: number;
   cost_usd: number;
   cost_complete: boolean;
+  runtime?: string;
   created_at: string;
   started_at?: string;
   ended_at?: string;
@@ -32,6 +33,9 @@ export interface Run {
 
 // cancel_requested stays true after the end, whatever the outcome.
 export const isCancelling = (run: Run) => run.cancel_requested && !hasEnded(run.status);
+
+// Anything but gVisor is a plain container. Without a runtime there was no sandbox, or it was not recorded.
+export const isUnsafeRuntime = (run: Run) => Boolean(run.runtime) && run.runtime !== "runsc";
 
 export interface RunList {
   runs: Run[];
