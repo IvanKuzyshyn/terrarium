@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { absTime, formatDuration } from "@/lib/format";
-import type { Session } from "@/lib/types";
+import { hasEnded, type Run } from "@/lib/types";
 
 const noopSubscribe = () => () => {};
 
@@ -36,15 +36,10 @@ export function LocalTime({ iso, className }: { iso: string; className?: string 
   );
 }
 
-const ENDED: Session["display_status"][] = ["complete", "failed", "stopped"];
-
-// Ticks every second while the session is not stopped; the API value is authoritative otherwise.
-export function LiveDuration({ session }: { session: Pick<Session, "duration_seconds" | "display_status" | "created_at"> }) {
-  const live = !ENDED.includes(session.display_status);
-  const now = useNow(1000, live);
-  const seconds =
-    live && now !== null
-      ? Math.max(session.duration_seconds, (now - new Date(session.created_at).getTime()) / 1000)
-      : session.duration_seconds;
-  return <span className="tabular-nums">{formatDuration(seconds)}</span>;
+// How long the run has been or was running; ticks every second until it ends.
+export function LiveDuration({ run }: { run: Run }) {
+  const now = useNow(1000, run.started_at !== undefined && !hasEnded(run.status));
+  const end = run.ended_at ? Date.parse(run.ended_at) : now;
+  if (!run.started_at || end === null) return <span>–</span>;
+  return <span className="tabular-nums">{formatDuration((end - Date.parse(run.started_at)) / 1000)}</span>;
 }

@@ -1,31 +1,30 @@
 import { capitalize } from "@/lib/format";
+import { isCancelling, type Run } from "@/lib/types";
 
-// Session display statuses and turn statuses share one palette.
+// The API's run statuses, plus "cancelling" for a run that was asked to stop but has not ended.
 const DOT: Record<string, string> = {
-  pending: "bg-slate-400",
-  provisioning: "bg-amber-400",
-  idle: "bg-violet-400",
-  running: "bg-sky-400 animate-pulse",
-  stopping: "bg-orange-400",
-  stopped: "bg-zinc-500",
-  failed: "bg-red-500",
   queued: "bg-slate-400",
-  complete: "bg-emerald-400",
-  limit_exceeded: "bg-amber-400",
+  running: "bg-sky-400 animate-pulse",
+  cancelling: "bg-orange-400 animate-pulse",
+  succeeded: "bg-emerald-400",
+  failed: "bg-red-500",
+  needs_input: "bg-amber-400",
+  cancelled: "bg-zinc-500",
 };
 
 const TEXT: Record<string, string> = {
-  pending: "text-slate-300",
-  provisioning: "text-amber-300",
-  idle: "text-violet-300",
-  running: "text-sky-300",
-  stopping: "text-orange-300",
-  stopped: "text-zinc-400",
-  failed: "text-red-300",
   queued: "text-slate-300",
-  complete: "text-emerald-300",
-  limit_exceeded: "text-amber-300",
+  running: "text-sky-300",
+  cancelling: "text-orange-300",
+  succeeded: "text-emerald-300",
+  failed: "text-red-300",
+  needs_input: "text-amber-300",
+  cancelled: "text-zinc-400",
 };
+
+export function RunStatusDot({ run }: { run: Run }) {
+  return <StatusDot status={isCancelling(run) ? "cancelling" : run.status} />;
+}
 
 export function StatusDot({ status, className = "" }: { status: string; className?: string }) {
   return (

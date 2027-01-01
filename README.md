@@ -23,11 +23,6 @@ The research behind this project was influenced by
 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox),
 [Google AX](https://github.com/google/ax), and [Omnigent](https://github.com/omnigent-ai/omnigent).
 
-> **The web UI does not work at the moment.** Runs have replaced sessions in the server. The web
-> UI still expects sessions until [#33](https://github.com/IvanKuzyshyn/terrarium/issues/33); you can
-> log in and copy your token, but not start or view runs. Use the HTTP API or
-> [MCP](docs/contracts/mcp.md) until then.
-
 ## Architecture
 
 A single-machine prototype of an internal platform for remote coding agents. An engineer starts a
@@ -41,7 +36,7 @@ your own API key, and the real credentials never enter a sandbox.
 
 ```mermaid
 flowchart LR
-    E[Engineer: curl] --> API[server: HTTP API]
+    E[Engineer: web UI or curl] --> API[server: HTTP API]
     API --> PG[(Postgres)]
     API -->|start, cancel| T[Temporal] --> PG
     WK[worker: run workflows] --> T
@@ -98,8 +93,8 @@ This builds the images, applies migrations and starts Postgres, Temporal, the se
 the worker and the web UI. `mise run down` stops everything and keeps the data; `mise tasks` lists
 the other commands.
 
-- Web UI: http://127.0.0.1:3000. Not usable for runs until #33 (see above). Log in with a user name; a
-  new name creates the user. The user menu (top right) copies your API token.
+- Web UI: http://127.0.0.1:3000. Start, watch and cancel runs. Log in with a user name; a new name
+  creates the user. The user menu (top right) copies your API token.
 - API: http://127.0.0.1:8080 (`Authorization: Bearer <token>`), see `docs/contracts/api.md`.
   Interactive docs: http://127.0.0.1:8080/docs (also **API** in the web UI's top bar); spec at
   `/openapi.yaml`. A token is also returned by
