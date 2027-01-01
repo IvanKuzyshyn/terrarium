@@ -29,6 +29,8 @@ type Server struct {
 	SnapshotRegion   string `env:"TERRARIUM_SNAPSHOT_REGION" envDefault:"us-east-1"`
 	SnapshotEndpoint string `env:"TERRARIUM_SNAPSHOT_ENDPOINT"`
 	StorageKeyFile   string `env:"TERRARIUM_STORAGE_KEY_FILE" envDefault:"/run/secrets/storage_read_key"`
+	// See Worker.
+	SnapshotCredentialsFile string `env:"TERRARIUM_SNAPSHOT_CREDENTIALS_FILE"`
 	// What each user's runs may cost per day. Must match the worker's.
 	UserDailyLimit USD `env:"TERRARIUM_USER_DAILY_LIMIT_USD" envDefault:"10"`
 }
@@ -85,6 +87,9 @@ type Worker struct {
 	SnapshotEndpoint string `env:"TERRARIUM_SNAPSHOT_ENDPOINT"`
 	// Secret key for that service; not used with Amazon S3.
 	StorageKeyFile string `env:"TERRARIUM_STORAGE_KEY_FILE" envDefault:"/run/secrets/storage_key"`
+	// Temporary credentials for Amazon S3, which the host renews. For hosts whose containers cannot reach the
+	// instance metadata service. Empty: the AWS SDK looks for credentials itself.
+	SnapshotCredentialsFile string `env:"TERRARIUM_SNAPSHOT_CREDENTIALS_FILE"`
 	// How many runs of all users may be running at once; the others wait in a queue.
 	MaxRuns int `env:"TERRARIUM_MAX_RUNS" envDefault:"2"`
 	// What each user's runs may cost per day, checked when a run starts.

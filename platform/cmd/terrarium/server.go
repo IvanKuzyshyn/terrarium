@@ -46,7 +46,7 @@ func runServer(ctx context.Context) error {
 		return err
 	}
 	// As in the worker, nothing checks here that the service works.
-	snapshots, err := bucket.Open(ctx, cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile)
+	snapshots, err := bucket.Open(ctx, cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile, cfg.SnapshotCredentialsFile)
 	if err != nil {
 		return fmt.Errorf("snapshot bucket: %w", err)
 	}
