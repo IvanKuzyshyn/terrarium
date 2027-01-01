@@ -164,7 +164,7 @@ sandbox serves. No model was involved. Times and memory are x86-64 / arm64.
 
 | Drill | gVisor | Plain container |
 |---|---|---|
-| Install the browser and Playwright, one test | 22 s / 18 s. Some installs took 30 s longer | 13 s / 11 s |
+| Install the browser and Playwright, one test | 22 s / 18 s. Some took 30 s longer, until `install-browser` turned off apt's pipelining: then none of 25 downloads on a Mac (plain container) | 13 s / 11 s |
 | The test again, 8 times | Passed each time, 3.0 s / 3.0 s | Passed each time, 1.8 s / 1.7 s |
 | Peak memory of that test | 714 / 732 MB | 324 / 336 MB |
 | 20 tests with large pages, 1 worker | Passed, 23 s / 16 s, 840 / 880 MB | Passed, 9 s / 8 s, 509 / 495 MB |
