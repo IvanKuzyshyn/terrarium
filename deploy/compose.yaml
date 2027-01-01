@@ -135,6 +135,30 @@ services:
     ports: ["127.0.0.1:8233:8080"]
     depends_on: { temporal: { condition: service_healthy } }
 
+  # VersityGW: an S3 API for a directory. Keeps the runs' snapshots. Must never join the sandbox network.
+  storage:
+    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    restart: unless-stopped
+    entrypoint:
+      - sh
+      - -euc
+      - |
+        ROOT_SECRET_ACCESS_KEY="$$(cat /run/secrets/storage_key)"
+        test -n "$$ROOT_SECRET_ACCESS_KEY" || { echo "TERRARIUM_STORAGE_KEY is not set" >&2; exit 1; }
+        export ROOT_SECRET_ACCESS_KEY
+        mkdir -p "/data/$$BUCKET"
+        exec versitygw --quiet --port :7070 --health /healthz posix /data
+    environment:
+      BUCKET: &snapshot-bucket ${TERRARIUM_SNAPSHOT_BUCKET:-terrarium-snapshots}
+      ROOT_ACCESS_KEY_ID: terrarium
+      VGW_REGION: &snapshot-region ${TERRARIUM_SNAPSHOT_REGION:-us-east-1}
+    secrets: [storage_key]
+    volumes: [storage-data:/data]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:7070/healthz"]
+      interval: 2s
+      retries: 30
+
   worker:
     <<: *control-plane
     command: ["worker"]
@@ -149,7 +173,12 @@ services:
       TERRARIUM_GIT_USER_EMAIL: ${TERRARIUM_GIT_USER_EMAIL:-}
       # Without gVisor the worker refuses to start, unless this is `unsafe-runc` (plain containers).
       TERRARIUM_SANDBOX_RUNTIME: ${TERRARIUM_SANDBOX_RUNTIME:-runsc}
-    secrets: [session_key]
+      TERRARIUM_SNAPSHOT_BUCKET: *snapshot-bucket
+      TERRARIUM_SNAPSHOT_REGION: *snapshot-region
+      # Set to an empty value: Amazon S3.
+      TERRARIUM_SNAPSHOT_ENDPOINT: ${TERRARIUM_SNAPSHOT_ENDPOINT-http://storage:7070}
+    # Does not wait for `storage`: without it runs work and only their snapshots are missing.
+    secrets: [session_key, storage_key]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     # On the sandbox network to reach sandboxd. It serves only /healthz there.
@@ -180,6 +209,9 @@ secrets:
     # Not a `file`: that is a bind mount, which keeps the owner and mode 0600 of the host user, so the
     # server cannot read it on Linux, and which a Docker daemon in a VM cannot find.
     environment: TERRARIUM_SESSION_KEY
+  storage_key:
+    # Secret key of `storage`; created once by `mise run up`.
+    environment: TERRARIUM_STORAGE_KEY
   # `mise run up` fills these from the macOS keychain; they are never written to disk in the repo.
   # Empty: requests for that provider are refused with an error naming the key.
   anthropic_api_key:
@@ -206,3 +238,4 @@ networks:
 
 volumes:
   postgres-data:
+  storage-data:

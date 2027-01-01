@@ -48,12 +48,13 @@ jobs:
       - uses: actions/checkout@v7
       # Server and worker derive secrets from this key; `mise run up` creates it on a developer machine.
       - run: echo "TERRARIUM_SESSION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      - run: echo "TERRARIUM_STORAGE_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       # The worker refuses to start without it.
       - name: Install gVisor
         run: sudo deploy/install-gvisor.sh
       - run: docker compose -f deploy/compose.yaml run --rm --build migrate
       - run: docker compose -f deploy/compose.yaml run --rm temporal-schema
-      - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui server gateway worker
+      - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui storage server gateway worker
       # For mise itself and the pinned CLAUDE_CODE_VERSION and CODEX_VERSION.
       - uses: ./.github/actions/setup-mise
       - run: make -C platform image-agent
