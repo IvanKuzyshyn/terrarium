@@ -144,6 +144,8 @@ costs only its storage. Every minute it checks:
   the remaining ones no longer count.
 - **A run started in the last moment**, between the check and the shutdown, is not lost if it was still queued: it starts after the next
   start. If it was running already, it fails with `sandbox lost`. This takes a tunnel opened in that same second.
+- **If the first boot could not download the repository**, the instance stops after 2 hours, but once started again it does not stop
+  itself. Replace it, as described below, instead of starting it.
 - To keep the instance on, run `sudo systemctl stop terrarium-idle.timer` on it. This lasts until the next start of the instance or of
   `terrarium.service`.
 - `journalctl -u terrarium-idle -g stopping` shows when and why it stopped. To stop it yourself, from your machine:
