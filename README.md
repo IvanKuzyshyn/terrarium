@@ -72,8 +72,8 @@ mise trust && mise install
 | [OpenAI API key](https://platform.openai.com/api-keys), optional | Runs with `"harness": "codex"` | Same, for Codex runs |
 | [GitHub fine-grained token](https://github.com/settings/personal-access-tokens/new), optional; see [GitHub](#github) | Agents pushing branches and opening draft PRs; private repositories | Public repositories still clone; pushes and PRs are refused |
 
-Every request is billed to these keys. A run stops at $2 or 30 minutes by default, but there is no limit
-per user or day yet, so also set a monthly spend limit in the vendor's console.
+Every request is billed to these keys. A run stops at $2 or 30 minutes by default, and each user can
+spend $10 a day (see [Limits](#limits)). Also set a monthly spend limit in the vendor's console.
 
 **Codex is experimental.** It is covered by tests against a fake OpenAI API, but has not been run with
 a real key.
@@ -102,7 +102,7 @@ ports open on the Mac's 127.0.0.1 only, and the VM sees no files of the Mac.
 - **After restarting the Mac**, run `mise run vm-create` again to start the existing VM, then
   `mise run up`. `limactl stop terrarium` stops the VM and keeps the data.
 - **Memory:** the VM has 4 CPUs and 8 GB, and holds on to all 8 GB until it stops. The idle stack needs
-  about 1.3 GB and each run may use up to 4 GB, so for several heavy runs at once give it more: stop it,
+  about 1.3 GB and each run may use up to 4 GB, so for two heavy runs at once, the default limit, give it more: stop it,
   then `limactl edit --memory 12 terrarium`.
 - **Disk:** about 10 GB after the first `mise run up`, growing to at most 40 GB, plus 1 GB for the download.
 - **Removing it:** `mise run vm-delete` asks first, because it also deletes the database: all users, runs
@@ -196,7 +196,19 @@ tokens working.
 
 Every user can see every run. Only the user who started a run and admins can cancel it, follow up on it or download its
 snapshot. A follow-up belongs to whoever starts it: an admin who continues someone else's run pays for it from their own
-limits. An admin cannot manage users in the web UI or the API.
+daily limit. An admin cannot manage users in the web UI or the API.
+
+### Limits
+
+| Setting | Default | Limits |
+|---|---|---|
+| `TERRARIUM_MAX_RUNS` | 2 | Runs at work at once, of all users. Others wait in a queue and start in order. Each may use 4 GB of memory |
+| `TERRARIUM_USER_DAILY_LIMIT_USD` | 10 | What the runs that a user starts on one day (UTC) may cost. Then the user cannot start more until midnight UTC, and the user's queued runs fail |
+| `limits` in `platform/config/presets.yaml` | $2, 30 minutes | Each run |
+
+Set the first two in `mise.local.toml`, as `TERRARIUM_GITHUB_REPOS` above, and run `mise run up` after a change. Admins have
+the same daily limit. It can be exceeded by one run's cost limit and a few requests; the
+[contract](docs/contracts/api.md#daily-limit) has the worst case.
 
 **Upgrading from a version without passwords:** `mise run up` ends every login and API token from before. Nobody
 can log in until you run `mise run users add <name>` for them, with `--admin` for yourself; `up` lists the
@@ -254,7 +266,7 @@ This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and 
 UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
 orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), follow-ups (fallbacks, branches, chains), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
-authorization, snapshot downloads, idempotency, SSE). It needs Postgres but no Temporal server.
+authorization, snapshot downloads, idempotency, daily limit, SSE), and the queue with concurrent workers. It needs Postgres but no Temporal server.
 
 ```bash
 mise run test-isolation

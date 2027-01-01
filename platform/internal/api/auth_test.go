@@ -84,7 +84,7 @@ func TestPasswordLogin(t *testing.T) {
 	g.Expect(in).To(HaveKeyWithValue("name", "carol"))
 	session := in["token"].(string)
 	_, me := e.do(t, http.MethodGet, "/whoami", session, nil)
-	g.Expect(me).To(Equal(map[string]any{"name": "carol", "admin": true}))
+	g.Expect(me).To(And(HaveKeyWithValue("name", "carol"), HaveKeyWithValue("admin", true)))
 
 	// A wrong password, an unknown user, a user without a password and an impossible name look the same.
 	_, err := e.st.Pool().Exec(context.Background(), `INSERT INTO users (name) VALUES ('old')`)

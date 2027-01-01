@@ -67,7 +67,7 @@ func runServer(ctx context.Context) error {
 			Providers: map[string]auth.Provider{"password": passwords}, Passwords: passwords, AuthRecheck: 10 * time.Second,
 			Policy: authz.OwnerOrAdmin{}, Snapshots: snapshots,
 			LoginHosts: cfg.LoginAllowedHosts, Log: slog.Default(), EventPoll: 500 * time.Millisecond,
-			DenyNet: sandboxNet, Repos: cfg.GitHubRepos,
+			DenyNet: sandboxNet, Repos: cfg.GitHubRepos, DailyLimitUSD: float64(cfg.UserDailyLimit),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

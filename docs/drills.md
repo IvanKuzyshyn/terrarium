@@ -194,3 +194,16 @@ with a snapshot of 60 MB were put in the database and the storage by a script.
 | Z3 | What the server's key can do | Read, write and delete through `storage-read`; each key at the other service | Reading works. Writing and deleting get `AccessDenied`, the other key `SignatureDoesNotMatch` |
 | Z4 | Storage down | Stop `storage-read`, then download | `503` at once; the rest of the server works |
 | Z5 | Admin acts on a run of `alice` | Follow up and cancel in the web UI | The follow-up belongs to `root`; the events say `continued by root` and `cancelled by root` |
+
+## Queue and daily limit
+
+Run live on 2027-01-01 on Docker Desktop with plain containers, in a separate Compose project. A script that prints one Claude
+Code event per second stood in for the agent, and costs were set in the database.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| L1 | Five runs at once | Five parallel `POST /runs`, the number of `running` runs sampled every 0.5 s | Never more than two; they started in the order they were created, within 2 s after a slot was free |
+| L2 | Worker killed meanwhile | `docker kill` while two worked and three waited, started again after 12 s | The two went on with their slots, then the others started in order. All events stored once, no sandbox left |
+| L3 | Upgrade | The version without limits with four running runs, three queued ones and a follow-up waiting for a snapshot, then the migration and the new version | The four finished, and nothing started before that. The follow-up started first once the storage was back, as the oldest, then the others, two at a time |
+| L4 | Daily limit | `alice` at $10.30 | `429` for a run and a follow-up in the web UI, a tool error for both over MCP, with the amount, the limit and the time. Repeating an accepted request with its key returned its run |
+| L5 | Limit reached while runs wait | `alice` at $8.50 with one running run and one queued, then $10.30. Another user starts a run | The queued one waits with `daily_limit`, then fails with the message. The running one goes on, and the other user's run starts at once |

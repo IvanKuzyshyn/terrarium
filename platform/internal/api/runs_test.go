@@ -189,7 +189,7 @@ func TestPresetEditsDoNotAffectExistingRuns(t *testing.T) {
 	g.Expect(os.WriteFile(path, []byte(edited), 0o600)).To(Succeed())
 	cat, err := catalog.Load(path)
 	g.Expect(err).NotTo(HaveOccurred())
-	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, Log: testutil.Logger()}).Handler())
+	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, DailyLimitUSD: dailyLimit, Log: testutil.Logger()}).Handler())
 	t.Cleanup(srv.Close)
 	e.srv = srv
 

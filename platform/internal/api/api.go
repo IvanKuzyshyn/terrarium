@@ -57,6 +57,8 @@ type Server struct {
 	LoginHosts []string
 	// Repos are the repositories runs may use. The gateway enforces the same list.
 	Repos run.Repos
+	// DailyLimitUSD is what each user's runs may cost per day. The worker enforces the same limit when it starts a run.
+	DailyLimitUSD float64
 }
 
 type route struct {
@@ -119,7 +121,23 @@ func (s *Server) denySandboxes(next http.Handler) http.Handler {
 }
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": owner(r.Context()), "admin": caller(r.Context()).user.Admin})
+	spent, err := s.spending(r.Context(), owner(r.Context()))
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": owner(r.Context()), "admin": caller(r.Context()).user.Admin, "spending": spent})
+}
+
+type spendingJSON struct {
+	UsedUSD  float64   `json:"used_usd" jsonschema:"what the runs you started today have cost so far"`
+	LimitUSD float64   `json:"limit_usd" jsonschema:"once used_usd reaches it, you cannot start or follow up on runs until resets_at"`
+	ResetsAt time.Time `json:"resets_at" jsonschema:"the end of the day, in UTC"`
+}
+
+func (s *Server) spending(ctx context.Context, who string) (spendingJSON, error) {
+	spent, err := s.Store.Spending(ctx, who, s.DailyLimitUSD)
+	return spendingJSON{spent.UsedUSD, spent.LimitUSD, spent.ResetsAt.UTC()}, err
 }
 
 func (s *Server) presets(w http.ResponseWriter, _ *http.Request) {

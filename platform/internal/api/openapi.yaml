@@ -205,10 +205,11 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [name, admin]
+                required: [name, admin, spending]
                 properties:
                   name: { type: string }
                   admin: { type: boolean }
+                  spending: { $ref: "#/components/schemas/Spending" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /presets:
@@ -274,7 +275,8 @@ paths:
       summary: Create a run
       description: |
         Starts the agent once in a new sandbox, with the settings its preset has now; later preset
-        edits do not affect the run.
+        edits do not affect the run. Only a limited number of runs work at once: the others stay `queued` and start
+        in the order they were created.
       operationId: createRun
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -296,6 +298,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/DailyLimit" }
 
   /runs/{id}:
     parameters:
@@ -377,6 +380,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/DailyLimit" }
 
   /runs/{id}/snapshot:
     parameters:
@@ -516,6 +520,13 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    DailyLimit:
+      description: |
+        Your runs of today have used up your daily limit. The error says how much that is and when you can start
+        runs again. Repeating a request that was accepted before, with its idempotency key, still returns its run.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     RunNotFound:
       description: No such run
       content:
@@ -554,6 +565,16 @@ components:
         last_used_at: { type: string, format: date-time, description: To the minute; missing if never used. }
         expires_at: { type: string, format: date-time, description: Missing if it does not expire. }
         token: { type: string, description: The token itself (trm_...); only in the answer that creates it. }
+
+    Spending:
+      type: object
+      description: What the runs you started today have cost, and your daily limit. Days are calendar days in UTC.
+      additionalProperties: false
+      required: [used_usd, limit_usd, resets_at]
+      properties:
+        used_usd: { type: number, description: "Cost estimate. Can still grow a little after a run has ended, and go over the limit." }
+        limit_usd: { type: number, description: "Once `used_usd` reaches it, you cannot start or follow up on runs." }
+        resets_at: { type: string, format: date-time, description: When the next day begins. }
 
     Harness:
       type: string
@@ -627,9 +648,24 @@ components:
           description: |
             What you may do with this run. Whether it is possible now is another question: a run that has ended
             cannot be cancelled, for example.
+        queue: { $ref: "#/components/schemas/Queue" }
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
+
+    Queue:
+      type: object
+      description: Why a queued run has not started. Omitted in lists and for other runs.
+      additionalProperties: false
+      required: [waits_for]
+      properties:
+        waits_for:
+          type: string
+          enum: [slot, snapshot, daily_limit]
+          description: |
+            `slot`: its turn. `snapshot`: the earlier run's snapshot is still being saved. `daily_limit`: the owner's
+            running runs may use up the rest of today's limit. The last two do not hold up other runs.
+        position: { type: integer, minimum: 1, description: Place among the runs that wait for a slot; 1 is next. }
 
     FollowUp:
       type: object

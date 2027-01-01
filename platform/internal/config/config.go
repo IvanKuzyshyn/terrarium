@@ -2,6 +2,10 @@
 package config
 
 import (
+	"fmt"
+	"math"
+	"strconv"
+
 	"github.com/caarlos0/env/v11"
 
 	"terrarium/internal/run"
@@ -25,6 +29,8 @@ type Server struct {
 	SnapshotRegion   string `env:"TERRARIUM_SNAPSHOT_REGION" envDefault:"us-east-1"`
 	SnapshotEndpoint string `env:"TERRARIUM_SNAPSHOT_ENDPOINT"`
 	StorageKeyFile   string `env:"TERRARIUM_STORAGE_KEY_FILE" envDefault:"/run/secrets/storage_read_key"`
+	// What each user's runs may cost per day. Must match the worker's.
+	UserDailyLimit USD `env:"TERRARIUM_USER_DAILY_LIMIT_USD" envDefault:"10"`
 }
 
 type Gateway struct {
@@ -79,10 +85,27 @@ type Worker struct {
 	SnapshotEndpoint string `env:"TERRARIUM_SNAPSHOT_ENDPOINT"`
 	// Secret key for that service; not used with Amazon S3.
 	StorageKeyFile string `env:"TERRARIUM_STORAGE_KEY_FILE" envDefault:"/run/secrets/storage_key"`
+	// How many runs of all users may be running at once; the others wait in a queue.
+	MaxRuns int `env:"TERRARIUM_MAX_RUNS" envDefault:"2"`
+	// What each user's runs may cost per day, checked when a run starts.
+	UserDailyLimit USD `env:"TERRARIUM_USER_DAILY_LIMIT_USD" envDefault:"10"`
 }
 
 type Migrate struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
+}
+
+// USD is a limit in dollars, more than 0.
+type USD float64
+
+// UnmarshalText also refuses "NaN", which would switch the limit off, and "Inf".
+func (u *USD) UnmarshalText(text []byte) error {
+	v, err := strconv.ParseFloat(string(text), 64)
+	if err != nil || !(v > 0) || math.IsInf(v, 1) {
+		return fmt.Errorf("%q is not an amount in dollars above 0", text)
+	}
+	*u = USD(v)
+	return nil
 }
 
 func Load[T any]() (T, error) {

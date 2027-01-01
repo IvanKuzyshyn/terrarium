@@ -2,7 +2,7 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 import { requireAuth } from "./auth";
-import type { ApiToken, CreateRun, Run, RunList } from "./types";
+import type { ApiToken, CreateRun, Run, RunList, Spending } from "./types";
 
 export const API_URL = (process.env.TERRARIUM_API_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
 
@@ -73,6 +73,7 @@ export const deleteToken = (id: string) => api<void>(`/tokens/${encodeURICompone
 // `search` is the query string built by `apiSearch` in lib/query.ts.
 export const listRuns = (search: string) => api<RunList>(`/runs?${search}`);
 export const getRun = (id: string) => api<Run>(`/runs/${encodeURIComponent(id)}`);
+export const getSpending = async () => (await api<{ spending: Spending }>("/whoami")).spending;
 export const listPresets = async () => (await api<{ presets: { name: string }[] }>("/presets")).presets.map((p) => p.name);
 
 export const createRun = (body: CreateRun, idempotencyKey: string) =>

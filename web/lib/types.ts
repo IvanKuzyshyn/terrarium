@@ -37,6 +37,19 @@ export interface FollowUp {
   reason?: string; // why it is less than the conversation, if that was not asked for
 }
 
+// Why a queued run has not started. The position counts the runs that wait for a slot.
+export interface Queue {
+  waits_for: "slot" | "snapshot" | "daily_limit";
+  position?: number;
+}
+
+// Of the viewer's runs that started today (UTC).
+export interface Spending {
+  used_usd: number;
+  limit_usd: number;
+  resets_at: string;
+}
+
 // What the viewer may do with a run, as the API decides, if its status allows it.
 export type Action = "cancel" | "follow_up" | "download_snapshot";
 
@@ -61,6 +74,7 @@ export interface Run {
   follow_up?: FollowUp;
   follow_ups?: string[]; // missing in lists
   allowed_actions: Action[];
+  queue?: Queue; // missing in lists
   created_at: string;
   started_at?: string;
   ended_at?: string;

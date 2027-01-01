@@ -306,19 +306,21 @@ func TestStartRunActivatesTheGatewaySecret(t *testing.T) {
 	id, hash := createRun(t, st, run.StatusQueued), []byte("hash")
 	_, err := st.GatewayRunBySecretHash(ctx, hash)
 	g.Expect(err).To(MatchError(store.ErrNotFound), "before the run starts")
-	for _, want := range []bool{true, false} { // the second call is a retry after a commit
-		changed, err := st.StartRun(ctx, id, hash)
+	for range 2 { // the second call is a retry after a commit
+		waits, err := st.StartRun(ctx, id, hash, limits)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(changed).To(Equal(want))
+		g.Expect(waits).To(BeFalse())
+		g.Expect(eventStatuses(t, st, id)).To(Equal([]string{"queued", "running"}))
 	}
 	gr, err := st.GatewayRunBySecretHash(ctx, hash)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(gr).To(Equal(store.GatewayRun{ID: id, Status: run.StatusRunning, Harness: "codex"}))
 
 	cancelled := createRun(t, st, run.StatusCancelled)
-	changed, err := st.StartRun(ctx, cancelled, []byte("other"))
+	waits, err := st.StartRun(ctx, cancelled, []byte("other"), limits)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(changed).To(BeFalse())
+	g.Expect(waits).To(BeFalse())
+	g.Expect(mustRun(t, st, cancelled).Status).To(Equal(run.StatusCancelled))
 	_, err = st.GatewayRunBySecretHash(ctx, []byte("other"))
 	g.Expect(err).To(MatchError(store.ErrNotFound), "a run that never started has no gateway access")
 }

@@ -22,7 +22,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `GET` | `/tokens` | – | `200 {"tokens":[{"id","name","created_at","last_used_at"?,"expires_at"?}]}`, your own, newest first. Session token only |
 | `POST` | `/tokens` | `{"name":"laptop","expires_in_hours":24?}` | `201`, the same fields and `token`, which is not shown again. Session token only |
 | `DELETE` | `/tokens/{id}` | – | `204`; `404` if you have no such token. Session token only |
-| `GET` | `/whoami` | – | `200 {"name":"alice","admin":false}` |
+| `GET` | `/whoami` | – | `200 {"name":"alice","admin":false,"spending":{"used_usd":3.2,"limit_usd":10,"resets_at":"RFC3339"}}`; see [Daily limit](#daily-limit) |
 | `GET` | `/presets` | – | `200 {"presets":[{"name":"default"},{"name":"explore"}]}` |
 | `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
 | `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` and `result` |
@@ -77,8 +77,7 @@ follow up on it or download its snapshot; anyone else gets `403`. The kind of to
 - `allowed_actions` of a run says which of these the caller may do. It does not say whether the run's status
   allows it now. The web UI and MCP clients use it instead of knowing the rule.
 - The owner is the user who started the run. A follow-up belongs to whoever starts it, also when an admin continues
-  the run of someone else: it counts toward the limits of that admin, not of the earlier run's owner. A daily limit per
-  user is planned.
+  the run of someone else: it counts toward the [daily limit](#daily-limit) of that admin, not of the earlier run's owner.
 - The run's events name who cancelled it, continued it or downloaded its snapshot.
 
 The rule is a `Policy` (`platform/internal/authz`), separate from how users log in. The HTTP API and MCP ask it before
@@ -94,7 +93,7 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 
 | Status | Can become |
 |---|---|
-| `queued` | `running`, `failed` (could not be started), `cancelled` |
+| `queued` | `running`, `failed` (could not be started, or the daily limit was reached), `cancelled` |
 | `running` | `succeeded`, `failed`, `needs_input`, `cancelled` |
 | `succeeded`, `failed`, `needs_input`, `cancelled` | – (terminal) |
 
@@ -102,11 +101,11 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 |---|---|
 | `succeeded` | The agent submitted a result with this status |
 | `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer with a [follow-up](#follow-ups) |
-| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning failed, the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
+| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning failed, the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, the [daily limit](#daily-limit) was reached before it could start, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
 | `cancelled` | The owner or an admin cancelled it before a result was submitted |
 
 **Starting.** `POST /runs` also answers `202` when Temporal is down. The run stays `queued`, and the
-worker starts it within about 30 seconds after Temporal is back. There is no limit on runs at once.
+worker starts it within about 30 seconds after Temporal is back.
 
 **Idempotency.** With an `Idempotency-Key` header (1–255 printable ASCII characters, no spaces), a
 retry returns the run the first request created, in its current state, even if the preset has changed
@@ -150,6 +149,7 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "follow_up": {"of": "uuid", "start_clean": false, "branch": "terrarium/<run id>/...", "inherited": "conversation"},
   "follow_ups": ["uuid"],          // the runs that continue this one, oldest first; omitted in lists and if none
   "allowed_actions": ["cancel", "follow_up", "download_snapshot"], // see Authorization; can be empty
+  "queue": {"waits_for": "slot", "position": 3}, // see Queue; only while it is queued, omitted in lists
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts
   "ended_at": "RFC3339"            // omitted until it ends
@@ -158,6 +158,52 @@ and returns it with `200`, so a cancel that loses the race against completion is
 // RunEvent
 {"id": 42, "run_id": "uuid", "kind": "lifecycle|harness|stderr|egress|system", "payload": {...}, "ts": "RFC3339"}
 ```
+
+### Queue
+
+At most two runs of all users are `running` at once (`TERRARIUM_MAX_RUNS`), because each may use 4 GB of the machine's
+memory. The others stay `queued` and start in the order they were created, within about 2 seconds after a run ends. Their
+time limit begins when they start. A queued run can be cancelled at once.
+
+`queue` of a queued run says what it waits for:
+
+| `queue.waits_for` | Meaning |
+|---|---|
+| `slot` | Its turn. `queue.position` is its place in line, and 1 is next |
+| `snapshot` | The snapshot of the run it continues is still being saved, see [Follow-ups](#follow-ups) |
+| `daily_limit` | Its owner's running runs may use up the rest of the [daily limit](#daily-limit) |
+
+Only runs that wait for a slot are in line. The others hold up nobody, and take their place by creation time once they can
+go on.
+
+- There is no separate queue: the order and the free slots are computed from the runs in Postgres, each time a run asks
+  whether it may start. One at a time may ask, so several workers cannot give away the same slot.
+- A slot is a run with the status `running`. If a worker is lost, the next one goes on with the same run and slot; if the
+  run's workflow is gone, the run fails within about 30 seconds and the slot is free.
+- After the host lowers the limit, running runs go on, and no other starts until there are fewer than the new limit.
+- The slot is free when the run ends. Its sandbox can exist a little longer, while the snapshot is saved.
+
+### Daily limit
+
+The runs that a user starts on one day may cost $10 (`TERRARIUM_USER_DAILY_LIMIT_USD`). Admins have the same limit.
+`spending` in `GET /whoami` has the current numbers.
+
+- **A day** is a calendar day in UTC. A run counts with its whole cost for the day it started on, not the day it was created
+  or ended, and for its `owner`.
+- **Once the limit is reached**, `POST /runs` and follow-ups get `429` with what was used, the limit and when the user can start runs
+  again: the next midnight UTC. A retry of a request that was accepted earlier still returns its run.
+- **Queued runs** are checked again when it is their turn. A running run counts with the limit it may still use up ($2), so
+  a queued run waits while `used + what the owner's running runs may still cost` has reached the daily limit. If the limit is
+  reached by what was really spent, it ends as `failed` with the same message, instead of starting unattended the next day.
+- **Running runs** go on. They were counted in full when they started.
+- **Always current values:** the total is computed from `cost_usd`, which can still grow after a run has ended.
+
+**Worst case.** The last run starts with less than $10 used or reserved and may cost $2, so a day costs less than **$12**, plus
+requests in flight when a run reaches its limit or is stopped: at most 4 per run, usually cents ([gateway.md](gateway.md)). In
+theory these 4 cost $42 per run with Claude Opus 5.6, so two such runs at once make it $96. A user who keeps cancelling runs
+with requests in flight can add up to that much for each, until the gateway has charged them. If the host changes the
+limits, the bound is the daily limit plus the largest cost limit of a preset. Around midnight, the runs of both days are
+billed close together.
 
 ### Results
 
@@ -266,7 +312,7 @@ own sandbox, limits, credentials and result, and its `prompt` is only what the u
   other's conversation and the files belong to the repository. The preset's limits are those it has now.
 - **Can change:** `name` and `model`, by default those of the earlier run.
 - **Errors:** `403` for anyone but the owner and admins; `409` if the run has not ended; `400` if the repository is no longer
-  on the operator's list or the preset is gone. `Idempotency-Key` works as for `POST /runs`.
+  on the operator's list or the preset is gone; `429` if the [daily limit](#daily-limit) of whoever follows up is reached. `Idempotency-Key` works as for `POST /runs`.
 
 `follow_up.inherited` says what the run started with. It is missing until the sandbox is ready. An event of kind
 `system` says the same.
@@ -283,7 +329,7 @@ Every follow-up also finds the prompts, errors and results of up to 10 runs befo
 | Snapshot of the earlier run | Outcome |
 |---|---|
 | `available` | `conversation`, or `workspace` if the conversation is not in it |
-| `pending` | The follow-up stays `queued` until the snapshot is ready, at most 15 minutes, and can be cancelled. None of its run time passes. With `start_clean` it does not wait |
+| `pending` | The follow-up stays `queued` until the snapshot is ready, at most 15 minutes after it was created, and can be cancelled. None of its run time passes, and it holds up no other run. With `start_clean` it does not wait |
 | `expired`, `missing`, gone from the storage, damaged | `result` with the reason, in a clean workspace |
 | The storage does not answer | Tried again, then `failed: provisioning failed: the earlier run's snapshot cannot be restored now; ...`. It does not fall back, because the files may be back soon |
 

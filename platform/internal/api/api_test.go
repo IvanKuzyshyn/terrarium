@@ -34,6 +34,8 @@ const (
 	alice = "alice-token"
 	bob   = "bob-token"
 	root  = "root-token" // an admin
+
+	dailyLimit = 10
 )
 
 // someHash is of a password nobody knows; one is enough, because hashing is slow.
@@ -111,6 +113,8 @@ func newEnv(t *testing.T, eventPoll time.Duration) env {
 		EventPoll:   eventPoll,
 		AuthRecheck: 50 * time.Millisecond,
 		Repos:       run.Repos{"octo/hello"},
+
+		DailyLimitUSD: dailyLimit,
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	. "github.com/onsi/gomega"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 
@@ -61,6 +62,7 @@ func newEnv(t *testing.T) env {
 		StopGrace:    30 * time.Millisecond,
 
 		SnapshotSlots: make(chan struct{}, 1),
+		Limits:        store.Limits{MaxRuns: 100, DailyUSD: 100},
 	}}
 }
 
@@ -159,6 +161,36 @@ func TestBegin(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(begin(t, cancelled)).To(BeZero())
 	g.Expect(e.do(t.Context(), e.a.Begin, nil, uuid.New())).NotTo(Succeed(), "unknown run")
+}
+
+// A run that has to wait stays queued, and its time does not start.
+func TestBeginWaitsInTheQueue(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t)
+	e.a.Limits = store.Limits{MaxRuns: 1, DailyUSD: 10}
+	first, second := testutil.CreateRun(t, e.st, testutil.Spec(run.HarnessClaude)), testutil.CreateRun(t, e.st, testutil.Spec(run.HarnessClaude))
+	g.Expect(e.do(t.Context(), e.a.Begin, nil, first)).To(Succeed())
+	err := e.do(t.Context(), e.a.Begin, nil, second)
+	var app *temporal.ApplicationError
+	g.Expect(errors.As(err, &app)).To(BeTrue())
+	g.Expect(app.NonRetryable()).To(BeFalse())
+	g.Expect(app.NextRetryDelay()).To(Equal(queueInterval))
+	g.Expect(testutil.MustRun(t, e.st, second)).To(And(HaveField("Status", run.StatusQueued), HaveField("StartedAt", BeNil())))
+
+	// A worker lost the answer for the first: the next attempt goes on with the slot it has.
+	var timeout time.Duration
+	g.Expect(e.do(t.Context(), e.a.Begin, &timeout, first)).To(Succeed())
+	g.Expect(timeout).To(Equal(time.Hour))
+
+	// The workflow of the first is gone, and the reconciler gives its slot to the next.
+	r := &Reconciler{Store: e.st, Sandboxes: e.fleet, Runs: &fakeRuns{open: map[uuid.UUID]bool{first: false, second: true}}, Log: testutil.Logger()}
+	r.Reconcile(t.Context())
+	_, err = e.st.Pool().Exec(t.Context(), `UPDATE runs SET cost_usd = 10 WHERE id = $1`, first)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(e.do(t.Context(), e.a.Begin, &timeout, second)).To(Succeed())
+	g.Expect(timeout).To(BeZero(), "the workflow ends with the run")
+	g.Expect(testutil.MustRun(t, e.st, second)).To(And(HaveField("Status", run.StatusFailed), HaveField("Error", HavePrefix("daily limit of $10.00"))))
 }
 
 func TestProvision(t *testing.T) {
