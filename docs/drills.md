@@ -1,7 +1,7 @@
 # Resilience and security drills
 
 The automated equivalents are in `platform/internal/orchestration`, `platform/internal/gateway` and
-`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23, for reading the history of a clone and for saving and restoring a snapshot in `platform/internal/isolation`, which
+`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23, for reading the history of a clone, for a test in a headless browser and for saving and restoring a snapshot in `platform/internal/isolation`, which
 CI runs under gVisor and in plain containers (`mise run test-isolation`).
 
 ## Runs
@@ -155,6 +155,25 @@ release-20261231.0, `runc` as the daemon's default), 24 on Docker Desktop.
 | 22 | Something else named `runsc` | Register a wrapper around `runc` as `runsc` and restart the worker | Docker runs containers with it, on the host's kernel. The worker refuses to start: it does not identify itself as gVisor |
 | 23 | Process limits | `docker inspect` of both sandboxes, preset `pids: 400` | `runsc`: 3200 host tasks and `nproc` 400. `runc`: 400 and no `nproc` |
 | 24 | No gVisor | Start the worker with the default setting, then with `unsafe-runc` | It refuses to start and names both ways out; then a run `succeeded`, recorded as `runc` and marked in the web UI |
+
+## Headless browser
+
+Run on 2027-01-01 on GitHub's x86-64 and arm64 runners (4 CPUs, Docker, `runsc` release-20261231.0), in sandboxes with the
+preset `browser`: 2 CPUs, 4 GB, `pids: 400`. Playwright 1.66.1 and Debian's Chromium 156 test a page that the
+sandbox serves. No model was involved. Times and memory are x86-64 / arm64.
+
+| Drill | gVisor | Plain container |
+|---|---|---|
+| Install the browser and Playwright, one test | 22 s / 18 s. Some installs took 30 s longer | 13 s / 11 s |
+| The test again, 8 times | Passed each time, 3.0 s / 3.0 s | Passed each time, 1.8 s / 1.7 s |
+| Peak memory of that test | 714 / 732 MB | 324 / 336 MB |
+| 20 tests with large pages, 1 worker | Passed, 23 s / 16 s, 840 / 880 MB | Passed, 9 s / 8 s, 509 / 495 MB |
+| The same with 4 workers | Passed, 1.7 GB, 395 processes and threads | 4 tests failed at the limit of 400 |
+| Sandbox with 2048, 1024 and 512 MB, one test | Passed | Passed |
+| Chromium without `--no-sandbox` | `No usable sandbox!` | The same |
+| 64 MB `/dev/shm`, without `--disable-dev-shm-usage` | The small test passed | The same |
+| `npx playwright install` with `cdn.playwright.dev` allowed | `403`: redirected to `storage.googleapis.com` | The same |
+| `curl http://localhost:3000` before loopback was in `NO_PROXY` | `403` from the gateway | The same |
 
 ## macOS VM
 

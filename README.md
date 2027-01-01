@@ -256,6 +256,10 @@ run that needs input, or to ask for more, follow up on it with `POST /runs/$RUN/
 in the same conversation, workspace and branch, or with `"start_clean": true` in a clean workspace. Presets (`platform/config/presets.yaml`) set the limits and the hosts
 a sandbox may reach; run `mise run up` after changing them.
 
+With `"preset": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
+downloads the browser first, which takes up to a minute; see
+[A headless browser](docs/contracts/sandboxd.md#a-headless-browser).
+
 ## Tests
 
 ```bash
@@ -274,8 +278,8 @@ mise run test-isolation
 
 This attacks real sandboxes of the running stack, under gVisor and in plain containers: container
 hardening, connections to the host, the cloud metadata address, the stack's services and the internet, the
-egress proxy, the `sandboxd` token, the process limit, a clone with its history, and saving and restoring a snapshot. Nothing is skipped, so it fails where gVisor is
-missing (Docker Desktop) or `octocat/Hello-World` is not in `TERRARIUM_GITHUB_REPOS`. It takes about a minute. Meanwhile the worker is stopped, so runs wait, and the host
+egress proxy, the `sandboxd` token, the process limit, a clone with its history, a test in a headless browser, and saving and restoring a snapshot. Nothing is skipped, so it fails where gVisor is
+missing (Docker Desktop) or `octocat/Hello-World` is not in `TERRARIUM_GITHUB_REPOS`. It takes about two minutes. Meanwhile the worker is stopped, so runs wait, and the host
 listens on ports 18080 and 18081. Its own runs stay in the list as `isolation test`. CI runs it on every pull
 request.
 

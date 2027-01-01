@@ -82,7 +82,8 @@ sandbox image and the provider's hardening flags.
 | `npm ci`, 21,549 files (2 runs each) | 9.4 s, against 6.5 s for plain containers |
 | Compiling the Go server (1 run each) | 18.7 s, against 12.3 s |
 
-Not tested: Codex with a real model, a headless browser, sustained load, and anything on AWS.
+A headless browser was tested later and works, see `docs/drills.md`. Not tested: Codex with a real model, sustained
+load, and anything on AWS.
 
 The tests also showed what the implementation must handle:
 
