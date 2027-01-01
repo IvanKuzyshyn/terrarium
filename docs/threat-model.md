@@ -2,7 +2,7 @@
 
 Scope: the local prototype (one machine, Docker Compose) and the design for a real deployment.
 Every control is marked **Demonstrated** (built and verified in this repo, with the check that
-proves it) or **Design** (described, not built). See `docs/plan/local-prototype-plan.md` for the
+proves it) or **Design** (described, not built). The [README](../README.md#architecture) has the
 architecture.
 
 ## 1. Assets and trust boundaries

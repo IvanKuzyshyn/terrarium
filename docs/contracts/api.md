@@ -1,11 +1,11 @@
 # HTTP API contract (v1)
 
 Base URL: `http://127.0.0.1:8080`. JSON in and out. Machine-readable spec: `GET /openapi.yaml`
-(OpenAPI 3.1, `platform/internal/api/openapi.yaml`); interactive docs: `GET /docs` (Scalar). Tests fail if a
-REST route or response shape differs from the spec, so update it with every API change. Errors: `{"error": "<message>"}` with a 4xx/5xx
+(OpenAPI 3.1, `platform/internal/api/openapi.yaml`); interactive docs: `GET /docs` (Scalar). Tests fail if
+routes, requests or answers differ from the spec, or if it has something that no test uses, so update it with every API change. Errors: `{"error": "<message>"}` with a 4xx/5xx
 status.
 
-**Auth:** every endpoint except `/healthz` and `/login/{provider}` requires `Authorization: Bearer <token>`
+**Auth:** every endpoint except `/healthz`, `/login/{provider}`, `/openapi.yaml` and `/docs` requires `Authorization: Bearer <token>`
 with an API token or a session token, see [Authentication](#authentication). Missing or unknown token → `401`. What a user may do
 with a run: [Authorization](#authorization).
 
@@ -58,7 +58,7 @@ or without a password, and take as long. Login is served only when the addressed
 the web UI, else `Host`) is in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`, which includes
 `127.0.0.1` and `::1`), and never to a page of another origin, else `403`.
 
-**Repeated failures.** After 5 failures for a user name, each further attempt has to wait: 1 second, then twice
+**Repeated failures.** After 5 failures for a user name, each further attempt has to wait after the last refusal: 1 second, then twice
 as long each time, up to a minute. Earlier attempts get `429` with `Retry-After`, and the password is not checked.
 Fifteen minutes without an attempt, or a success, reset the count. Attempts with `previous_token`, any session
 token of that user from the last 90 days, ended or not, are counted by that token instead, so failures of
