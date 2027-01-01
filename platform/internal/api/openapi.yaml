@@ -5,8 +5,8 @@ info:
   description: |
     Run coding agents (Claude Code; Codex is experimental) in disposable sandboxes.
 
-    Log in with `POST /login` (or copy your token from the web UI's user menu) and send it as
-    `Authorization: Bearer <token>`. Every user can read every run; only the user who
+    Create an API token in the web UI, under Account, and send it as `Authorization: Bearer <token>`.
+    Every user can read every run; only the user who
     started it can cancel it or follow up on it. Statuses and events: `docs/contracts/api.md`.
 servers:
   - url: /
@@ -36,16 +36,121 @@ paths:
                 properties:
                   ok: { type: boolean }
 
-  /login:
+  /login/{provider}:
     post:
       tags: [Auth]
-      summary: Log in by user name
+      summary: Log in
       description: |
-        Creates the user on first use and returns their API token; the same name always gets the
-        same token. There is no password, so the server answers only for allowed hosts
-        (`TERRARIUM_LOGIN_ALLOWED_HOSTS`, default `localhost`).
+        Starts a session of 7 days. There is no sign-up: an admin creates the users. The answer to a wrong
+        password and to an unknown or disabled user is the same. Served only on the hosts in
+        `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`).
       operationId: login
       security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          description: The way to log in. `password` is the only one.
+          schema: { type: string }
+      requestBody:
+        required: true
+        description: What the provider asks for; for `password` a user name and a password.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordLogin" }
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [name, token, expires_at]
+                properties:
+                  name: { type: string }
+                  token: { type: string, description: "Session token (trs_...)" }
+                  expires_at: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: Refused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Login is not allowed from this host or from another site's page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such provider
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyAttempts" }
+
+  /logout:
+    post:
+      tags: [Auth]
+      summary: End the session
+      operationId: logout
+      responses:
+        "204": { description: The session token no longer works }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SessionOnly" }
+
+  /password:
+    post:
+      tags: [Auth]
+      summary: Change your password
+      description: Ends all your sessions, this one included. API tokens keep working.
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 15 }
+      responses:
+        "204": { description: Changed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: The current password is wrong, or the request came with an API token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyAttempts" }
+
+  /tokens:
+    get:
+      tags: [Auth]
+      summary: List your API tokens
+      operationId: listTokens
+      responses:
+        "200":
+          description: The tokens that work, newest first, without their secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tokens]
+                properties:
+                  tokens:
+                    type: array
+                    items: { $ref: "#/components/schemas/APIToken" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SessionOnly" }
+    post:
+      tags: [Auth]
+      summary: Create an API token
+      operationId: createToken
       requestBody:
         required: true
         content:
@@ -55,26 +160,34 @@ paths:
               additionalProperties: false
               required: [name]
               properties:
-                name:
-                  type: string
-                  description: Lowercased; 1-39 of a-z 0-9 . _ - starting with a letter or digit.
-                  examples: [ivan.kuzyshyn]
+                name: { type: string, description: 1-100 characters; not unique. }
+                expires_in_hours: { type: integer, minimum: 1, maximum: 8784, description: Without it the token does not expire. }
       responses:
-        "200":
-          description: Logged in
+        "201":
+          description: The token, whose secret is not shown again
           content:
             application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [name, token, created]
-                properties:
-                  name: { type: string }
-                  token: { type: string, description: "API token (trm_...)" }
-                  created: { type: boolean, description: True when this login created the user. }
+              schema: { $ref: "#/components/schemas/APIToken" }
         "400": { $ref: "#/components/responses/BadRequest" }
-        "403":
-          description: Login is not allowed from this host
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SessionOnly" }
+
+  /tokens/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke an API token
+      operationId: deleteToken
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SessionOnly" }
+        "404":
+          description: You have no such token
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -92,9 +205,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [name]
+                required: [name, admin]
                 properties:
                   name: { type: string }
+                  admin: { type: boolean }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /presets:
@@ -315,7 +429,7 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: The user's API token from POST /login or the web UI's user menu.
+      description: An API token, or the session token from a login.
 
   parameters:
     RunID:
@@ -341,6 +455,20 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    SessionOnly:
+      description: The request came with an API token; this needs a session token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyAttempts:
+      description: Too many failed attempts; nothing was checked
+      headers:
+        Retry-After:
+          description: Seconds to wait
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     RunNotFound:
       description: No such run
       content:
@@ -354,6 +482,31 @@ components:
       required: [error]
       properties:
         error: { type: string }
+
+    PasswordLogin:
+      type: object
+      additionalProperties: false
+      required: [name, password]
+      properties:
+        name: { type: string, description: Not case-sensitive., examples: [ivan.kuzyshyn] }
+        password: { type: string }
+        previous_token:
+          type: string
+          description: |
+            The last session token this client had for the user, ended or not. Failed logins from elsewhere
+            then do not slow this one down. Accepted for 90 days after the token was issued.
+
+    APIToken:
+      type: object
+      additionalProperties: false
+      required: [id, name, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, description: To the minute; missing if never used. }
+        expires_at: { type: string, format: date-time, description: Missing if it does not expire. }
+        token: { type: string, description: The token itself (trm_...); only in the answer that creates it. }
 
     Harness:
       type: string

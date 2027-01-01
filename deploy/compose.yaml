@@ -43,11 +43,10 @@ services:
     restart: unless-stopped
     environment:
       <<: *cp-env
-      # Login is by user name only, so it is served only to these hosts (comma-separated).
+      # Hosts that login is served on, against DNS rebinding (comma-separated).
       TERRARIUM_LOGIN_ALLOWED_HOSTS: ${TERRARIUM_LOGIN_ALLOWED_HOSTS:-localhost}
       # GitHub repositories runs may use (comma-separated owner/name). Empty: none.
       TERRARIUM_GITHUB_REPOS: &github-repos ${TERRARIUM_GITHUB_REPOS:-}
-    secrets: [{ source: session_key, uid: "65532", mode: 0400 }]
     ports: ["127.0.0.1:8080:8080"]
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
@@ -198,16 +197,15 @@ services:
     restart: unless-stopped
     environment:
       TERRARIUM_API_URL: http://server:8080
-      # Encrypts the session cookie that carries the engineer's API token; created by `make up`.
+      # Encrypts the session cookie that carries the engineer's session token; created by `mise run up`.
       TERRARIUM_WEB_SECRET: ${TERRARIUM_WEB_SECRET:-}
     ports: ["127.0.0.1:3000:3000"]
     depends_on: { server: { condition: service_healthy } }
 
 secrets:
   session_key:
-    # Derives user API tokens and each run's gateway and sandboxd secrets; created once by `mise run up`.
-    # Not a `file`: that is a bind mount, which keeps the owner and mode 0600 of the host user, so the
-    # server cannot read it on Linux, and which a Docker daemon in a VM cannot find.
+    # Derives each run's gateway and sandboxd secrets; created once by `mise run up`.
+    # Not a `file`: that is a bind mount, which a Docker daemon in a VM cannot find.
     environment: TERRARIUM_SESSION_KEY
   storage_key:
     # Secret key of `storage`; created once by `mise run up`.

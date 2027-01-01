@@ -8,8 +8,11 @@ const STEP_MS = Number(process.env.MOCK_STEP_MS || 700);
 // Cuts every event stream after this many events, to test resuming.
 const DROP_AFTER = Number(process.env.MOCK_DROP_AFTER || Infinity);
 const CANCEL_MS = 3000;
-// token -> user; POST /login adds users (token "<name>-token").
-const TOKENS = { "dev-token": "dev", "mallory-token": "mallory" };
+const PASSWORD = "mock-password-1"; // of every user, until they change it
+const passwords = new Map(); // user -> changed password
+const failures = new Map(); // user -> failed logins in a row; the sixth has to wait
+const sessions = new Map(); // token -> user
+const apiTokens = new Map([["dev-token", { id: randomUUID(), owner: "dev", name: "laptop", created_at: new Date().toISOString() }]]);
 const PRESETS = [{ name: "default" }, { name: "explore" }];
 const ALLOWED_REPOS = ["acme/payments", "acme/web", "octo/cli", "expressjs/cors"];
 const STATUSES = ["queued", "running", "succeeded", "failed", "needs_input", "cancelled"];
@@ -274,6 +277,39 @@ function once(req, res, owner, body, create) {
   return send(res, 202, view(r, true));
 }
 
+async function account(req, res, is, session, owner, id) {
+  const done = () => res.writeHead(204).end();
+  const mine = [...apiTokens].filter(([, t]) => t.owner === owner);
+  const view = (t) => ({ ...t, owner: undefined });
+  if (is("POST", "/logout")) {
+    sessions.delete(session);
+    return done();
+  }
+  if (is("POST", "/password")) {
+    const body = await readJSON(req);
+    if (body?.current_password !== (passwords.get(owner) ?? PASSWORD)) return fail(res, 403, "the current password is wrong");
+    if ([...String(body.new_password ?? "")].length < 15) return fail(res, 400, "the password must have at least 15 characters");
+    passwords.set(owner, body.new_password);
+    for (const [token, user] of sessions) if (user === owner) sessions.delete(token);
+    return done();
+  }
+  if (is("GET", "/tokens")) return send(res, 200, { tokens: mine.map(([, t]) => view(t)).reverse() });
+  if (is("POST", "/tokens")) {
+    const body = await readJSON(req);
+    const name = String(body?.name ?? "").trim();
+    if (name.length < 1 || name.length > 100) return fail(res, 400, "name must be 1-100 characters");
+    const hours = body.expires_in_hours;
+    const t = { id: randomUUID(), owner, name, created_at: new Date().toISOString(), expires_at: hours && new Date(Date.now() + hours * 3_600_000).toISOString() };
+    const token = `trm_${randomUUID()}`;
+    apiTokens.set(token, t);
+    return send(res, 201, { ...view(t), token });
+  }
+  const entry = mine.find(([, t]) => t.id === id);
+  if (req.method !== "DELETE" || !entry) return fail(res, 404, "token not found");
+  apiTokens.delete(entry[0]);
+  return done();
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://mock");
   const [root, id, rest] = url.pathname.split("/").filter(Boolean);
@@ -281,19 +317,34 @@ const server = http.createServer(async (req, res) => {
   const is = (method, path) => req.method === method && url.pathname === path;
 
   if (is("GET", "/healthz")) return send(res, 200, { ok: true });
-  if (is("POST", "/login")) {
-    const name = String((await readJSON(req))?.name ?? "").trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9._-]{0,38}$/.test(name)) return fail(res, 400, "invalid name");
-    const token = `${name}-token`;
-    const created = !(token in TOKENS);
-    TOKENS[token] = name;
-    return send(res, 200, { name, token, created });
+  if (is("POST", "/login/password")) {
+    const body = await readJSON(req);
+    const name = String(body?.name ?? "").trim().toLowerCase();
+    const failed = failures.get(name) ?? 0;
+    if (failed >= 5) {
+      failures.delete(name);
+      return fail(res, 429, "too many attempts, try again in 1 s");
+    }
+    if (!name || body.password !== (passwords.get(name) ?? PASSWORD)) {
+      failures.set(name, failed + 1);
+      return fail(res, 401, "wrong user name or password");
+    }
+    failures.delete(name);
+    const token = `trs_${randomUUID()}`;
+    sessions.set(token, name);
+    return send(res, 200, { name, token, expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString() });
   }
 
-  const owner = TOKENS[(req.headers.authorization ?? "").replace(/^Bearer /, "")];
+  const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+  const owner = sessions.get(bearer) ?? apiTokens.get(bearer)?.owner;
   if (!owner) return fail(res, 401, "unauthorized");
+  if (apiTokens.has(bearer)) apiTokens.get(bearer).last_used_at = new Date().toISOString();
 
-  if (is("GET", "/whoami")) return send(res, 200, { name: owner });
+  if (is("GET", "/whoami")) return send(res, 200, { name: owner, admin: owner === "dev" });
+  if (["logout", "password", "tokens"].includes(root)) {
+    if (!sessions.has(bearer)) return fail(res, 403, "this needs a login session, not an API token");
+    return account(req, res, is, bearer, owner, id);
+  }
   if (is("GET", "/presets")) return send(res, 200, { presets: PRESETS });
   if (is("GET", "/runs")) {
     const statuses = (url.searchParams.get("status") ?? "").split(",").filter(Boolean);
@@ -391,5 +442,5 @@ createRun("dev", { name: "Migrate billing cron to queues", harness: "claude-code
 createRun("mallory", { name: "Find which hosts the build needs", harness: "codex", prompt: "Find which hosts the build needs. Take it slow." });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`terrarium mock API on http://127.0.0.1:${PORT} (token: dev-token)`);
+  console.log(`terrarium mock API on http://127.0.0.1:${PORT} (API token: dev-token, password of every user: ${PASSWORD})`);
 });

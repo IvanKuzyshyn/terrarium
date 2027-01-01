@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"terrarium/internal/api"
+	"terrarium/internal/auth"
 	"terrarium/internal/catalog"
 	"terrarium/internal/credentials"
 	"terrarium/internal/run"
@@ -33,6 +33,15 @@ const (
 	alice = "alice-token"
 	bob   = "bob-token"
 )
+
+// someHash is of a password nobody knows; one is enough, because hashing is slow.
+var someHash = sync.OnceValue(func() string {
+	_, hash, err := auth.GeneratePassword()
+	if err != nil {
+		panic(err)
+	}
+	return hash
+})
 
 type env struct {
 	st        *store.Store
@@ -74,20 +83,29 @@ func newEnv(t *testing.T, eventPoll time.Duration) env {
 		t.Fatal(err)
 	}
 	for name, token := range map[string]string{"alice": alice, "bob": bob} {
-		if _, err := st.EnsureUser(context.Background(), name, credentials.Hash(token)); err != nil {
+		if err := st.AddUser(context.Background(), name, someHash(), false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.CreateAPIToken(context.Background(), name, "test", credentials.Hash(token), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
+	passwords, err := auth.NewPassword(st)
+	if err != nil {
+		t.Fatal(err)
+	}
 	workflows := &fakeWorkflows{}
 	s := &api.Server{
-		Store:      st,
-		Catalog:    cat,
-		LoginHosts: []string{"localhost"},
-		SessionKey: []byte("test-session-key"),
-		Workflows:  workflows,
-		Log:        testutil.Logger(),
-		EventPoll:  eventPoll,
-		Repos:      run.Repos{"octo/hello"},
+		Store:       st,
+		Catalog:     cat,
+		Providers:   map[string]auth.Provider{"password": passwords, "code": codeProvider{st}},
+		Passwords:   passwords,
+		LoginHosts:  []string{"localhost"},
+		Workflows:   workflows,
+		Log:         testutil.Logger(),
+		EventPoll:   eventPoll,
+		AuthRecheck: 50 * time.Millisecond,
+		Repos:       run.Repos{"octo/hello"},
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
@@ -212,50 +230,4 @@ func next(t *testing.T, ch <-chan sseEvent) sseEvent {
 		t.Fatal("no event")
 	}
 	return sseEvent{}
-}
-
-func TestLogin(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-	e := newEnv(t, 10*time.Millisecond)
-	code, first := e.do(t, http.MethodPost, "/login", "", map[string]string{"name": "  Carol "})
-	g.Expect(code).To(Equal(http.StatusOK), "first login: %v", first)
-	g.Expect(first).To(And(HaveKeyWithValue("name", "carol"), HaveKeyWithValue("created", true)), "first login")
-	g.Expect(first["token"]).To(HavePrefix("trm_"), "first login")
-	_, again := e.do(t, http.MethodPost, "/login", "", map[string]string{"name": "carol"})
-	g.Expect(again).To(And(HaveKeyWithValue("token", first["token"]), HaveKeyWithValue("created", false)), "second login")
-	token := first["token"].(string)
-	code, me := e.do(t, http.MethodGet, "/whoami", token, nil)
-	g.Expect(code).To(Equal(http.StatusOK), "whoami with login token: %v", me)
-	g.Expect(me).To(HaveKeyWithValue("name", "carol"), "whoami with login token")
-	for _, name := range []string{"", "-x", "has space", "ünï", strings.Repeat("a", 40)} {
-		t.Run(fmt.Sprintf("name %q", name), func(t *testing.T) {
-			code, _ := e.do(t, http.MethodPost, "/login", "", map[string]string{"name": name})
-			NewWithT(t).Expect(code).To(Equal(http.StatusBadRequest))
-		})
-	}
-}
-
-func TestLoginOnlyOnAllowedHosts(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, 10*time.Millisecond)
-	for host, want := range map[string]int{
-		"":                      http.StatusOK, // Host is 127.0.0.1:<port>
-		"localhost:3000":        http.StatusOK,
-		"[::1]:3000":            http.StatusOK,
-		"myhost.tailnet.ts.net": http.StatusForbidden,
-		"192.168.1.10:3000":     http.StatusForbidden,
-	} {
-		t.Run(fmt.Sprintf("host %q", host), func(t *testing.T) {
-			g := NewWithT(t)
-			req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/login", strings.NewReader(`{"name":"dave"}`))
-			if host != "" {
-				req.Header.Set("X-Forwarded-Host", host)
-			}
-			resp, err := http.DefaultClient.Do(req)
-			g.Expect(err).NotTo(HaveOccurred())
-			resp.Body.Close()
-			g.Expect(resp.StatusCode).To(Equal(want))
-		})
-	}
 }

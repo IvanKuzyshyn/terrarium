@@ -1,17 +1,21 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { EncryptJWT, jwtDecrypt } from "jose";
+import { EncryptJWT, jwtDecrypt, type JWTPayload } from "jose";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 const COOKIE = "terrarium_session";
-const MAX_AGE_S = 7 * 24 * 60 * 60;
+const MAX_AGE_S = 7 * 24 * 60 * 60; // as long as the API's session
+// Outlives the session, and lets the API tell this browser's logins from those of strangers.
+const PREVIOUS_COOKIE = "terrarium_previous_session";
+const PREVIOUS_MAX_AGE_S = 90 * 24 * 60 * 60;
 const DEV_SECRET = "terrarium-dev-only-secret-do-not-use-in-production";
 
 export interface Auth {
-  token: string;
+  token: string; // of the session
   name: string;
+  exampleToken?: string; // API token for the scripts of the Examples page, created when first copied
 }
 
 let key: Uint8Array | undefined;
@@ -36,19 +40,39 @@ function secureCookie(): boolean {
   return process.env.NODE_ENV === "production" && process.env.TERRARIUM_INSECURE_COOKIE !== "1";
 }
 
-export async function setAuth(auth: Auth): Promise<void> {
-  const jwt = await new EncryptJWT({ token: auth.token, name: auth.name })
+async function setCookie(name: string, payload: JWTPayload, maxAge: number): Promise<void> {
+  const jwt = await new EncryptJWT(payload)
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setIssuedAt()
-    .setExpirationTime(`${MAX_AGE_S}s`)
+    .setExpirationTime(`${maxAge}s`)
     .encrypt(secretKey());
-  (await cookies()).set(COOKIE, jwt, {
+  (await cookies()).set(name, jwt, {
     httpOnly: true,
     sameSite: "lax",
     secure: secureCookie(),
     path: "/",
-    maxAge: MAX_AGE_S,
+    maxAge,
   });
+}
+
+async function readCookie(name: string): Promise<JWTPayload | null> {
+  const raw = (await cookies()).get(name)?.value;
+  if (!raw) return null;
+  try {
+    return (await jwtDecrypt(raw, secretKey())).payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function setAuth(auth: Auth): Promise<void> {
+  await setCookie(COOKIE, { ...auth }, MAX_AGE_S);
+  await setCookie(PREVIOUS_COOKIE, { token: auth.token }, PREVIOUS_MAX_AGE_S);
+}
+
+export async function previousToken(): Promise<string | undefined> {
+  const payload = await readCookie(PREVIOUS_COOKIE);
+  return typeof payload?.token === "string" ? payload.token : undefined;
 }
 
 export async function clearAuth(): Promise<void> {
@@ -56,15 +80,10 @@ export async function clearAuth(): Promise<void> {
 }
 
 export async function getAuth(): Promise<Auth | null> {
-  const raw = (await cookies()).get(COOKIE)?.value;
-  if (!raw) return null;
-  try {
-    const { payload } = await jwtDecrypt(raw, secretKey());
-    if (typeof payload.token !== "string" || typeof payload.name !== "string") return null;
-    return { token: payload.token, name: payload.name };
-  } catch {
-    return null;
-  }
+  const payload = await readCookie(COOKIE);
+  if (typeof payload?.token !== "string" || typeof payload.name !== "string") return null;
+  const exampleToken = typeof payload.exampleToken === "string" ? payload.exampleToken : undefined;
+  return { token: payload.token, name: payload.name, exampleToken };
 }
 
 export async function requireAuth(): Promise<Auth> {

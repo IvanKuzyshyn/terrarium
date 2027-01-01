@@ -56,7 +56,12 @@ TERRARIUM_STORAGE_KEY="$(cat ~/.terrarium/storage.key)" \
     exit 1
   }
 echo "Web UI: http://127.0.0.1:3000   API docs: http://127.0.0.1:8080/docs   Temporal UI: http://127.0.0.1:8233"
+$compose --progress quiet run --rm migrate users check
 '''
+
+[tasks.users]
+description = "Manage users: list, add [--admin], reset-password, disable, enable"
+run = "docker compose --progress quiet -f deploy/compose.yaml run --rm migrate users"
 
 [tasks.down]
 description = "Stop the stack (data is kept)"

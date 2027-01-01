@@ -11,15 +11,13 @@ type Server struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
 	Addr        string `env:"TERRARIUM_ADDR" envDefault:":8080"`
 	PresetsFile string `env:"TERRARIUM_PRESETS_FILE" envDefault:"/etc/terrarium/presets.yaml"`
-	// Host names login is served on. Login has no password, so it stays on localhost unless
-	// deliberately widened (comma-separated; "localhost" includes the loopback addresses).
+	// Host names login is served on, against DNS rebinding (comma-separated; "localhost" includes the
+	// loopback addresses).
 	LoginAllowedHosts []string `env:"TERRARIUM_LOGIN_ALLOWED_HOSTS" envDefault:"localhost" envSeparator:","`
 	// Requests from the sandbox network are refused, in case the server is ever attached to it.
 	SandboxSubnet string `env:"TERRARIUM_SANDBOX_SUBNET" envDefault:"172.31.250.0/24"`
 	// GitHub repositories runs may use, as comma-separated owner/name. Empty: none.
 	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
-	// Key that derives user API tokens.
-	SessionKeyFile string `env:"TERRARIUM_SESSION_KEY_FILE" envDefault:"/run/secrets/session_key"`
 	// host:port of the Temporal frontend.
 	TemporalAddress string `env:"TERRARIUM_TEMPORAL_ADDRESS" envDefault:"temporal:7233"`
 }

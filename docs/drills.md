@@ -136,3 +136,16 @@ Run live on 2027-01-01 on an M4 Pro with Lima 2.3.0, a fake model API and the `m
 | 28 | VM deleted | `vm-delete` without a terminal, answering no, then yes | Kept, kept, deleted |
 | 29 | Memory and disk | Sample the VM's used memory every 0.5 s during the first `up`, then the size on the Mac | Peak 1.8 GB, idle 1.3 GB, 1.5 GB with two small runs. On the Mac the VM holds all 8 GB, and its disk file takes 10 GB |
 | 30 | Services on the Mac | Listen on the Mac's 127.0.0.1, TCP and UDP. From a sandbox, plain and `runsc`, connect to `host.lima.internal` by address, with and without `SO_BINDTODEVICE` to `eth0`. Controls: the VM itself, and the same sandbox on the stack's bridge network | Nothing arrives from the sandbox. The VM and the sandbox on the bridge reach both listeners, so the sandbox network is the only thing in the way |
+
+## Authentication
+
+Run live on 2027-01-01 on Docker Desktop with the `mise` tasks, a separate Compose project and no model keys.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| A1 | Upgrade | Database of the version without passwords with two users and two runs, then `up` | `up` names both users. Their tokens, the old login and a login without a password get `401`; after `users add` both can log in and own their runs |
+| A2 | New database | `reset`, `up`, `users add --admin` | Nobody can log in before the last step. The password is not in the server's log |
+| A3 | Cookie copied before logout | Send it again after logout | Sent to the login page |
+| A4 | Password changed in the web UI | With a second session and an API token open | Both sessions ended, the token works |
+| A5 | Claude Code as MCP client | `claude mcp add` with a created token, `claude mcp list`, then disable the user | Connected, then `401` |
+| A6 | Parallel logins | 40 clients, made-up names | The server stays at 208 MiB; most get `429` |
