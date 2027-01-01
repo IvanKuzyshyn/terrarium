@@ -19,6 +19,9 @@ capped at $50-60 a month, excluding model usage.
 | Continuity | A follow-up inherits the result, branch, transcript and a file-level workspace snapshot, kept 30 days |
 | Model access | API keys, one set per deployment, held only by the gateway |
 | GitHub | Fine-grained token plus a repository allowlist. A GitHub App comes with triggers |
+| Configuration | Strict YAML files for sandboxes, network policies and triggers; unknown keys are errors |
+| Network access | Closed by default, allowed by host on port 443. Policies combine with `extends`, `allow` and `deny` |
+| Triggers | Generic webhook and schedules first, then GitHub |
 | Authentication | Pluggable interface. Login/password first, then OpenID Connect |
 | Authorization | Separate interface. Everyone can view runs; only the owner or an admin can act on them |
 | Default limits | 30 minutes and $2 per run, $10 per user per day, two runs at once |
@@ -27,6 +30,24 @@ capped at $50-60 a month, excluding model usage.
 
 This is a clean break: the session API, supervisor and existing local data are dropped. The gateway,
 `sandboxd` and the web UI shell stay.
+
+## Configuration, network policies and triggers
+
+The host describes the deployment in YAML files, one per sandbox, network policy or trigger. The
+format borrows ideas from [Warp Factories](https://docs.warp.dev/factories/factory-as-code/), but
+does not follow its Open Factory Spec, which is weeks old and much broader than we need.
+
+- **Network policies.** No policy means no access. `deny` always wins over `allow`. Terrarium ships
+  versioned policies for common package registries. Method and path rules would need TLS
+  interception, so they are left out, but the format must leave room for them.
+- **Repository config.** A repository can carry its own file, which only chooses among options the
+  host allows and can narrow access, never widen it. The server reads it from the default branch,
+  not from the workspace, so an agent or a pull request cannot change the rules of its own run.
+- **Triggers.** A trigger names a source, a filter and the run to start. Sources sit behind a small
+  Go interface: authenticate the sender, then turn the request into an event. Event content reaches
+  the agent as an attached file and can never choose the sandbox, network policy or repository.
+- **On AWS**, triggers work only while the instance is running. A missed schedule runs once at the
+  next start.
 
 ## Sandbox alternatives
 
