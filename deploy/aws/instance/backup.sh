@@ -10,7 +10,8 @@ if [ -n "${TRIGGER_UNIT:-}" ] && [ "$(cat "$last" 2> /dev/null)" = "$night" ]; t
 fi
 
 postgres=(docker exec terrarium-postgres-1)
-if [ "$("${postgres[@]}" psql -U terrarium -tAc 'SELECT count(*) FROM users')" = 0 ]; then
+users="$("${postgres[@]}" psql -U terrarium -tAc 'SELECT count(*) FROM users')"
+if [ "$users" = 0 ]; then
   echo "There are no users: refusing to back up an empty database" >&2
   exit 1
 fi
