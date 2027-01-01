@@ -65,4 +65,11 @@ export const listPresets = async () => (await api<{ presets: { name: string }[] 
 export const createRun = (body: CreateRun, idempotencyKey: string) =>
   api<Run>("/runs", { method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(body) });
 
+export const followUp = (id: string, body: { prompt: string; start_clean: boolean }, idempotencyKey: string) =>
+  api<Run>(`/runs/${encodeURIComponent(id)}/follow-up`, {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify(body),
+  });
+
 export const cancelRun = (id: string) => api<Run>(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });

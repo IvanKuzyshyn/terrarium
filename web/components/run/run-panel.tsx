@@ -14,6 +14,7 @@ import { formatBytes, formatTokens, shortId } from "@/lib/format";
 import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus, type Snapshot } from "@/lib/types";
 import { EventItem, egressReason } from "./event-item";
 import { CloseButton } from "./close-button";
+import { FollowUpForm, inheritedText, Lineage, RunLink, RunLinks } from "./follow-up";
 
 const KINDS: EventKind[] = ["lifecycle", "harness", "stderr", "egress", "system"];
 type Conn = "connecting" | "live" | "reconnecting" | "ended";
@@ -134,6 +135,7 @@ export function RunPanel({ run, onClose }: { run: Run; onClose: () => void }) {
         {tab === "network" && <NetworkPanel egress={egress} />}
         {tab === "details" && <Details run={run} />}
       </div>
+      <FollowUpForm run={run} />
     </div>
   );
 }
@@ -197,6 +199,7 @@ function Header({ run, onClose }: { run: Run; onClose: () => void }) {
           kernel.
         </p>
       )}
+      <Lineage run={run} />
       <StateNote run={run} />
     </header>
   );
@@ -213,9 +216,11 @@ function StateNote({ run }: { run: Run }) {
   }
   let note = "";
   if (isCancelling(run)) note = "Cancellation requested. The agent is being stopped; if it finishes first, the run keeps that outcome.";
+  else if (run.status === "queued" && run.follow_up && !run.follow_up.start_clean)
+    note = "Waiting for a worker to start this run, or for the earlier run's snapshot to be saved.";
   else if (run.status === "queued") note = "Waiting for a worker to start this run.";
   else if (run.cancel_requested && run.status !== "cancelled") note = "The agent submitted its result before the cancellation took effect.";
-  else if (run.status === "needs_input") note = "The agent needs input to go on, see the result. Start a new run that includes it.";
+  else if (run.status === "needs_input") note = "The agent needs input to go on, see the result. An answer continues in a new run.";
   return note && <p className="text-xs text-muted">{note}</p>;
 }
 
@@ -256,7 +261,7 @@ function CancelControl({ run }: { run: Run }) {
     <form
       action={action}
       onSubmit={(e) => {
-        if (!confirm("Cancel this run? Its sandbox is deleted. A snapshot of the workspace is kept, but cannot be opened yet.")) e.preventDefault();
+        if (!confirm("Cancel this run? Its sandbox is deleted. Its conversation and files are kept for a follow-up.")) e.preventDefault();
       }}
       className="flex items-center gap-2"
     >
@@ -352,7 +357,9 @@ function Submitted({ run }: { run: Run }) {
           <p className="mt-1 text-xs break-words text-muted">
             {result.pull_request.checked_commit ? (
               <>
-                Checked on GitHub when the run ended: an open draft from this run&apos;s branch, at commit{" "}
+                Checked on GitHub when the run ended: an open draft from{" "}
+                {result.pull_request.checked_branch ? <span className="font-mono">{result.pull_request.checked_branch}</span> : "this run's branch"}, at
+                commit{" "}
                 <span className="font-mono">{result.pull_request.checked_commit.slice(0, 7)}</span>. It may have changed since.
               </>
             ) : (
@@ -503,6 +510,14 @@ function Details({ run }: { run: Run }) {
     ["Started", time(run.started_at)],
     ["Ended", time(run.ended_at)],
     ["Snapshot", run.snapshot ? <SnapshotState key="snapshot" snapshot={run.snapshot} /> : "–"],
+    ["Follow-up of", run.follow_up ? <RunLink key="before" id={run.follow_up.of} /> : "–"],
+    ...(run.follow_up
+      ? ([
+          ["Started with", inheritedText(run.follow_up)],
+          ["Earlier branch", run.follow_up.branch ?? "–"],
+        ] satisfies [string, ReactNode][])
+      : []),
+    ["Continued in", run.follow_ups ? <RunLinks key="after" ids={run.follow_ups} /> : "–"],
     ["Error", run.error ?? "–"],
   ];
   return (

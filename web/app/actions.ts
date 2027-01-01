@@ -46,6 +46,9 @@ export async function logout(): Promise<void> {
   redirect("/login");
 }
 
+// Form encoding turns line breaks into CRLF.
+const prompt = (form: FormData) => field(form, "prompt").replaceAll("\r\n", "\n");
+
 export async function startRun(form: FormData): Promise<ActionState> {
   let id = "";
   const state = await attempt(async () => {
@@ -53,8 +56,7 @@ export async function startRun(form: FormData): Promise<ActionState> {
       {
         name: field(form, "name"),
         harness: field(form, "harness"),
-        // Form encoding turns line breaks into CRLF.
-        prompt: field(form, "prompt").replaceAll("\r\n", "\n"),
+        prompt: prompt(form),
         preset: field(form, "preset"),
         repo: field(form, "repo") || undefined,
         model: field(form, "model") || undefined,
@@ -65,6 +67,16 @@ export async function startRun(form: FormData): Promise<ActionState> {
   });
   if (state.error) return state;
   redirect(`/?run=${encodeURIComponent(id)}`, "replace");
+}
+
+export async function followUp(form: FormData): Promise<ActionState> {
+  let id = "";
+  const state = await attempt(async () => {
+    const run = await api.followUp(field(form, "id"), { prompt: prompt(form), start_clean: form.has("start_clean") }, field(form, "key"));
+    id = run.id;
+  });
+  if (state.error) return state;
+  redirect(`/?run=${encodeURIComponent(id)}`);
 }
 
 export async function cancelRun(_: ActionState, form: FormData): Promise<ActionState> {

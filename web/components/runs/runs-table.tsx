@@ -140,6 +140,7 @@ function RunName({ r, href, onClick }: { r: Run; href: string; onClick: (e: Mous
       <div className="truncate font-mono text-xs text-muted">
         {shortId(r.id)}
         {r.repo && <> · {r.repo}</>}
+        {r.follow_up && <> · follow-up of {shortId(r.follow_up.of)}</>}
       </div>
       {r.error && (
         <div className="truncate text-xs text-red-300/90" title={r.error}>
