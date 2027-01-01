@@ -110,7 +110,7 @@ func (a *Activities) restore(ctx context.Context, c SandboxAPI, r store.Run) (in
 		return run.InheritedResult, brief(unusable.Message()), c.PutSnapshot(ctx, &empty)
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("the earlier run's snapshot cannot be restored now; try again later or start clean: %w", err)
 	}
 	session, err := a.session(ctx, from.ID)
 	if err != nil {

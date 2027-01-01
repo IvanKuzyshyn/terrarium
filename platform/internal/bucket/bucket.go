@@ -65,7 +65,7 @@ func (b *Bucket) Put(ctx context.Context, key string, content io.ReadSeeker, sha
 	return brief(err)
 }
 
-// brief drops request ids and URLs: users see why their run has no snapshot.
+// brief drops request ids and URLs: users see why a snapshot could not be stored or restored.
 func brief(err error) error {
 	var answer smithy.APIError
 	var request *url.Error
@@ -86,7 +86,7 @@ func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 		return nil, fs.ErrNotExist
 	}
 	if err != nil {
-		return nil, err
+		return nil, brief(err)
 	}
 	return out.Body, nil
 }
