@@ -12,6 +12,7 @@ import (
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 
+	"terrarium/internal/bucket"
 	"terrarium/internal/config"
 	"terrarium/internal/harness"
 	"terrarium/internal/orchestration"
@@ -46,6 +47,12 @@ func runWorker(ctx context.Context) error {
 		return err
 	}
 
+	// Nothing checks here that the service works: runs do not depend on it.
+	snapshots, err := bucket.Open(ctx, cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile)
+	if err != nil {
+		return fmt.Errorf("snapshot bucket: %w", err)
+	}
+
 	c, err := client.DialContext(ctx, client.Options{
 		HostPort: cfg.TemporalAddress,
 		Logger:   log.NewStructuredLogger(slog.Default()),
@@ -70,6 +77,7 @@ func runWorker(ctx context.Context) error {
 	w.RegisterActivity(&orchestration.Activities{
 		Store:     st,
 		Sandboxes: sandboxes,
+		Snapshots: snapshots,
 		NewClient: func(endpoint, token string) orchestration.SandboxAPI {
 			return sandboxclient.New(endpoint, token, nil)
 		},
@@ -77,6 +85,8 @@ func runWorker(ctx context.Context) error {
 		SessionKey:   key,
 		PollInterval: 500 * time.Millisecond,
 		StopGrace:    10 * time.Second,
+		// Each may take up snapshot.MaxBytes.
+		SnapshotSlots: make(chan struct{}, 2),
 	})
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("start worker: %w", err)
@@ -86,8 +96,9 @@ func runWorker(ctx context.Context) error {
 		return fmt.Errorf("ping workflow: %w", err)
 	}
 
-	reconciler := &orchestration.Reconciler{Store: st, Sandboxes: sandboxes, Runs: orchestration.Runs{Client: c}, Log: slog.Default()}
-	go reconciler.Loop(ctx, 30*time.Second)
+	reconciler := &orchestration.Reconciler{Store: st, Sandboxes: sandboxes, Snapshots: snapshots, Runs: orchestration.Runs{Client: c}, Log: slog.Default()}
+	go orchestration.Loop(ctx, 30*time.Second, reconciler.Reconcile)
+	go orchestration.Loop(ctx, time.Hour, reconciler.SweepSnapshots)
 
 	// Listening only after the ping keeps the container unhealthy until a workflow has run.
 	mux := http.NewServeMux()

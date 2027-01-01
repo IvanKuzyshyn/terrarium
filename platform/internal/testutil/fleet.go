@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"terrarium/internal/sandbox"
 	"terrarium/internal/sandboxclient"
+	"terrarium/internal/snapshot"
 )
 
 // Fleet is an in-memory sandbox.Provider plus the sandboxd inside each sandbox. A sandboxd is
@@ -28,6 +30,8 @@ type Fleet struct {
 	CreateErr func(call int) error
 	// OnLogs runs before every Logs call, outside the fleet lock.
 	OnLogs func(ctx context.Context, runID uuid.UUID, id, stream string, offset int64)
+	// Home is the directory that holds a sandbox's files for its snapshots.
+	Home func(runID uuid.UUID) string
 
 	mu      sync.Mutex
 	boxes   map[uuid.UUID]*Box
@@ -354,6 +358,26 @@ func (c *Client) GetFile(ctx context.Context, path string, limit int64) ([]byte,
 		return nil, sandboxclient.ErrUnreadable
 	}
 	return data, nil
+}
+
+func (c *Client) GetSnapshot(ctx context.Context) (io.ReadCloser, error) {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	if _, err := c.box(ctx); err != nil {
+		return nil, err
+	}
+	r, w := io.Pipe()
+	go func() { w.CloseWithError(snapshot.Write(w, c.f.Home(c.id))) }()
+	return r, nil
+}
+
+func (c *Client) PutSnapshot(ctx context.Context, archive io.Reader) error {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	if _, err := c.box(ctx); err != nil {
+		return err
+	}
+	return snapshot.Extract(c.f.Home(c.id), archive, snapshot.MaxBytes)
 }
 
 func (c *Client) StartCommand(ctx context.Context, req sandboxclient.CommandRequest) (sandboxclient.Command, error) {

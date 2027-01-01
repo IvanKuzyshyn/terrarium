@@ -46,7 +46,8 @@ type Run struct {
 	CostComplete bool
 	// Runtime is Docker's name of the runtime the run's sandbox was created with; empty without a
 	// sandbox and for runs from before it was recorded.
-	Runtime string
+	Runtime  string
+	Snapshot Snapshot
 	// Output says how much of the agent's output is already stored as events.
 	Output Offsets
 }
@@ -73,7 +74,8 @@ type RunEvent struct {
 }
 
 const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), result, created_at, started_at, ended_at,
-	tokens_used, cost_usd::float8, cost_complete, coalesce(runtime,''), stdout_offset, stderr_offset`
+	tokens_used, cost_usd::float8, cost_complete, coalesce(runtime,''), stdout_offset, stderr_offset,
+	coalesce(snapshot_status,''), coalesce(snapshot_reason,''), coalesce(snapshot_bytes,0), snapshot_sha256, snapshot_expires_at`
 
 // scanRun scans runCols, then any extra columns selected after them.
 func scanRun(row pgx.Row, extra ...any) (Run, error) {
@@ -83,7 +85,8 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 	)
 	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error, &r.Result,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
-		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Runtime, &r.Output.Stdout, &r.Output.Stderr}, extra...)...)
+		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Runtime, &r.Output.Stdout, &r.Output.Stderr,
+		&r.Snapshot.Status, &r.Snapshot.Reason, &r.Snapshot.Bytes, &r.Snapshot.SHA256, &r.Snapshot.ExpiresAt}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -218,7 +221,9 @@ func transitionRun(ctx context.Context, tx pgx.Tx, id uuid.UUID, to, reason stri
 		UPDATE runs SET status = $2,
 			error = CASE WHEN $2 = 'failed' THEN $4 END,
 			started_at = CASE WHEN $2 = 'running' THEN now() ELSE started_at END,
-			ended_at = CASE WHEN $5 THEN now() END
+			ended_at = CASE WHEN $5 THEN now() END,
+			snapshot_status = CASE WHEN NOT $5 THEN NULL WHEN status = 'queued' THEN 'missing' ELSE 'pending' END,
+			snapshot_reason = CASE WHEN $5 AND status = 'queued' THEN 'the run never had a sandbox' END
 		WHERE id = $1 AND status = ANY($3)`, id, to, run.Predecessors[to], reason, run.Terminal(to))
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err

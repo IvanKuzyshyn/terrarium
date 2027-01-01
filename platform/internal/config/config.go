@@ -68,6 +68,14 @@ type Worker struct {
 	GitUserEmail string `env:"TERRARIUM_GIT_USER_EMAIL"`
 	// Key that derives each run's gateway secret and sandboxd token.
 	SessionKeyFile string `env:"TERRARIUM_SESSION_KEY_FILE" envDefault:"/run/secrets/session_key"`
+	// Bucket for the snapshots of ended runs. Objects under runs/ that belong to no run of this
+	// deployment's database are deleted, so deployments must not share one.
+	SnapshotBucket string `env:"TERRARIUM_SNAPSHOT_BUCKET" envDefault:"terrarium-snapshots"`
+	SnapshotRegion string `env:"TERRARIUM_SNAPSHOT_REGION" envDefault:"us-east-1"`
+	// URL of an S3-compatible service. Empty: Amazon S3, with the credentials of the instance's role.
+	SnapshotEndpoint string `env:"TERRARIUM_SNAPSHOT_ENDPOINT"`
+	// Secret key for that service; not used with Amazon S3.
+	StorageKeyFile string `env:"TERRARIUM_STORAGE_KEY_FILE" envDefault:"/run/secrets/storage_key"`
 }
 
 type Migrate struct {
