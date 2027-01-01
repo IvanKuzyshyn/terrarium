@@ -383,6 +383,51 @@ func TestGitHubPushUpdatesOwnBranch(t *testing.T) {
 	g.Expect(r.status).To(Equal(http.StatusOK), r.body)
 }
 
+// A follow-up continues the earlier run's branch and its pull request, and nothing else of that run.
+func TestGitHubInheritedBranch(t *testing.T) {
+	ge := newGitHubEnv(t, realGitHubToken)
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	earlier := run.BranchPrefix(uuid.NewString()) + "fix"
+	ge.st.setBranch(id, earlier)
+	var prBranch string
+	ge.answer = func(w http.ResponseWriter) {
+		fmt.Fprintf(w, `{"state":"open","draft":true,"head":{"ref":%q,"sha":"abc","repo":{"full_name":"octo/hello"}}}`, prBranch)
+	}
+	for name, c := range map[string]struct {
+		branch string
+		want   int
+	}{
+		"its own":                         {run.BranchPrefix(id.String()) + "x", http.StatusOK},
+		"the inherited one":               {earlier, http.StatusOK},
+		"another one of the earlier":      {run.BranchPrefix(strings.Split(earlier, "/")[1]) + "other", http.StatusForbidden},
+		"one that starts like it":         {earlier + "-2", http.StatusForbidden},
+		"one below it":                    {earlier + "/x", http.StatusForbidden},
+		"in another case":                 {strings.ToUpper(earlier[:1]) + earlier[1:], http.StatusForbidden},
+		"the default branch":              {"main", http.StatusForbidden},
+		"the same name in someone's fork": {"attacker:" + earlier, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/heads/"+c.branch, existing, newer))
+			g.Expect(r.status).To(Equal(c.want), r.body)
+			r = ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), newPRBody(c.branch))
+			g.Expect(r.status).To(Equal(c.want), r.body)
+
+			prBranch = c.branch
+			r = ge.do("GET", "/github/check/pulls/12", basic(secret), "")
+			if c.want == http.StatusOK {
+				g.Expect(r.body).To(MatchJSON(fmt.Sprintf(`{"commit":"abc","branch":%q}`, c.branch)))
+			} else {
+				g.Expect(r.status).To(Equal(http.StatusUnprocessableEntity))
+				g.Expect(r.body).To(ContainSubstring("not from a branch of this run (terrarium/" + id.String() + "/... or " + earlier + ")"))
+			}
+		})
+	}
+	g := NewWithT(t)
+	r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/heads/"+earlier, existing, none))
+	g.Expect(r.status).To(Equal(http.StatusForbidden), "it cannot be deleted")
+}
+
 func TestGitHubDropsOtherHeaders(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
@@ -410,7 +455,7 @@ func TestGitHubCheckPullRequest(t *testing.T) {
 		want   int
 		says   string
 	}{
-		"good":             {200, "", func(own string) string { return pr("open", true, here, own) }, 200, `{"commit":"abc123"}`},
+		"good":             {200, "", func(own string) string { return pr("open", true, here, own) }, 200, `{"commit":"abc123","branch":"terrarium/`},
 		"closed or merged": {200, "", func(own string) string { return pr("closed", true, here, own) }, 422, "not open"},
 		"ready for review": {200, "", func(own string) string { return pr("open", false, here, own) }, 422, "not a draft"},
 		"fork":             {200, "", func(own string) string { return pr("open", true, `{"full_name":"attacker/hello"}`, own) }, 422, "not in octo/hello"},
@@ -465,6 +510,6 @@ func TestGitHubCheckPullRequestUnreachable(t *testing.T) {
 
 func TestPushAllowedSHA256(t *testing.T) {
 	zero256 := strings.Repeat("0", 64)
-	msg := pushAllowed(pushCommand{strings.Repeat("b", 64), zero256, "refs/heads/terrarium/s/x"}, "terrarium/s/")
+	msg := pushAllowed(pushCommand{strings.Repeat("b", 64), zero256, "refs/heads/terrarium/s/x"}, branches{prefix: "terrarium/s/"})
 	NewWithT(t).Expect(msg).NotTo(BeEmpty(), "SHA-256 zero id not treated as a delete")
 }
