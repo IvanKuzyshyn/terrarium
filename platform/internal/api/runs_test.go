@@ -114,6 +114,18 @@ func TestCreateRun(t *testing.T) {
 	g.Expect(got).To(HaveKeyWithValue("runtime", "runc"))
 	_, list := e.do(t, http.MethodGet, "/runs", bob, nil)
 	g.Expect(list["runs"]).To(ConsistOf(HaveKeyWithValue("runtime", "runc")))
+
+	g.Expect(got).NotTo(HaveKey("snapshot"), "not ended")
+	id := uuid.MustParse(body["id"].(string))
+	e.transition(t, id, run.StatusRunning)
+	e.transition(t, id, run.StatusFailed)
+	_, got = e.do(t, http.MethodGet, "/runs/"+id.String(), bob, nil)
+	g.Expect(got).To(HaveKeyWithValue("snapshot", map[string]any{"status": "pending"}))
+	expires := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	g.Expect(e.st.SettleSnapshot(t.Context(), id, store.Snapshot{Status: store.SnapshotAvailable, Bytes: 42, SHA256: []byte("x"), ExpiresAt: &expires})).To(Succeed())
+	_, list = e.do(t, http.MethodGet, "/runs", bob, nil)
+	g.Expect(list["runs"]).To(ConsistOf(HaveKeyWithValue("snapshot",
+		map[string]any{"status": "available", "size_bytes": 42.0, "expires_at": expires.Local().Format(time.RFC3339)})))
 	for _, id := range []string{"not-a-uuid", uuid.NewString()} {
 		code, _ = e.do(t, http.MethodGet, "/runs/"+id, alice, nil)
 		g.Expect(code).To(Equal(http.StatusNotFound))

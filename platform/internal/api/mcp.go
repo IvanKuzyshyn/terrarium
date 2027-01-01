@@ -82,7 +82,7 @@ func (s *Server) mcpHandler() http.Handler {
 	}, s.mcpEvents)
 	addTool(s, srv, &mcp.Tool{
 		Name: "cancel_run",
-		Description: "Cancel a run you own. A running agent is stopped within seconds and its work in the sandbox is lost; use wait_for_run to see the end. " +
+		Description: "Cancel a run you own. A running agent is stopped within seconds, and of its work in the sandbox only a snapshot is kept, which no tool can open; use wait_for_run to see the end. " +
 			"Money already spent stays spent. Cancelling an ended run changes nothing.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
 	}, s.mcpCancel)

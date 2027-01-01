@@ -28,9 +28,21 @@ function emit(r, kind, payload, ts = new Date().toISOString()) {
 function setStatus(r, status, message, ts = new Date().toISOString()) {
   r.status = status;
   if (status === "running") r.started_at = ts;
-  if (hasEnded(r)) r.ended_at = ts;
+  if (hasEnded(r)) {
+    r.ended_at = ts;
+    r.snapshot = r.started_at ? { status: "pending" } : { status: "missing", reason: "the run never had a sandbox" };
+    if (r.started_at) setTimeout(() => (r.snapshot = snapshotOf(r)), STEP_MS * 5);
+  }
   if (status === "failed") r.error = message;
   emit(r, "lifecycle", { status, message }, ts);
+}
+
+// Ended runs differ by the length of their name, so that every state can be seen.
+function snapshotOf(r) {
+  const expires_at = new Date(Date.parse(r.ended_at) + 30 * 86_400_000).toISOString();
+  if (r.name.length % 5 === 0) return { status: "missing", reason: "workspace and transcript are over the limit of 1 GiB or 250000 files" };
+  if (r.name.length % 5 === 1) return { status: "expired", size_bytes: 2_345_678, expires_at: new Date(Date.now() - 86_400_000).toISOString() };
+  return { status: "available", size_bytes: 1234 * r.name.length ** 2, expires_at };
 }
 
 function view(r, withPrompt) {

@@ -50,16 +50,28 @@ type runJSON struct {
 	CostUSD         float64     `json:"cost_usd"`
 	CostComplete    bool        `json:"cost_complete"`
 	Runtime         string      `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
+	Snapshot        *snapJSON   `json:"snapshot,omitempty" jsonschema:"what was kept of the run's workspace and transcript; omitted until the run has ended"`
 	CreatedAt       time.Time   `json:"created_at"`
 	StartedAt       *time.Time  `json:"started_at,omitempty"`
 	EndedAt         *time.Time  `json:"ended_at,omitempty"`
 }
 
+type snapJSON struct {
+	Status    string     `json:"status" jsonschema:"pending (being saved), available, missing or expired"`
+	Reason    string     `json:"reason,omitempty" jsonschema:"why it is missing"`
+	SizeBytes int64      `json:"size_bytes,omitempty" jsonschema:"compressed size"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty" jsonschema:"when it is deleted"`
+}
+
 func toRunJSON(r store.Run) runJSON {
+	var snapshot *snapJSON
+	if s := r.Snapshot; s.Status != "" {
+		snapshot = &snapJSON{s.Status, s.Reason, s.Bytes, s.ExpiresAt}
+	}
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 

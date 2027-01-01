@@ -10,8 +10,8 @@ import { LiveDuration, LocalTime } from "@/components/live";
 import { RelTime } from "@/components/rel-time";
 import { RunStatusDot } from "@/components/status-dot";
 import { githubWork, harnessEvent, lastMessage, repeatedResults } from "@/lib/events";
-import { formatTokens, shortId } from "@/lib/format";
-import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus } from "@/lib/types";
+import { formatBytes, formatTokens, shortId } from "@/lib/format";
+import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus, type Snapshot } from "@/lib/types";
 import { EventItem, egressReason } from "./event-item";
 import { CloseButton } from "./close-button";
 
@@ -256,7 +256,7 @@ function CancelControl({ run }: { run: Run }) {
     <form
       action={action}
       onSubmit={(e) => {
-        if (!confirm("Cancel this run? Its sandbox and any work that was not pushed are deleted.")) e.preventDefault();
+        if (!confirm("Cancel this run? Its sandbox is deleted. A snapshot of the workspace is kept, but cannot be opened yet.")) e.preventDefault();
       }}
       className="flex items-center gap-2"
     >
@@ -502,6 +502,7 @@ function Details({ run }: { run: Run }) {
     ["Created", time(run.created_at)],
     ["Started", time(run.started_at)],
     ["Ended", time(run.ended_at)],
+    ["Snapshot", run.snapshot ? <SnapshotState key="snapshot" snapshot={run.snapshot} /> : "–"],
     ["Error", run.error ?? "–"],
   ];
   return (
@@ -514,6 +515,28 @@ function Details({ run }: { run: Run }) {
       ))}
     </dl>
   );
+}
+
+function SnapshotState({ snapshot }: { snapshot: Snapshot }) {
+  const { status, reason, size_bytes = 0, expires_at = "" } = snapshot;
+  switch (status) {
+    case "pending":
+      return "being saved";
+    case "available":
+      return (
+        <>
+          {formatBytes(size_bytes)}, kept until <LocalTime iso={expires_at} />
+        </>
+      );
+    case "missing":
+      return `none: ${reason}`;
+    case "expired":
+      return (
+        <>
+          deleted after 30 days, on <LocalTime iso={expires_at} />
+        </>
+      );
+  }
 }
 
 // Keep the newest events in view while the viewer is already at the bottom of the drawer.
