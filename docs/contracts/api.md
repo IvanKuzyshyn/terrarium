@@ -9,7 +9,7 @@ status.
 the user's token from `POST /login`. Missing or unknown token → `401`. Every user can list and read
 every run; only its owner (the user who created it) can cancel it, anyone else → `403`.
 
-MCP does not work with this API yet; its tools return in #34.
+The same operations are available as MCP tools: [mcp.md](mcp.md).
 
 ## Endpoints
 

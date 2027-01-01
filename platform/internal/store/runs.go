@@ -325,3 +325,15 @@ func (s *Store) RunEvents(ctx context.Context, id uuid.UUID, after int64, kind s
 	}
 	return out, rows.Err()
 }
+
+// LatestRunEvents returns up to limit events of one kind with id < before, newest first.
+func (s *Store) LatestRunEvents(ctx context.Context, id uuid.UUID, before int64, kind string, limit int) ([]RunEvent, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, run_id, kind, payload, ts FROM run_events
+		WHERE run_id = $1 AND id < $2 AND kind = $3
+		ORDER BY id DESC LIMIT $4`, id, before, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[RunEvent])
+}

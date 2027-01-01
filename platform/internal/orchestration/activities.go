@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
+	"math"
 	"strings"
 	"time"
 
@@ -270,6 +272,34 @@ type harnessEvent struct {
 	Event   json.RawMessage `json:"event"`
 }
 
+// Updates reads what the agent reported from the run's stored events, newest first, because the last
+// message and the last result are the ones that count. It ends after an error.
+func Updates(ctx context.Context, st *store.Store, id uuid.UUID) iter.Seq2[harness.Update, error] {
+	return func(yield func(harness.Update, error) bool) {
+		for before := int64(math.MaxInt64); ; {
+			events, err := st.LatestRunEvents(ctx, id, before, store.EventHarness, 20)
+			if err != nil {
+				yield(harness.Update{}, err)
+				return
+			}
+			if len(events) == 0 {
+				return
+			}
+			for _, e := range events {
+				before = e.ID
+				var p harnessEvent
+				if err := json.Unmarshal(e.Payload, &p); err != nil {
+					yield(harness.Update{}, err)
+					return
+				}
+				if !yield(harness.Parse(p.Harness, p.Event), nil) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // outcome reads the stored events, not what this attempt collected: the decisive ones may have been
 // collected by a worker that died.
 func (a *Activities) outcome(ctx context.Context, id uuid.UUID, exit int) (Outcome, error) {
@@ -280,29 +310,19 @@ func (a *Activities) outcome(ctx context.Context, id uuid.UUID, exit int) (Outco
 	var (
 		final   *harness.Update
 		message string
-		after   int64
 	)
-	for {
-		events, err := a.Store.RunEvents(ctx, id, after, store.EventHarness, 100)
+	for u, err := range Updates(ctx, a.Store, id) {
 		if err != nil {
 			return Outcome{}, err
 		}
-		if len(events) == 0 {
-			break
+		if message == "" {
+			message = u.Message
 		}
-		for _, e := range events {
-			after = e.ID
-			var p harnessEvent
-			if err := json.Unmarshal(e.Payload, &p); err != nil {
-				return Outcome{}, err
-			}
-			u := harness.Parse(p.Harness, p.Event)
-			if u.Message != "" {
-				message = u.Message
-			}
-			if u.Final {
-				final = &u
-			}
+		if final == nil && u.Final {
+			final = &u
+		}
+		if final != nil && message != "" {
+			break
 		}
 	}
 	reported, reportedFailure := harness.ReportedFailure(message)

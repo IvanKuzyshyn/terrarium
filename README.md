@@ -23,9 +23,6 @@ The research behind this project was influenced by
 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox),
 [Google AX](https://github.com/google/ax), and [Omnigent](https://github.com/omnigent-ai/omnigent).
 
-> **MCP does not work at the moment.** It returns in
-> [#34](https://github.com/IvanKuzyshyn/terrarium/issues/34). Use the web UI or the HTTP API until then.
-
 ## Architecture
 
 A single-machine prototype of an internal platform for remote coding agents. An engineer starts a
@@ -35,7 +32,7 @@ your own API key, and the real credentials never enter a sandbox.
 
 - Design: `docs/decisions/0001-run-first-platform.md` (the earlier plan is in `docs/plan/`)
 - Threat model (demonstrated vs design-only controls): `docs/threat-model.md`
-- Contracts: `docs/contracts/` (API, sandboxd, gateway)
+- Contracts: `docs/contracts/` (API, MCP, sandboxd, gateway)
 
 ```mermaid
 flowchart LR

@@ -52,7 +52,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Inference paid by the deployment's API keys | Yes, until the run ends or reaches its cost limit or token budget | The placeholder is a capability for the gateway; it works only while the run is `running` |
 | Other runs' sandboxes | Network yes, control no | Shared network; sandboxd requires a per-sandbox token that agents never see |
 | Other vendor APIs the keys can call (files, batches, stored responses, model lists) | No | Exact route allowlist: two Anthropic routes and one OpenAI route |
-| Server API | No | The server is not on the sandbox network (verified from a live sandbox), and the API also refuses every request from the pinned sandbox subnet |
+| Server API | No | The server is not on the sandbox network (verified from a live sandbox), and the API, including `/mcp`, also refuses every request from the pinned sandbox subnet |
 | Worker | `/healthz` only | It joins the sandbox network to reach sandboxd and serves nothing else |
 | Postgres, web UI, Docker socket | No | Not on the sandbox network |
 | Temporal API and UI | No | Not on the sandbox network, published on 127.0.0.1 only; the gateway's proxy refuses them (`403`, verified from a live sandbox). They have no authentication, so the network is the only control |
@@ -75,6 +75,7 @@ flags naive payloads; it is not a boundary.
 | Agent cannot widen its own permissions | Demonstrated | Spec frozen at creation; gateway and worker read only the frozen spec |
 | Injection tripwire on tool output | Demonstrated (unit + live) | Gateway scans new tool output in each inference request (`internal/gateway/guard.go`). Live, both harnesses: a `cat`-ed "ignore all previous instructions" file, including one split across lines, is recorded as egress event `flagged` (`monitor`, default) or refused with `403` and the agent fails (`block`); the dotfiles repo read end to end raised no flags. Regex only: paraphrase, other languages or encodings get through |
 | Tool-level deny rules (e.g. WebFetch) | Demonstrated for Claude Code | `/etc/claude-code/managed-settings.json` in the image. Codex: `web_search = "disabled"` in its config |
+| Agent output read by a local MCP client | Residual | `/mcp` labels it as untrusted in the tool descriptions, which an injected client can ignore. That client can then start runs with the user's token, each up to the run limits |
 | Output review: agent changes land only as PRs | Design | §3.4 |
 | Task outcome is self-reported | Residual | A run is `failed` when the agent ends its reply with `TERRARIUM_OUTCOME: failed`; an injected agent can omit it, so `succeeded` means "the agent claims success". Egress denials remain visible either way |
 

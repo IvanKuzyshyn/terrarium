@@ -378,7 +378,7 @@ func TestRunEndpointsAreProtected(t *testing.T) {
 	_, sandboxNet, _ := net.ParseCIDR("172.31.250.0/24")
 	h := (&api.Server{DenyNet: sandboxNet}).Handler()
 	id := uuid.NewString()
-	for _, target := range []string{"POST /runs", "GET /runs", "GET /runs/" + id, "POST /runs/" + id + "/cancel", "GET /runs/" + id + "/events"} {
+	for _, target := range []string{"POST /runs", "GET /runs", "GET /runs/" + id, "POST /runs/" + id + "/cancel", "GET /runs/" + id + "/events", "POST /mcp"} {
 		for addr, want := range map[string]int{
 			"172.31.250.7:51000": http.StatusForbidden,
 			"127.0.0.1:51000":    http.StatusUnauthorized,
