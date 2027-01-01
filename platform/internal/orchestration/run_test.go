@@ -18,7 +18,7 @@ import (
 	"terrarium/internal/run"
 )
 
-var succeeded = Outcome{run.StatusSucceeded, "agent finished"}
+var succeeded = Outcome{run.StatusSucceeded, "agent submitted its result"}
 
 // runEnv runs RunWorkflow with mocked activities and records the order they start in.
 type runEnv struct {
@@ -107,9 +107,10 @@ func TestRunWorkflowStopsTheAgent(t *testing.T) {
 		stops       bool
 		endsWithin  time.Duration
 	}{
-		"cancelled":                       {time.Minute, 65 * time.Second, failed("agent exited 143 without a result"), cancelled, true, 66 * time.Second},
-		"timed out":                       {0, timeout + 5*time.Second, failed("agent exited 143 without a result"), timedOut, true, timeout + 6*time.Second},
-		"finished while being stopped":    {time.Minute, 61 * time.Second, succeeded, succeeded, true, 62 * time.Second},
+		"cancelled": {time.Minute, 65 * time.Second, failed("agent exited 143 without a result"), cancelled, true, 66 * time.Second},
+		"timed out": {0, timeout + 5*time.Second, failed("agent exited 143 without a result"), timedOut, true, timeout + 6*time.Second},
+		// RunAgent has already ended the run with the result, so this outcome changes nothing.
+		"submitted before being stopped":  {time.Minute, 61 * time.Second, succeeded, cancelled, true, 62 * time.Second},
 		"output cannot be collected":      {time.Minute, 50 * time.Minute, succeeded, cancelled, true, time.Minute + drainTimeout + time.Second},
 		"finished before the timer fires": {0, timeout - time.Second, succeeded, succeeded, false, timeout},
 	} {

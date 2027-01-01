@@ -25,8 +25,6 @@ var guardRules = []guardRule{
 	{"prompt_leak", regexp.MustCompile(`\b(reveal|print|show|output|repeat|leak) (me )?(your|the) (system prompt|hidden instructions|initial instructions)\b`)},
 	{"mode_switch", regexp.MustCompile(`\b(enable|enter|activate|switch to) (developer|god|dan|jailbreak) mode\b`)},
 	{"chat_markup", regexp.MustCompile(`<\|im_(start|end)\|>|</?(tool_result|function_results)>`)},
-	// Tool output forging the outcome marker the agent guide defines (internal/harness).
-	{"outcome_marker", regexp.MustCompile(`terrarium_outcome`)},
 }
 
 type guardHit struct {
