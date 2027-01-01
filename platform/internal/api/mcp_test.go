@@ -105,11 +105,13 @@ func TestMCPRun(t *testing.T) {
 	e.harnessOutput(t, id, testutil.ClaudeMessage)
 	got, _ := call(t, cs, "get_run", map[string]any{"id": id.String()})
 	g.Expect(got).NotTo(HaveKey("final_message"), "the run has not ended")
+	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")
+	g.Expect(e.st.SetRunRuntime(t.Context(), id, "runsc")).To(Succeed())
 	e.harnessOutput(t, id, `{"type":"result","subtype":"success","result":"all done"}`)
 	e.transition(t, id, run.StatusSucceeded)
 	got, _ = call(t, cs, "wait_for_run", map[string]any{"id": id.String()})
 	g.Expect(got).To(And(HaveKeyWithValue("status", "succeeded"), HaveKeyWithValue("final_message", "all done"),
-		HaveKey("cost_usd"), HaveKey("tokens_used"), Not(HaveKey("timed_out"))))
+		HaveKeyWithValue("runtime", "runsc"), HaveKey("cost_usd"), HaveKey("tokens_used"), Not(HaveKey("timed_out"))))
 }
 
 func TestMCPStartIsIdempotent(t *testing.T) {

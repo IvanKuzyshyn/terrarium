@@ -42,6 +42,9 @@ type Run struct {
 	CostUSD           float64
 	// CostComplete is false if CostUSD is only a lower bound.
 	CostComplete bool
+	// Runtime is Docker's name of the runtime the run's sandbox was created with; empty without a
+	// sandbox and for runs from before it was recorded.
+	Runtime string
 	// Output says how much of the agent's output is already stored as events.
 	Output Offsets
 }
@@ -68,7 +71,7 @@ type RunEvent struct {
 }
 
 const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), created_at, started_at, ended_at,
-	tokens_used, cost_usd::float8, cost_complete, stdout_offset, stderr_offset`
+	tokens_used, cost_usd::float8, cost_complete, coalesce(runtime,''), stdout_offset, stderr_offset`
 
 // scanRun scans runCols, then any extra columns selected after them.
 func scanRun(row pgx.Row, extra ...any) (Run, error) {
@@ -78,7 +81,7 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 	)
 	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
-		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Output.Stdout, &r.Output.Stderr}, extra...)...)
+		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Runtime, &r.Output.Stdout, &r.Output.Stderr}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -168,6 +171,12 @@ func (s *Store) StartRun(ctx context.Context, id uuid.UUID, secretHash []byte) (
 		return err
 	})
 	return changed, err
+}
+
+// SetRunRuntime records the runtime that the run's sandbox was created with.
+func (s *Store) SetRunRuntime(ctx context.Context, id uuid.UUID, runtime string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE runs SET runtime = $2 WHERE id = $1`, id, runtime)
+	return err
 }
 
 // TransitionRun moves a run to `to` if run.Predecessors allows it from the current status, and

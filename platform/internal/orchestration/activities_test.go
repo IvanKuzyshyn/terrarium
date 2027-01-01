@@ -142,8 +142,12 @@ func TestProvision(t *testing.T) {
 	e := newEnv(t)
 	spec := testutil.Spec(run.HarnessCodex)
 	spec.Repo = "octo/hello"
+	e.fleet.Runtime = "runc"
 	id := e.provisioned(t, spec)
+	g.Expect(testutil.MustRun(t, e.st, id).Runtime).To(Equal("runc"))
+	e.fleet.Runtime = "runsc" // the worker restarts with another setting
 	g.Expect(e.do(t.Context(), e.a.Provision, nil, id)).To(Succeed(), "repeated")
+	g.Expect(testutil.MustRun(t, e.st, id).Runtime).To(Equal("runc"), "what the sandbox really uses")
 	g.Expect(e.fleet.Count()).To(Equal(1))
 	g.Expect(e.fleet.Starts(id)).To(Equal(1), "clones")
 	clone, _ := e.fleet.Command(id, cloneCommand)
@@ -174,6 +178,7 @@ func TestRemoveSandboxAfterLostCreateResponse(t *testing.T) {
 	e.fleet.AddOrphan(id)
 	e.fleet.CreateErr = func(int) error { return errors.New("connection reset") }
 	g.Expect(e.do(t.Context(), e.a.Provision, nil, id)).NotTo(Succeed())
+	g.Expect(testutil.MustRun(t, e.st, id).Runtime).To(BeEmpty())
 	g.Expect(e.fleet.Exists(id)).To(BeTrue())
 	for range 2 { // removing a missing sandbox is fine
 		g.Expect(e.do(t.Context(), e.a.RemoveSandbox, nil, id)).To(Succeed())

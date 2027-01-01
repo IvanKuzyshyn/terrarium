@@ -84,6 +84,7 @@ func TestCreateRun(t *testing.T) {
 		"bad repo":       with("repo", "https://github.com/octo/hello"),
 		"unknown preset": with("preset", "nope"),
 		"unknown field":  with("image", "evil"),
+		"runtime":        with("runtime", "runc"),
 		"not json":       "{",
 		"body too large": `{"name":"r","harness":"codex","prompt":"hi"` + strings.Repeat(" ", 200<<10) + "}",
 	} {
@@ -104,6 +105,12 @@ func TestCreateRun(t *testing.T) {
 	code, got := e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
 	g.Expect(code).To(Equal(http.StatusOK), "every user can read every run")
 	g.Expect(got).To(Equal(body))
+	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")
+	g.Expect(e.st.SetRunRuntime(t.Context(), uuid.MustParse(body["id"].(string)), "runc")).To(Succeed())
+	_, got = e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
+	g.Expect(got).To(HaveKeyWithValue("runtime", "runc"))
+	_, list := e.do(t, http.MethodGet, "/runs", bob, nil)
+	g.Expect(list["runs"]).To(ConsistOf(HaveKeyWithValue("runtime", "runc")))
 	for _, id := range []string{"not-a-uuid", uuid.NewString()} {
 		code, _ = e.do(t, http.MethodGet, "/runs/"+id, alice, nil)
 		g.Expect(code).To(Equal(http.StatusNotFound))

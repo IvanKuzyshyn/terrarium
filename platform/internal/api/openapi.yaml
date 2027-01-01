@@ -356,6 +356,7 @@ components:
         tokens_used: { type: integer, description: "Uncached input, cache writes and output." }
         cost_usd: { type: number, description: Cost estimate from API list prices. }
         cost_complete: { type: boolean, description: False if a response broke off without reporting its usage (cost is a lower bound). }
+        runtime: { type: string, description: "Container runtime the run's sandbox was created with: `runsc` is gVisor, anything else a plain container, which is unsafe. Omitted until there is a sandbox, and for runs from before it was recorded.", examples: [runsc] }
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
