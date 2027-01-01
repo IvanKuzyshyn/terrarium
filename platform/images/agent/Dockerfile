@@ -5,6 +5,7 @@ FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY internal/sandboxclient internal/sandboxclient
+COPY internal/pullrequest internal/pullrequest
 COPY internal/run internal/run
 COPY cmd/sandboxd cmd/sandboxd
 COPY cmd/submit-result cmd/submit-result

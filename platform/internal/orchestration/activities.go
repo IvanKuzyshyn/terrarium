@@ -18,6 +18,7 @@ import (
 
 	"terrarium/internal/credentials"
 	"terrarium/internal/harness"
+	"terrarium/internal/pullrequest"
 	"terrarium/internal/run"
 	"terrarium/internal/sandbox"
 	"terrarium/internal/sandboxclient"
@@ -203,8 +204,8 @@ func (a *Activities) RunAgent(ctx context.Context, id uuid.UUID) (Outcome, error
 	return o, err
 }
 
-// submitted reads the result that submit-result left in the sandbox. The agent can write that file
-// without the command, so it can hold anything.
+// submitted reads the result that submit-result left in the sandbox and checks its pull request. The
+// agent can write that file without the command, so it can hold anything.
 func (a *Activities) submitted(ctx context.Context, r store.Run) (run.Result, error) {
 	sb, err := a.Sandboxes.Get(ctx, r.ID)
 	if err != nil {
@@ -222,6 +223,17 @@ func (a *Activities) submitted(ctx context.Context, r store.Run) (run.Result, er
 	res, err := run.ParseResult(data, r.Spec.Repo != "")
 	if err != nil {
 		return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
+	}
+	if res.PullRequest != nil {
+		github := harness.GitHubURL(a.Gateway, credentials.GatewaySecret(a.SessionKey, r.ID.String()))
+		checked, err := pullrequest.Check(ctx, github, res.PullRequest.Number)
+		switch {
+		case errors.Is(err, pullrequest.ErrUnavailable):
+			return run.Result{}, err // another attempt asks again
+		case err != nil:
+			return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
+		}
+		res.PullRequest.CheckedCommit = checked.Commit
 	}
 	return res, nil
 }

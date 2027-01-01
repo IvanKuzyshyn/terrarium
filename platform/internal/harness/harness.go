@@ -109,9 +109,8 @@ func agentGuide(spec run.Spec, runID string) string {
 
 Only when the user asks you to push or open a pull request:
 
-1. Commit on the branch you were asked to use if it already exists on origin; otherwise create
-   one named %s<short-slug> (new branches with other names are rejected). Branches cannot be
-   deleted.
+1. Commit on a new branch named %s<short-slug>. Pushes to any other branch are rejected, also if
+   you are asked to change an existing one: start yours from it instead. Branches cannot be deleted.
 2. git push -u origin <branch>
 3. Open the pull request with the GitHub REST API through the platform gateway (the gh CLI is
    not installed here):
@@ -121,11 +120,11 @@ Only when the user asks you to push or open a pull request:
      curl -sS --fail-with-body -X POST -H 'Accept: application/vnd.github+json' \
        --data-binary @- "$TERRARIUM_GITHUB_URL/api/repos/$TERRARIUM_REPO/pulls"
 
-   Set draft to false for a pull request that is ready for review. The response's html_url is
-   the pull request's address.
+   Only these fields are allowed, and draft must be true: a person marks it as ready. The
+   response's number is what you submit as the result's pull_request.
 
 Only %s is reachable, and on GitHub's API only creating pull requests (POST .../pulls);
-other repositories and endpoints are rejected.
+other repositories and endpoints are rejected, so a pull request cannot be changed or merged.
 `, run.BranchPrefix(runID), spec.Repo)
 }
 

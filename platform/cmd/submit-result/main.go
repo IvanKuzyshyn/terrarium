@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"terrarium/internal/pullrequest"
 	"terrarium/internal/run"
 )
 
@@ -37,10 +39,22 @@ func rootCmd(path string) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("the result was rejected: %w.\nFix this and submit it again. Format: submit-result --help", err)
 			}
+			unchecked := ""
+			if res.PullRequest != nil {
+				_, err := pullrequest.Check(cmd.Context(), os.Getenv("TERRARIUM_GITHUB_URL"), res.PullRequest.Number)
+				switch {
+				case errors.Is(err, pullrequest.ErrUnavailable):
+					// The worker checks it anyway, and by then GitHub may answer again.
+					unchecked = fmt.Sprintf("But %v. It will be checked when you finish, and the run fails if it is then not an open draft "+
+						"from a branch of this run. To check it now, submit again in a minute.\n", err)
+				case err != nil:
+					return fmt.Errorf("the result was rejected: %w.\nFix this and submit it again", err)
+				}
+			}
 			if err := write(path, data); err != nil {
 				return fmt.Errorf("the result could not be saved: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Result accepted, status %s. Submitting again replaces it.\n", res.Status)
+			fmt.Fprintf(cmd.OutOrStdout(), "Result accepted, status %s. Submitting again replaces it.\n%s", res.Status, unchecked)
 			return nil
 		},
 	}
