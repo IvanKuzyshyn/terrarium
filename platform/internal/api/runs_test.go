@@ -31,11 +31,16 @@ func runBody(name string) map[string]string {
 	return map[string]string{"name": name, "harness": "codex", "prompt": "hi"}
 }
 
-// postRun creates a run with an Idempotency-Key header per key given.
 func (e env) postRun(t *testing.T, token string, body map[string]string, keys ...string) (int, map[string]any) {
 	t.Helper()
+	return e.post(t, "/runs", token, body, keys...)
+}
+
+// post sends an Idempotency-Key header per key given.
+func (e env) post(t *testing.T, path, token string, body map[string]string, keys ...string) (int, map[string]any) {
+	t.Helper()
 	b, _ := json.Marshal(body)
-	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/runs", strings.NewReader(string(b)))
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+path, strings.NewReader(string(b)))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	for _, k := range keys {
@@ -327,6 +332,8 @@ func TestRunEventsPaging(t *testing.T) {
 		code, _ := e.do(t, http.MethodGet, p+"?"+q, alice, nil)
 		g.Expect(code).To(Equal(http.StatusBadRequest), q)
 	}
+	code, _ := e.do(t, http.MethodGet, "/runs/"+uuid.NewString()+"/events", alice, nil)
+	g.Expect(code).To(Equal(http.StatusNotFound))
 }
 
 // Each connection is dropped after a few events and resumed from the last id it saw.
