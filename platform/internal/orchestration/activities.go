@@ -73,22 +73,30 @@ func (a *Activities) client(sb sandbox.Sandbox) SandboxAPI {
 
 // Begin marks the run as running and returns how long it may take, or 0 if it has already ended.
 func (a *Activities) Begin(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+	r, err := a.Store.GetRun(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, temporal.NewNonRetryableApplicationError("run not found", "", err)
+	}
+	if err == nil {
+		err = a.waitForSnapshot(ctx, r)
+	}
+	if err != nil {
+		return 0, err
+	}
 	secret := credentials.GatewaySecret(a.SessionKey, id.String())
 	if _, err := a.Store.StartRun(ctx, id, credentials.Hash(secret)); err != nil {
 		return 0, err
 	}
 	// A retry after a committed attempt changes nothing either, so the status decides.
-	r, err := a.Store.GetRun(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, temporal.NewNonRetryableApplicationError("run not found", "", err)
-	}
+	r, err = a.Store.GetRun(ctx, id)
 	if err != nil || r.Status != run.StatusRunning {
 		return 0, err
 	}
 	return time.Duration(r.Spec.Limits.TTLSeconds) * time.Second, nil
 }
 
-// Provision creates the sandbox, waits for sandboxd, writes the harness config and clones the repo.
+// Provision creates the sandbox, waits for sandboxd, writes the harness config and clones the repo. For a
+// follow-up it first restores what the earlier run left, which replaces the clone if it succeeds.
 func (a *Activities) Provision(ctx context.Context, id uuid.UUID) error {
 	defer heartbeat(ctx)()
 	r, err := a.Store.GetRun(ctx, id)
@@ -113,18 +121,29 @@ func (a *Activities) Provision(ctx context.Context, id uuid.UUID) error {
 	if err := a.waitHealthy(ctx, c, time.Minute); err != nil {
 		return err
 	}
-	for _, f := range harness.SetupFiles(id.String(), r.Spec, a.Gateway) {
+	if r.FollowUp != nil {
+		if err := a.inherit(ctx, c, r); err != nil {
+			return err
+		}
+		if err := a.earlierRuns(ctx, c, r.FollowUp); err != nil {
+			return err
+		}
+	}
+	for _, f := range harness.SetupFiles(id.String(), r.Spec, a.Gateway, r.FollowUp) {
 		if err := c.PutFile(ctx, f.Path, f.Data, fs.FileMode(f.Mode)); err != nil {
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 	}
-	if r.Spec.Repo == "" {
+	if r.Spec.Repo == "" || (r.FollowUp != nil && r.FollowUp.Inherited != run.InheritedResult) {
 		return nil
 	}
 	if err := a.Store.AppendRunEvent(ctx, id, store.EventSystem, map[string]string{"message": "cloning " + r.Spec.Repo}); err != nil {
 		return err
 	}
-	return a.clone(ctx, c, r.Spec.Repo)
+	if err := a.clone(ctx, c, r.Spec.Repo); err != nil || r.FollowUp == nil || r.FollowUp.Branch == "" {
+		return err
+	}
+	return a.checkOut(ctx, c, id, r.FollowUp.Branch)
 }
 
 func (a *Activities) waitHealthy(ctx context.Context, c SandboxAPI, timeout time.Duration) error {
@@ -144,29 +163,38 @@ func (a *Activities) waitHealthy(ctx context.Context, c SandboxAPI, timeout time
 }
 
 func (a *Activities) clone(ctx context.Context, c SandboxAPI, repo string) error {
-	cmd, err := c.StartCommand(ctx, sandboxclient.CommandRequest{
+	code, stderr, err := a.command(ctx, c, sandboxclient.CommandRequest{
 		ID:   cloneCommand,
 		Argv: []string{"git", "clone", "--depth", "1", "https://github.com/" + repo + ".git", harness.WorkDir},
 		Cwd:  harness.Home,
-	})
-	deadline := time.Now().Add(cloneTimeout)
-	for ; err == nil && cmd.State != sandboxclient.StateExited; cmd, err = c.Command(ctx, cloneCommand) {
+	}, cloneTimeout)
+	if err == nil && code != 0 {
+		err = temporal.NewNonRetryableApplicationError(fmt.Sprintf("git clone exited %d: %s", code, stderr), "", nil)
+	}
+	return err
+}
+
+// command runs a command to its end and returns its exit code and, if that is not 0, its last error line.
+func (a *Activities) command(ctx context.Context, c SandboxAPI, req sandboxclient.CommandRequest, timeout time.Duration) (code int, stderr string, err error) {
+	cmd, err := c.StartCommand(ctx, req)
+	deadline := time.Now().Add(timeout)
+	for ; err == nil && cmd.State != sandboxclient.StateExited; cmd, err = c.Command(ctx, req.ID) {
 		if time.Now().After(deadline) {
-			return temporal.NewNonRetryableApplicationError(fmt.Sprintf("git clone timed out after %s", cloneTimeout), "", nil)
+			return 0, "", temporal.NewNonRetryableApplicationError(fmt.Sprintf("%s timed out after %s", req.ID, timeout), "", nil)
 		}
 		if err := a.wait(ctx); err != nil {
-			return err
+			return 0, "", err
 		}
 	}
 	if err != nil {
-		return err
+		return 0, "", err
 	}
-	if code := exitCode(cmd); code != 0 {
-		stderr, _, _, _ := c.Logs(ctx, cloneCommand, "stderr", 0)
-		lines := strings.Split(strings.TrimSpace(string(stderr)), "\n")
-		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("git clone exited %d: %s", code, lines[len(lines)-1]), "", nil)
+	if code = exitCode(cmd); code != 0 {
+		out, _, _, _ := c.Logs(ctx, req.ID, "stderr", 0)
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		stderr = lines[len(lines)-1]
 	}
-	return nil
+	return code, stderr, nil
 }
 
 var (
@@ -239,7 +267,7 @@ func (a *Activities) submitted(ctx context.Context, r store.Run) (run.Result, er
 		case err != nil:
 			return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
 		}
-		res.PullRequest.CheckedCommit = checked.Commit
+		res.PullRequest.CheckedCommit, res.PullRequest.CheckedBranch = checked.Commit, checked.Branch
 	}
 	return res, nil
 }
@@ -250,10 +278,14 @@ func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err er
 		return 0, err
 	}
 	c := a.client(sb)
+	session, err := a.resumed(ctx, r)
+	if err != nil {
+		return 0, err
+	}
 	// sandboxd returns the existing command for a known id, so retries never start a second agent.
 	if _, err := c.StartCommand(ctx, sandboxclient.CommandRequest{
 		ID:   agentCommand,
-		Argv: harness.Argv(r.Spec, r.Prompt),
+		Argv: harness.Argv(r.Spec, r.Prompt, session),
 		Cwd:  harness.WorkDir,
 	}); err != nil {
 		return 0, err

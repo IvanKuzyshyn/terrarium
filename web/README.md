@@ -7,7 +7,8 @@ encrypted (`jose`, A256GCM), httpOnly, SameSite=Lax cookie and never reaches bro
 keeps the last session token for 90 days, so that failed logins of others do not slow this browser's down.
 
 - `/` lists all users' runs with a status filter and paging, and refreshes every 3 s. The view state is
-  in the query string; `?run=<id>` opens a run in a right-side drawer. The owner can cancel it there.
+  in the query string; `?run=<id>` opens a run in a right-side drawer. The owner can cancel it there, and
+  follow up on it once it has ended. A follow-up shows what it inherited, and links lead to the runs before and after it.
 - The drawer follows the run's events through `/api/runs/<id>/events`. After a dropped connection it
   resumes from the last event id. The result comes with the run. The final message, pushed branches and
   blocked requests are read from these events (`lib/events.ts`), because the run does not contain them.

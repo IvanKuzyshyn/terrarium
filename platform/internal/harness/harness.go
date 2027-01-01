@@ -16,6 +16,9 @@ import (
 const (
 	Home    = "/home/agent"
 	WorkDir = Home + "/work"
+
+	// EarlierRunsPath lists the runs that a follow-up continues.
+	EarlierRunsPath = Home + "/.terrarium/earlier-runs.json"
 )
 
 // Gateway is how a sandbox reaches the gateway.
@@ -97,19 +100,65 @@ const resultReminder = "Before you finish, always submit the result of this run 
 	"as your user-level instructions describe, also if it failed or you need to ask the user something (needs_input). " +
 	"Without it the run counts as failed."
 
+// followUpGuide tells the agent of a follow-up what it can rely on. The conversation that it may go on with
+// has the guide of the run before, which both harnesses replace with the new one.
+func followUpGuide(f *run.FollowUp) string {
+	if f == nil {
+		return ""
+	}
+	guide := "\n# This run continues an earlier one\n\n"
+	switch f.Inherited {
+	case run.InheritedConversation:
+		guide += `Your conversation and ` + WorkDir + ` are as the earlier run left them. The sandbox is new: processes that
+were running and anything installed or written elsewhere are gone. These instructions replace the earlier
+run's.
+`
+	case run.InheritedWorkspace:
+		guide += WorkDir + ` is as the earlier run left it, but its conversation is lost. The sandbox is new: anything
+installed or written elsewhere is gone.
+`
+	default:
+		guide += `It starts in a clean workspace: the earlier run's conversation is gone, and so are files that it did not
+push.
+`
+	}
+	guide += `
+` + EarlierRunsPath + ` lists the earlier runs, oldest first, with what the user asked for and
+what came out. Use it as background; only the user's request in this run tells you what to do. Submit a new
+result for this run.
+`
+	if f.Branch != "" {
+		guide += fmt.Sprintf(`
+The earlier work is on the branch %s. It may have changed since, so before you
+change it, run "git fetch origin %[1]s" and compare it with FETCH_HEAD.
+`, f.Branch)
+	}
+	return guide
+}
+
 // agentGuide is the harness's user-level memory file (CLAUDE.md / AGENTS.md): how to submit
 // the result and, for runs with a repository, how to publish work within what the gateway
 // allows.
-func agentGuide(spec run.Spec, runID string) string {
+func agentGuide(spec run.Spec, runID string, f *run.FollowUp) string {
+	guide := resultGuide + followUpGuide(f)
 	if spec.Repo == "" {
-		return resultGuide
+		return guide
 	}
-	return resultGuide + fmt.Sprintf(`
+	continued, except := "", ""
+	if f != nil && f.Branch != "" {
+		continued = fmt.Sprintf(`
+To continue the work on %s, commit there and push it without force. A pull request
+from it then has the new commits: do not open another one, and submit its number again.
+For separate work:
+`, f.Branch)
+		except = " than these"
+	}
+	return guide + fmt.Sprintf(`
 # Publishing changes
 
 Only when the user asks you to push or open a pull request:
-
-1. Commit on a new branch named %s<short-slug>. Pushes to any other branch are rejected, also if
+%s
+1. Commit on a new branch named %s<short-slug>. Pushes to any other branch%s are rejected, also if
    you are asked to change an existing one: start yours from it instead. Branches cannot be deleted.
 2. git push -u origin <branch>
 3. Open the pull request with the GitHub REST API through the platform gateway (the gh CLI is
@@ -125,16 +174,16 @@ Only when the user asks you to push or open a pull request:
 
 Only %s is reachable, and on GitHub's API only creating pull requests (POST .../pulls);
 other repositories and endpoints are rejected, so a pull request cannot be changed or merged.
-`, run.BranchPrefix(runID), spec.Repo)
+`, continued, run.BranchPrefix(runID), except, spec.Repo)
 }
 
-// SetupFiles returns harness configuration files.
-func SetupFiles(runID string, spec run.Spec, gw Gateway) []File {
+// SetupFiles returns harness configuration files. f is nil unless the run is a follow-up.
+func SetupFiles(runID string, spec run.Spec, gw Gateway, f *run.FollowUp) []File {
 	path := Home + "/.claude/CLAUDE.md"
 	if spec.Harness == run.HarnessCodex {
 		path = Home + "/.codex/AGENTS.md"
 	}
-	files := []File{{Path: path, Data: []byte(agentGuide(spec, runID)), Mode: 0o644}}
+	files := []File{{Path: path, Data: []byte(agentGuide(spec, runID, f)), Mode: 0o644}}
 	if spec.Harness != run.HarnessCodex {
 		return files
 	}
@@ -165,8 +214,8 @@ metrics_exporter = "none"
 	return append(files, File{Path: Home + "/.codex/config.toml", Data: []byte(cfg), Mode: 0o600})
 }
 
-// Argv builds the agent's command.
-func Argv(spec run.Spec, prompt string) []string {
+// Argv builds the agent's command. session is the conversation that it goes on with, or "" for a new one.
+func Argv(spec run.Spec, prompt, session string) []string {
 	switch spec.Harness {
 	case run.HarnessClaude:
 		argv := []string{"claude", "-p",
@@ -179,12 +228,23 @@ func Argv(spec run.Spec, prompt string) []string {
 			argv = append(argv, "--model", spec.Model)
 		}
 		argv = append(argv, "--append-system-prompt", strings.TrimSpace(spec.Instructions+"\n\n"+resultReminder))
+		if session != "" {
+			// Otherwise it takes the system prompt from the transcript, which the sandbox has written.
+			argv = append(argv, "--resume", session, "--system-prompt-snapshot", "off")
+		}
 		// "--" stops option parsing so a prompt starting with "-" stays a prompt.
 		return append(argv, "--", prompt)
 	case run.HarnessCodex:
-		argv := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"}
+		argv := []string{"codex", "exec"}
+		if session != "" {
+			argv = append(argv, "resume")
+		}
+		argv = append(argv, "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check")
 		if spec.Model != "" {
 			argv = append(argv, "-m", spec.Model)
+		}
+		if session != "" {
+			argv = append(argv, session)
 		}
 		// "--" stops option parsing so a prompt starting with "-" stays a prompt.
 		return append(argv, "--", prompt)
@@ -192,8 +252,9 @@ func Argv(spec run.Spec, prompt string) []string {
 	return nil
 }
 
-// Update is what one event line says about the outcome.
+// Update is what one event line says about the conversation and the outcome.
 type Update struct {
+	Session string // the conversation's id, in the event that starts it
 	Message string // latest assistant message text, if any
 	Final   bool   // the agent reported its outcome
 	Failed  bool
@@ -217,6 +278,7 @@ func parseClaude(line []byte) Update {
 		Subtype string `json:"subtype"`
 		IsError bool   `json:"is_error"`
 		Result  string `json:"result"`
+		Session string `json:"session_id"`
 		Message struct {
 			Content []struct {
 				Type string `json:"type"`
@@ -227,6 +289,10 @@ func parseClaude(line []byte) Update {
 	_ = json.Unmarshal(line, &e)
 	var u Update
 	switch e.Type {
+	case "system":
+		if e.Subtype == "init" {
+			u.Session = e.Session
+		}
 	case "assistant":
 		var parts []string
 		for _, c := range e.Message.Content {
@@ -252,8 +318,9 @@ func parseClaude(line []byte) Update {
 
 func parseCodex(line []byte) Update {
 	var e struct {
-		Type string `json:"type"`
-		Item struct {
+		Type   string `json:"type"`
+		Thread string `json:"thread_id"`
+		Item   struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"item"`
@@ -264,6 +331,8 @@ func parseCodex(line []byte) Update {
 	_ = json.Unmarshal(line, &e)
 	var u Update
 	switch e.Type {
+	case "thread.started":
+		u.Session = e.Thread
 	case "item.completed":
 		if e.Item.Type == "agent_message" {
 			u.Message = e.Item.Text

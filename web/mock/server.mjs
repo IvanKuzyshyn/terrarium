@@ -50,7 +50,7 @@ function snapshotOf(r) {
 
 function view(r, withPrompt) {
   const out = { ...r, events: undefined, old: undefined };
-  if (!withPrompt) out.prompt = out.result = undefined;
+  if (!withPrompt) out.prompt = out.result = out.follow_ups = undefined;
   return out;
 }
 
@@ -115,7 +115,7 @@ function resultOf(r) {
   if (/\bfail\b/.test(r.prompt)) return { status: "failed", summary: "DEPLOY.md does not exist" };
   if (r.name.startsWith("<img")) return { status: "succeeded", summary: HOSTILE, report: `# Report\n\n${HOSTILE}\n\n${"x".repeat(300)}` };
   if (r.harness === "codex") return { status: "succeeded", summary: "Updated main.go.", report: "# Changes\n\n- main.go: one fix\n\nThe package index host was blocked, so the dependencies are unchanged." };
-  if (r.repo) return { status: "succeeded", summary: "Updated the README and opened a draft pull request.", pull_request: { number: 12, checked_commit: r.old ? undefined : "3f2a1c9d5e7b8a6041c2d3e4f5a6b7c8d9e0f1a2" } };
+  if (r.repo) return { status: "succeeded", summary: "Updated the README and opened a draft pull request.", pull_request: { number: 12, checked_commit: r.old ? undefined : "3f2a1c9d5e7b8a6041c2d3e4f5a6b7c8d9e0f1a2", checked_branch: r.old ? undefined : `terrarium/${r.id}/usage-notes` } };
   return { status: "succeeded", summary: "Updated the README.", answer: "The install script host is blocked, so I updated the README instead." };
 }
 
@@ -151,13 +151,35 @@ function simulate(r) {
     addUsage(r);
     setTimeout(next, stepMs);
   };
-  setTimeout(() => {
+  const before = runs.get(r.follow_up?.of);
+  setTimeout(function start() {
     if (hasEnded(r)) return;
+    if (before?.snapshot?.status === "pending" && !r.follow_up.start_clean) return setTimeout(start, 500);
     setStatus(r, "running", "creating sandbox");
     r.runtime = /\bunsafe\b/.test(r.prompt) ? "runc" : "runsc";
-    if (r.repo) emit(r, "system", { message: `cloning ${r.repo}` });
+    if (r.follow_up) inherit(r);
+    if (r.repo && (!r.follow_up || r.follow_up.inherited === "result")) emit(r, "system", { message: `cloning ${r.repo}` });
     setTimeout(next, stepMs);
   }, 1500);
+}
+
+const LOST = { expired: "the snapshot has expired", missing: "the earlier run has no snapshot" };
+
+function inherit(r) {
+  const f = r.follow_up;
+  const reason = f.start_clean ? undefined : LOST[runs.get(f.of).snapshot.status];
+  r.follow_up = { ...f, inherited: f.start_clean || reason ? "result" : "conversation", reason };
+  const how = reason || f.start_clean ? "in a clean workspace" : "with its conversation and workspace";
+  emit(r, "system", { message: `continuing run ${f.of} ${how}${reason ? `: ${reason}` : ""}` });
+}
+
+function followUp(before, body) {
+  const r = newRun(before.owner, { ...before, ...body, name: body.name || before.name });
+  const branch = before.result?.pull_request?.checked_branch ?? before.follow_up?.branch;
+  r.follow_up = { of: before.id, start_clean: body.start_clean ?? false, branch };
+  before.follow_ups = [...(before.follow_ups ?? []), r.id];
+  simulate(r);
+  return r;
 }
 
 function cancel(r) {
@@ -245,6 +267,16 @@ function stream(req, res, r, after, kind) {
   flush();
 }
 
+// Answers with the run that create starts, or that it started for an earlier request with the same key.
+function once(req, res, owner, body, create) {
+  const key = req.headers["idempotency-key"] && `${owner} ${req.headers["idempotency-key"]}`;
+  const earlier = keys.get(key);
+  if (earlier && earlier.body !== JSON.stringify(body)) return fail(res, 409, "Idempotency-Key was already used for a different request");
+  const r = earlier?.run ?? create();
+  if (key) keys.set(key, { body: JSON.stringify(body), run: r });
+  return send(res, 202, view(r, true));
+}
+
 async function account(req, res, is, session, owner, id) {
   const done = () => res.writeHead(204).end();
   const mine = [...apiTokens].filter(([, t]) => t.owner === owner);
@@ -327,12 +359,7 @@ const server = http.createServer(async (req, res) => {
     const body = await readJSON(req);
     const error = invalid(body);
     if (error) return fail(res, 400, error);
-    const key = req.headers["idempotency-key"] && `${owner} ${req.headers["idempotency-key"]}`;
-    const earlier = keys.get(key);
-    if (earlier && earlier.body !== JSON.stringify(body)) return fail(res, 409, "Idempotency-Key was already used for a different request");
-    const r = earlier?.run ?? createRun(owner, body);
-    if (key) keys.set(key, { body: JSON.stringify(body), run: r });
-    return send(res, 202, view(r, true));
+    return once(req, res, owner, body, () => createRun(owner, body));
   }
 
   const r = root === "runs" && runs.get(id);
@@ -342,6 +369,14 @@ const server = http.createServer(async (req, res) => {
     if (r.owner !== owner) return fail(res, 403, `only ${r.owner}, who started this run, can cancel it`);
     cancel(r);
     return send(res, 200, view(r, true));
+  }
+  if (is("POST", `/runs/${id}/follow-up`)) {
+    if (r.owner !== owner) return fail(res, 403, `only ${r.owner}, who started this run, can follow up on it`);
+    if (!hasEnded(r)) return fail(res, 409, "the run has not ended yet");
+    const body = await readJSON(req);
+    const error = invalid(body && { ...r, ...body, name: body.name || r.name });
+    if (error) return fail(res, 400, error);
+    return once(req, res, owner, { ...body, of: id }, () => followUp(r, body));
   }
   if (req.method === "GET" && rest === "events") {
     const kind = url.searchParams.get("kind");

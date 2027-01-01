@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"os"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	"terrarium/internal/credentials"
 	"terrarium/internal/sandbox"
+	"terrarium/internal/sandboxclient"
 	"terrarium/internal/snapshot"
 	"terrarium/internal/store"
 )
@@ -46,8 +48,11 @@ func snapshotKey(id uuid.UUID, sha256 []byte) string {
 }
 
 func missing(reason string) store.Snapshot {
-	reason = strings.ToValidUTF8(reason[:min(len(reason), maxSnapshotReason)], "")
-	return store.Snapshot{Status: store.SnapshotMissing, Reason: reason}
+	return store.Snapshot{Status: store.SnapshotMissing, Reason: brief(reason)}
+}
+
+func brief(reason string) string {
+	return strings.ToValidUTF8(reason[:min(len(reason), maxSnapshotReason)], "")
 }
 
 // SaveSnapshot archives the workspace and the transcript of an ended run. If there is nothing to archive or
@@ -108,15 +113,21 @@ func (a *Activities) GiveUpSnapshot(ctx context.Context, id uuid.UUID, reason st
 }
 
 // RestoreSnapshot puts the workspace and the transcript of run `from` into the sandbox of run `to`, in place
-// of what is there. It can be repeated.
+// of what is there. It can be repeated. An error that is not retryable says why the snapshot cannot be used.
 func (a *Activities) RestoreSnapshot(ctx context.Context, from, to uuid.UUID) error {
 	defer heartbeat(ctx)()
 	r, err := a.Store.GetRun(ctx, from)
 	if err != nil {
 		return err
 	}
-	if r.Snapshot.Status != store.SnapshotAvailable {
-		return temporal.NewNonRetryableApplicationError("the run has no snapshot", "", nil)
+	unusable := func(reason string) error { return temporal.NewNonRetryableApplicationError(reason, "", nil) }
+	switch s := r.Snapshot; {
+	case s.Status == store.SnapshotExpired, s.ExpiresAt != nil && s.ExpiresAt.Before(time.Now()):
+		return unusable("the snapshot has expired")
+	case s.Status == store.SnapshotPending:
+		return unusable("the snapshot was not ready in time")
+	case s.Status != store.SnapshotAvailable:
+		return unusable("the earlier run has no snapshot: " + s.Reason)
 	}
 	sb, err := a.Sandboxes.Get(ctx, to)
 	if err != nil {
@@ -129,6 +140,9 @@ func (a *Activities) RestoreSnapshot(ctx context.Context, from, to uuid.UUID) er
 	defer release()
 
 	object, err := a.Snapshots.Get(ctx, snapshotKey(from, r.Snapshot.SHA256))
+	if errors.Is(err, fs.ErrNotExist) {
+		return unusable("the snapshot is no longer in the storage")
+	}
 	if err != nil {
 		return err
 	}
@@ -139,7 +153,7 @@ func (a *Activities) RestoreSnapshot(ctx context.Context, from, to uuid.UUID) er
 		return err
 	}
 	if !bytes.Equal(sum.Sum(nil), r.Snapshot.SHA256) {
-		return temporal.NewNonRetryableApplicationError("the snapshot is damaged: its checksum is wrong", "", nil)
+		return unusable("the snapshot is damaged: its checksum is wrong")
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -148,7 +162,11 @@ func (a *Activities) RestoreSnapshot(ctx context.Context, from, to uuid.UUID) er
 	if err != nil {
 		return err
 	}
-	return a.client(sb).PutSnapshot(ctx, archive)
+	err = a.client(sb).PutSnapshot(ctx, archive)
+	if errors.Is(err, sandboxclient.ErrRefused) {
+		return unusable("the snapshot could not be unpacked: " + err.Error())
+	}
+	return err
 }
 
 // snapshotFile returns a temporary file, once there is a slot for it.

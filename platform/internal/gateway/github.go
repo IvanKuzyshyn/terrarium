@@ -110,7 +110,7 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefix := run.BranchPrefix(s.ID.String())
+	branches := branchesOf(s)
 	switch gr.kind {
 	case githubPush:
 		if r.Header.Get("Content-Encoding") != "" {
@@ -125,7 +125,7 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, c := range refs {
-			if msg := pushAllowed(c, prefix); msg != "" {
+			if msg := pushAllowed(c, branches); msg != "" {
 				g.denyGitHub(ctx, s, r, "push to "+truncate(c.ref)+": "+msg)
 				writeError(w, http.StatusForbidden, msg)
 				return
@@ -140,7 +140,7 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "read request body")
 			return
 		}
-		pr, err := parseNewPR(body, prefix)
+		pr, err := parseNewPR(body, branches)
 		if err != nil {
 			g.denyGitHub(ctx, s, r, truncate("pull request: "+err.Error()))
 			writeError(w, http.StatusForbidden, err.Error())
@@ -220,23 +220,42 @@ func (g *Gateway) githubURL(base *url.URL, path, query string) *url.URL {
 	return &u
 }
 
+// branches are those a run may push to and open pull requests from: all under its own prefix, and for a
+// follow-up the one with the earlier run's work, so that it can continue that and its pull request.
+type branches struct{ prefix, inherited string }
+
+func branchesOf(s store.GatewayRun) branches {
+	return branches{run.BranchPrefix(s.ID.String()), s.Branch}
+}
+
+func (b branches) contain(branch string) bool {
+	return strings.HasPrefix(branch, b.prefix) || (b.inherited != "" && branch == b.inherited)
+}
+
+func (b branches) String() string {
+	if b.inherited == "" {
+		return b.prefix + "..."
+	}
+	return b.prefix + "... or " + b.inherited
+}
+
 type pushCommand struct{ oldOID, newOID, ref string }
 
 // zero reports git's all-zero object id (SHA-1 or SHA-256 length), which marks a ref that does
 // not exist on one side of the update.
 func zero(oid string) bool { return oid != "" && strings.Trim(oid, "0") == "" }
 
-// pushAllowed returns why a ref update is refused, or "". A run may create and update branches under its
-// own prefix only, so it cannot change what another person or run works on, the default branch included.
-func pushAllowed(c pushCommand, prefix string) string {
+// pushAllowed returns why a ref update is refused, or "". A run may create and update its
+// own branches only, so it cannot change what another person or run works on, the default branch included.
+func pushAllowed(c pushCommand, own branches) string {
 	branch, ok := strings.CutPrefix(c.ref, "refs/heads/")
 	switch {
 	case !ok:
 		return "only branches can be pushed"
 	case zero(c.newOID):
 		return "deleting branches is not allowed"
-	case !strings.HasPrefix(branch, prefix):
-		return "only branches starting with " + prefix + " can be pushed"
+	case !own.contain(branch):
+		return "only " + own.String() + " can be pushed"
 	}
 	return ""
 }
@@ -251,15 +270,15 @@ type newPR struct {
 	Draft bool   `json:"draft"`
 }
 
-func parseNewPR(body []byte, prefix string) (newPR, error) {
+func parseNewPR(body []byte, own branches) (newPR, error) {
 	var pr newPR
 	// This package matches names exactly and refuses duplicates, as opposed to encoding/json.
 	if err := json.Unmarshal(body, &pr, json.RejectUnknownMembers(true)); err != nil {
 		return pr, fmt.Errorf("the pull request may only have title, body, head, base and draft: %.300s", err)
 	}
 	// "owner:branch" would name a branch of a fork.
-	if !strings.HasPrefix(pr.Head, prefix) || strings.Contains(pr.Head, ":") {
-		return pr, errors.New("the pull request's head must be a branch starting with " + prefix)
+	if !own.contain(pr.Head) || strings.Contains(pr.Head, ":") {
+		return pr, errors.New("the pull request's head must be " + own.String())
 	}
 	if !pr.Draft {
 		return pr, errors.New("only draft pull requests are allowed: set draft to true")
@@ -276,12 +295,12 @@ func (g *Gateway) checkPR(w http.ResponseWriter, r *http.Request, s store.Gatewa
 		writeError(w, status, err.Error())
 		return
 	}
-	if problem := pr.problem(s.Repo, run.BranchPrefix(s.ID.String())); problem != "" {
+	if problem := pr.problem(s.Repo, branchesOf(s)); problem != "" {
 		slog.Info("pull request refused", "run", s.ID, "number", gr.number, "problem", problem)
 		writeError(w, http.StatusUnprocessableEntity, problem)
 		return
 	}
-	writeJSON(w, http.StatusOK, pullrequest.Checked{Commit: pr.Head.SHA})
+	writeJSON(w, http.StatusOK, pullrequest.Checked{Commit: pr.Head.SHA, Branch: pr.Head.Ref})
 }
 
 type githubPRState struct {
@@ -296,7 +315,7 @@ type githubPRState struct {
 	} `json:"head"`
 }
 
-func (p githubPRState) problem(repo, prefix string) string {
+func (p githubPRState) problem(repo string, own branches) string {
 	switch {
 	case p.State != "open":
 		return "it is not open"
@@ -304,8 +323,8 @@ func (p githubPRState) problem(repo, prefix string) string {
 		return "it is not a draft"
 	case !strings.EqualFold(p.Head.Repo.FullName, repo):
 		return "its branch is not in " + repo
-	case !strings.HasPrefix(p.Head.Ref, prefix):
-		return "it is not from a branch of this run (" + prefix + "...)"
+	case !own.contain(p.Head.Ref):
+		return "it is not from a branch of this run (" + own.String() + ")"
 	}
 	return ""
 }

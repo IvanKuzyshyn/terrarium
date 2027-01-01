@@ -19,6 +19,8 @@ import (
 type Checked struct {
 	// Commit is the head of the pull request when it was checked.
 	Commit string `json:"commit"`
+	// Branch is the one the pull request is from.
+	Branch string `json:"branch"`
 }
 
 // ErrUnavailable means that there is no answer now, but there may be one later.

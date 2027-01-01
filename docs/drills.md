@@ -81,6 +81,27 @@ API and VersityGW 1.12.0.
 | Expiry and orphans | Set `snapshot_expires_at` to now and add an object without a run, then restart the worker | `expired`; both objects deleted, the others kept |
 | Storage from a sandbox | `curl` from the sandbox network; without credentials from the stack's network | No connection; `403` |
 
+Follow-ups, run live the same way on 2027-01-01 on Docker Desktop with plain containers, a fake model API and a
+fake GitHub, with Claude Code 2.1.296 and, where it says so, Codex 0.162.1.
+
+| Drill | How | Result |
+|---|---|---|
+| Conversation and workspace (both agents) | Follow up on a run that left an untracked file | `inherited: conversation`; the file is there, and the model gets the earlier messages and, from Claude Code, one current system prompt |
+| Same branch and pull request (both agents) | The follow-up pushes to the earlier branch and submits the same number | The same draft is checked and accepted; a push to the branch's name with `-evil` added is refused |
+| Start clean | `start_clean: true` | A fresh clone with the earlier branch checked out, without the untracked file; the earlier prompts and results are in the file |
+| Snapshot expired, deleted or damaged | Set the expiry to now; delete the object; change its bytes | `inherited: result` with the reason each time, in a clean workspace |
+| Snapshot `pending` | `docker stop` the storage before the run ends, then follow up twice, once with `start_clean` | The first stays `queued` and can be cancelled, the second runs at once. With the storage back, a waiting one started within 11 s |
+| Chain over a cancelled run | Follow up on the follow-up that was cancelled while it waited | It has the conversation of the original run |
+| Storage down at the restore | Snapshot `available`, storage stopped | `failed: provisioning failed: the earlier run's snapshot cannot be restored now; ...`; no cost |
+| Two follow-ups of one run | The second pushes after the first | Refused as not a fast-forward |
+| Another user | Follow up on a run of `alice` | `403` |
+| Manipulated workspace | A command as `core.fsmonitor`, a rewritten GitHub URL, a hook in the project's agent settings | The commands ran, in the new sandbox only; the rewritten URL got `403` from the gateway |
+| Manipulated conversation | Add messages; then make it unreadable | They reached the model; the unreadable one failed the run, and a follow-up with `start_clean` worked |
+| Real model | Three runs with Claude Haiku, $0.08 together: a question, its answer in the web UI, a clean follow-up | `needs_input`; the agent remembered a word from the conversation alone and finished the task; the clean one knew the answer from the earlier results |
+
+Codex has not been run with a real model, and no follow-up with a real GitHub repository or, outside the isolation
+tests, under gVisor.
+
 ## Gateway and sandbox
 
 From the earlier session-based version, on 2026-10-10 (Docker Desktop 29.5.3, Claude Code 2.1.296,

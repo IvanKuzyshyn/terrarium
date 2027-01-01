@@ -16,8 +16,8 @@ export interface RunResult {
   summary: string;
   answer?: string;
   report?: string;
-  // checked_commit: the head commit when the platform checked it; missing for runs from before it did.
-  pull_request?: { number: number; checked_commit?: string };
+  // checked_*: the head commit and branch when the platform checked it; missing for runs from before it did.
+  pull_request?: { number: number; checked_commit?: string; checked_branch?: string };
 }
 
 // What was kept of the workspace and transcript. Missing until the run has ended, and for older runs.
@@ -26,6 +26,15 @@ export interface Snapshot {
   reason?: string;
   size_bytes?: number;
   expires_at?: string;
+}
+
+export interface FollowUp {
+  of: string;
+  start_clean: boolean;
+  branch?: string;
+  // Missing until the sandbox is ready.
+  inherited?: "conversation" | "workspace" | "result";
+  reason?: string; // why it is less than the conversation, if that was not asked for
 }
 
 export interface Run {
@@ -46,6 +55,8 @@ export interface Run {
   cost_complete: boolean;
   runtime?: string;
   snapshot?: Snapshot;
+  follow_up?: FollowUp;
+  follow_ups?: string[]; // missing in lists
   created_at: string;
   started_at?: string;
   ended_at?: string;

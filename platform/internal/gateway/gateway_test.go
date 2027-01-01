@@ -114,6 +114,16 @@ func (f *fakeStore) add(harness, status string, budget, used int64, allow ...str
 	return secret, id
 }
 
+func (f *fakeStore) setBranch(id uuid.UUID, branch string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.runs {
+		if s.ID == id {
+			s.Branch = branch
+		}
+	}
+}
+
 func (f *fakeStore) used(id uuid.UUID) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

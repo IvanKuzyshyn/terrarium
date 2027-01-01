@@ -26,6 +26,8 @@ type PullRequest struct {
 	// CheckedCommit is its head commit when the worker found it to be an open draft of this run. Only the
 	// worker sets it. Results from before pull requests were checked have none.
 	CheckedCommit string `json:"checked_commit,omitempty" jsonschema:"head commit when the platform checked that this is an open draft from the run's branch; missing if it was not checked"`
+	// CheckedBranch is the branch it is from. Set together with CheckedCommit, but missing in older results.
+	CheckedBranch string `json:"checked_branch,omitempty" jsonschema:"the pull request's branch when the platform checked it"`
 }
 
 const (
@@ -55,8 +57,8 @@ EOF
 - Exactly one of these for "succeeded", at most one otherwise:
   - answer: the complete reply to the user, at most 10 KB.
   - report: a longer document in Markdown, at most 100 KB.
-  - pull_request: the draft pull request you opened from a branch of this run, as {"number": 12}. It is
-    checked on GitHub and must be open and a draft.
+  - pull_request: the draft pull request with your work, from a branch you may push to, as
+    {"number": 12}. It is checked on GitHub and must be open and a draft.
 
 Other fields are not allowed. Write line breaks inside a JSON string as \n. For a long text, write the
 JSON to a file and run: submit-result < file.json
@@ -110,8 +112,8 @@ func ParseResult(data []byte, hasRepo bool) (Result, error) {
 		if n := r.PullRequest.Number; n < 1 || n > maxPullRequestNumber {
 			add("pull_request.number must be the pull request's number")
 		}
-		if r.PullRequest.CheckedCommit != "" {
-			add("pull_request.checked_commit cannot be submitted")
+		if r.PullRequest.CheckedCommit != "" || r.PullRequest.CheckedBranch != "" {
+			add("pull_request.checked_commit and checked_branch cannot be submitted")
 		}
 		if !hasRepo {
 			add("pull_request is not possible, because this run has no repository")

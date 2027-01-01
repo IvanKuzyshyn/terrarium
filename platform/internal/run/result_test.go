@@ -50,6 +50,7 @@ func TestParseResultRejects(t *testing.T) {
 		"PR number":          {`{"status":"failed","summary":"s","pull_request":{"number":0}}`, []string{"pull_request.number"}},
 		"PR without number":  {`{"status":"failed","summary":"s","pull_request":{}}`, []string{"pull_request.number"}},
 		"PR says checked":    {`{"status":"failed","summary":"s","pull_request":{"number":1,"checked_commit":"abc"}}`, []string{"checked_commit"}},
+		"PR says its branch": {`{"status":"failed","summary":"s","pull_request":{"number":1,"checked_branch":"main"}}`, []string{"checked_branch"}},
 		"PR number as text":  {`{"status":"failed","summary":"s","pull_request":{"number":"12"}}`, []string{"/pull_request/number"}},
 		"bounded long error": {`{"` + strings.Repeat("x", 100_000) + `":1}`, []string{"xxx"}},
 	} {

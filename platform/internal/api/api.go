@@ -75,6 +75,7 @@ func (s *Server) restRoutes() []route {
 		{"GET /runs", false, s.listRuns},
 		{"GET /runs/{id}", false, s.getRun},
 		{"POST /runs/{id}/cancel", false, s.cancelRun},
+		{"POST /runs/{id}/follow-up", false, s.followUp},
 		{"GET /runs/{id}/events", false, s.runEvents},
 	}
 }

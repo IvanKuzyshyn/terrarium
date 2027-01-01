@@ -26,11 +26,11 @@ func TestParse(t *testing.T) {
 		harness, event string
 		want           Update
 	}{
-		"claude init":      {run.HarnessClaude, claudeInit, Update{}},
+		"claude init":      {run.HarnessClaude, claudeInit, Update{Session: "be35dd33-1b7b-415f-865d-7ad0fe2e22ab"}},
 		"claude message":   {run.HarnessClaude, claudeMessage, Update{Message: "ok"}},
 		"claude result":    {run.HarnessClaude, claudeResult, Update{Message: "ok", Final: true}},
 		"claude max turns": {run.HarnessClaude, claudeMaxTurn, Update{Final: true, Failed: true, Error: "error_max_turns"}},
-		"codex thread":     {run.HarnessCodex, codexThread, Update{}},
+		"codex thread":     {run.HarnessCodex, codexThread, Update{Session: "01a12548-5ca3-7e01-b3c4-f15ef9754926"}},
 		"codex message":    {run.HarnessCodex, codexMessage, Update{Message: "41"}},
 		"codex done":       {run.HarnessCodex, codexDone, Update{Final: true}},
 		"codex failed":     {run.HarnessCodex, codexFailed, Update{Final: true, Failed: true, Error: "Fatal error: boom"}},
@@ -44,15 +44,47 @@ func TestParse(t *testing.T) {
 func TestArgv(t *testing.T) {
 	g := NewWithT(t)
 	spec := run.Spec{Harness: run.HarnessClaude, Limits: run.Limits{MaxAgentSteps: 5}}
-	argv := Argv(spec, "-rf /")
+	argv := Argv(spec, "-rf /", "")
 	g.Expect(argv).To(ContainElements("--max-turns", "5"), "claude argv")
 	g.Expect(argv[len(argv)-2:]).To(Equal([]string{"--", "-rf /"}), "claude argv")
 	g.Expect(argv).To(ContainElements("--append-system-prompt", resultReminder), "claude argv")
 	spec.Instructions = "Be brief."
-	g.Expect(Argv(spec, "hi")).To(ContainElement("Be brief.\n\n"+resultReminder), "the preset's instructions are kept")
+	g.Expect(Argv(spec, "hi", "")).To(ContainElement("Be brief.\n\n"+resultReminder), "the preset's instructions are kept")
 	spec.Harness = run.HarnessCodex
 	want := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--", "-rf /"}
-	g.Expect(Argv(spec, "-rf /")).To(Equal(want), "codex argv")
+	g.Expect(Argv(spec, "-rf /", "")).To(Equal(want), "codex argv")
+}
+
+func TestArgvResumes(t *testing.T) {
+	g := NewWithT(t)
+	spec := run.Spec{Harness: run.HarnessClaude, Model: "m"}
+	argv := Argv(spec, "-go on", "id")
+	g.Expect(argv[len(argv)-6:]).To(Equal([]string{"--resume", "id", "--system-prompt-snapshot", "off", "--", "-go on"}))
+	g.Expect(argv).To(ContainElements("--append-system-prompt", resultReminder))
+	spec.Harness = run.HarnessCodex
+	g.Expect(Argv(spec, "-go on", "id")).To(Equal([]string{"codex", "exec", "resume", "--json",
+		"--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "m", "id", "--", "-go on"}))
+}
+
+func TestFollowUpGuide(t *testing.T) {
+	guide := func(repo string, f run.FollowUp) string {
+		return string(SetupFiles("sid", run.Spec{Harness: run.HarnessClaude, Repo: repo}, Gateway{}, &f)[0].Data)
+	}
+	for inherited, says := range map[string]string{
+		run.InheritedConversation: "Your conversation and /home/agent/work are as the earlier run left them",
+		run.InheritedWorkspace:    "/home/agent/work is as the earlier run left it, but its conversation is lost",
+		run.InheritedResult:       "It starts in a clean workspace",
+	} {
+		g := NewWithT(t)
+		text := guide("", run.FollowUp{Inherited: inherited})
+		g.Expect(text).To(And(ContainSubstring(says), ContainSubstring(EarlierRunsPath), ContainSubstring(run.ResultFormat)))
+	}
+	g := NewWithT(t)
+	text := guide("octo/hello", run.FollowUp{Inherited: run.InheritedResult, Branch: "terrarium/before/fix"})
+	g.Expect(text).To(And(ContainSubstring("git fetch origin terrarium/before/fix"), ContainSubstring("To continue the work on terrarium/before/fix"),
+		ContainSubstring("a new branch named terrarium/sid/<short-slug>. Pushes to any other branch than these are rejected")))
+	g.Expect(text).NotTo(ContainSubstring("%!"))
+	g.Expect(guide("octo/hello", run.FollowUp{Inherited: run.InheritedResult})).To(ContainSubstring("Pushes to any other branch are rejected"))
 }
 
 func TestContainerEnvHasNoRealSecrets(t *testing.T) {
@@ -68,7 +100,7 @@ func TestCodexUsesAPIKeyPlaceholder(t *testing.T) {
 	gw := Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}
 	spec := run.Spec{Harness: run.HarnessCodex}
 	g.Expect(ContainerEnv("sid", spec, gw, strings.Repeat("a", 64))["OPENAI_API_KEY"]).To(HavePrefix("terrarium-"))
-	files := SetupFiles("sid", spec, gw)
+	files := SetupFiles("sid", spec, gw, nil)
 	g.Expect(files).To(HaveLen(2), "only AGENTS.md and config.toml; no auth.json")
 	g.Expect(files[1].Path).To(Equal(Home + "/.codex/config.toml"))
 	g.Expect(string(files[1].Data)).To(And(
@@ -99,11 +131,11 @@ func TestSetupFilesPublishGuide(t *testing.T) {
 	for harness, path := range map[string]string{run.HarnessClaude: Home + "/.claude/CLAUDE.md", run.HarnessCodex: Home + "/.codex/AGENTS.md"} {
 		t.Run(harness, func(t *testing.T) {
 			g := NewWithT(t)
-			files := SetupFiles("sid", run.Spec{Harness: harness, Repo: "octo/hello"}, gw)
+			files := SetupFiles("sid", run.Spec{Harness: harness, Repo: "octo/hello"}, gw, nil)
 			g.Expect(files).NotTo(BeEmpty())
 			g.Expect(files[0].Path).To(Equal(path))
 			g.Expect(string(files[0].Data)).To(ContainSubstring("terrarium/sid/"))
-			files = SetupFiles("sid", run.Spec{Harness: harness}, gw)
+			files = SetupFiles("sid", run.Spec{Harness: harness}, gw, nil)
 			guide := string(files[0].Data)
 			g.Expect(files[0].Path).To(Equal(path), "without a repo")
 			g.Expect(guide).To(ContainSubstring(run.ResultFormat), "without a repo")

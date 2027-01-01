@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"net/url"
 	"os"
@@ -45,6 +46,8 @@ func Open(ctx context.Context, name, region, endpoint, secretKeyFile string) (*B
 		return nil, err
 	}
 	return &Bucket{name: name, client: s3.NewFromConfig(cfg, func(o *s3.Options) {
+		// The caller compares the content with the checksum that it has recorded.
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 		if endpoint != "" {
 			o.BaseEndpoint, o.UsePathStyle = &endpoint, true
 		}
@@ -62,7 +65,7 @@ func (b *Bucket) Put(ctx context.Context, key string, content io.ReadSeeker, sha
 	return brief(err)
 }
 
-// brief drops request ids and URLs: users see why their run has no snapshot.
+// brief drops request ids and URLs: users see why a snapshot could not be stored or restored.
 func brief(err error) error {
 	var answer smithy.APIError
 	var request *url.Error
@@ -75,10 +78,15 @@ func brief(err error) error {
 	return err
 }
 
+// Get returns fs.ErrNotExist for a missing object. It does not check the content.
 func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	out, err := b.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &b.name, Key: &key})
+	var missing *types.NoSuchKey
+	if errors.As(err, &missing) {
+		return nil, fs.ErrNotExist
+	}
 	if err != nil {
-		return nil, err
+		return nil, brief(err)
 	}
 	return out.Body, nil
 }
