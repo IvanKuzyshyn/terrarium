@@ -34,6 +34,21 @@ the vendors in the first four.
 | Misspelled rate | `outptu` in `pricing.yaml` | The gateway exits and names the line and key |
 | Real Claude Code run | Haiku 4.5 writes, edits and runs a script (5 tool calls) | `succeeded`; $0.055873, and Claude Code reported $0.05587355. With 1-hour caching the figures matched too |
 
+Results, run live the same way on 2027-01-01 on Docker Desktop with plain containers. A fake model API
+chose the agents' commands, except in the last three rows.
+
+| Drill | How | Result |
+|---|---|---|
+| Rejected, then fixed | Both agents submit `{"status":"done"}`, then a valid result | The command lists both problems; then `succeeded` with the result |
+| Nothing submitted | The agent only answers | It is sent back once. Both agents then submit, or the run is `failed: agent exited 0 without submitting a result` |
+| Submitted, then the agent ends badly | KILL the agent; reach `--max-turns`; time limit; cancel | The result is kept each time. Without one: `timed out after 25s`, `cancelled` |
+| Worker killed before storing | `docker kill` of the worker after the submission, started again once the agent had exited | The next worker stored the result, once |
+| Sandbox removed after the submission | `docker rm -f` while the agent still works | `failed: sandbox lost` |
+| Hostile result file | FIFO, directory, symlink to `/proc/self/environ`, 400 MB, no read permission, unknown field, pull request without a repository | `failed: agent submitted an invalid result: ...` within seconds; container and volume removed |
+| Real Claude Code, simple question | Haiku 5.5, "What is 17 * 23?" | Submitted at the first attempt; $0.003 |
+| Real Claude Code, rejected submission | Haiku 5.5, asked to try an extra field first | Refused, corrected and accepted; $0.002 |
+| Real Claude Code, missing information | Haiku 4.5, before the stop hook existed | Asked its question in the reply and submitted nothing, so the run `failed`; $0.049. This is why there is a stop hook; it has not been tried with a real model |
+
 ## Gateway and sandbox
 
 From the earlier session-based version, on 2026-10-10 (Docker Desktop 29.5.3, Claude Code 2.1.296,

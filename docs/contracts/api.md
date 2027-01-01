@@ -20,7 +20,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `GET` | `/whoami` | – | `200 {"name":"alice"}` |
 | `GET` | `/presets` | – | `200 {"presets":[{"name":"default"},{"name":"explore"}]}` |
 | `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
-| `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` |
+| `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` and `result` |
 | `GET` | `/runs/{id}` | – | `200 Run` |
 | `POST` | `/runs/{id}/cancel` | – | `200 Run` |
 | `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
@@ -44,16 +44,10 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 
 | Ends as | When |
 |---|---|
-| `succeeded` | The agent reported success and exited with status 0 |
-| `failed` | Anything else, with the reason in `error`: provisioning failed, the agent failed or exited without a result, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
-| `cancelled` | The owner cancelled it |
-| `needs_input` | Not used yet |
-
-Agents exit normally even when they could not do the task, so they report that themselves: every
-sandbox's `CLAUDE.md` / `AGENTS.md` tells the agent to end its final reply with
-`TERRARIUM_OUTCOME: failed - <reason>` in that case, and the run is then `failed` with error
-`agent reported failure: <reason>`. This is a convention, not a guarantee: an agent can still claim
-success.
+| `succeeded` | The agent submitted a result with this status |
+| `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer by starting a new run |
+| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning failed, the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
+| `cancelled` | The owner cancelled it before a result was submitted |
 
 **Starting.** `POST /runs` also answers `202` when Temporal is down. The run stays `queued`, and the
 worker starts it within about 30 seconds after Temporal is back. There is no limit on runs at once.
@@ -64,7 +58,7 @@ since. The same key with a different body → `409`. Keys are per user and do no
 
 **Cancel.** A queued run becomes `cancelled` at once. A running run gets `cancel_requested: true`;
 its agent gets TERM, then KILL after 10 seconds, its last output is stored, and the sandbox is removed.
-It may still end with another outcome if it finishes first. Cancelling a finished run changes nothing
+It still ends with the result if the agent had submitted one. Cancelling a finished run changes nothing
 and returns it with `200`, so a cancel that loses the race against completion is not an error; check
 `status` for the outcome.
 
@@ -82,6 +76,7 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "model": "...",                  // omitted if harness default
   "prompt": "...",                 // omitted in lists
   "error": "...",                  // why a run failed
+  "result": {"status": "succeeded", "summary": "...", "answer": "..."}, // see Results; omitted in lists
   "tokens_used": 12345,            // uncached input, cache writes and output
   // Estimate in USD from API list prices (platform/config/pricing.yaml). The vendor's invoice is
   // authoritative. Can exceed the cost limit, and can still grow for a while after the run
@@ -101,6 +96,39 @@ and returns it with `200`, so a cancel that loses the race against completion is
 // RunEvent
 {"id": 42, "run_id": "uuid", "kind": "lifecycle|harness|stderr|egress|system", "payload": {...}, "ts": "RFC3339"}
 ```
+
+### Results
+
+Only the agent can say whether it did the task, so it submits a result with a command in the sandbox,
+`submit-result` ([sandboxd.md](sandboxd.md#submitting-a-result)). Nothing is guessed from its output or exit
+status. A result is a claim: an agent can still report success wrongly.
+
+| Field of `result` | Content |
+|---|---|
+| `status` | `succeeded`, `failed` or `needs_input`; the run ends with it |
+| `summary` | Required, at most 1000 characters: what was done, why it failed or what the agent needs |
+| `answer` | The reply to the prompt, at most 10 KB |
+| `report` | A longer document in Markdown, at most 100 KB |
+| `pull_request` | `{"number": 12}`, a pull request in the run's `repo`. Reported by the agent and not checked yet |
+
+`succeeded` comes with exactly one of `answer`, `report` and `pull_request`, the others with at most one.
+Everything in a result is untrusted text: render it without interpreting HTML, and do not turn its links
+into something a user can click without seeing the address. A pull request has no URL for the same reason:
+build the address from `repo` and `number`.
+
+The result is stored once, in the same transaction that ends the run, after the agent has exited:
+
+| Case | Outcome |
+|---|---|
+| Submission rejected | `submit-result` says why and the agent can try again. An accepted result stays |
+| Several submissions | The last accepted one counts |
+| Nothing submitted | `failed`, with the reason the agent stopped (limit, error), or `agent exited 0 without submitting a result`. Before that, the agent is reminded once |
+| The agent crashes, or reaches its step or spending limit, after submitting | The result counts |
+| Cancelled or timed out after submitting | The result counts; `cancel_requested` stays `true` |
+| Cancelled or timed out before submitting | `cancelled` or `failed: timed out after 30m0s` |
+| The worker restarts before storing it | The result waits in the sandbox, and the next worker stores it |
+| The sandbox is lost before the agent has exited | The result is lost with it: `failed: sandbox lost` |
+| The result was written without `submit-result` and is invalid | `failed: agent submitted an invalid result: ...` |
 
 ### Events
 
