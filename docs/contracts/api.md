@@ -9,9 +9,9 @@ status.
 the user's token from `POST /login`. Missing or unknown token → `401`. Every user can list and read
 every session (`GET /sessions`, `/sessions/{id}`, `/events`, `/stats`); only the session's owner (the
 user who created it) can change it: `DELETE`, follow-up turns and stopping a turn by anyone else →
-`403`.
+`403`. Runs follow the same rule: everyone can read them, only the owner can cancel.
 
-The same operations are available as MCP tools at `POST /mcp`; see [mcp.md](mcp.md).
+The session operations are also available as MCP tools at `POST /mcp`; see [mcp.md](mcp.md).
 
 ## Endpoints
 
@@ -30,6 +30,11 @@ The same operations are available as MCP tools at `POST /mcp`; see [mcp.md](mcp.
 | `DELETE` | `/sessions/{id}` | – | `202 Session` (status becomes `stopping`, then terminal; see [Lifecycle](#lifecycle)) |
 | `GET` | `/sessions/{id}/events` | query `after`, `kind`, `limit` (default 500, max 1000) | `200 {"events":[Event],"next_after":<id>}` |
 | `GET` | `/sessions/{id}/events` with `Accept: text/event-stream` | query `after` or header `Last-Event-ID` | SSE stream (below) |
+| `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
+| `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` |
+| `GET` | `/runs/{id}` | – | `200 Run` |
+| `POST` | `/runs/{id}/cancel` | – | `200 Run` |
+| `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
 
 `keep_idle: true` overrides every lifecycle rule with `keep_idle`: the sandbox waits for follow-ups
 after each turn until it is deleted or times out. By default (preset rules) a session ends as soon as
@@ -165,3 +170,52 @@ data: {Event JSON}
 The server sends events with `id > after` in order, then follows new ones (poll interval ≤ 1 s).
 A comment line `: ping` is sent every 15 s. The stream ends when the session is `stopped` and all
 events are flushed. Clients reconnect with `Last-Event-ID`.
+
+## Runs
+
+A run is one request with at most one outcome. Runs will replace sessions; until they are executed,
+a created run stays `queued`. Input is validated like a session's, and the preset is resolved once,
+at creation, so later preset edits do not affect the run.
+
+| Status | Can become |
+|---|---|
+| `queued` | `running`, `failed` (could not be started), `cancelled` |
+| `running` | `succeeded`, `failed`, `needs_input`, `cancelled` |
+| `succeeded`, `failed`, `needs_input`, `cancelled` | – (terminal) |
+
+**Idempotency.** With an `Idempotency-Key` header (1–255 printable ASCII characters, no spaces), a
+retry returns the run the first request created, in its current state, even if the preset has changed
+since. The same key with a different body → `409`. Keys are per user and do not expire.
+
+**Cancel.** A queued run becomes `cancelled` at once. A running run gets `cancel_requested: true` and
+may still end with another outcome if it finishes first. Cancelling a finished run changes nothing
+and returns it with `200`, so a cancel that loses the race against completion is not an error; check
+`status` for the outcome.
+
+**Events** use the kinds, payloads and SSE format above, with `run_id` instead of `session_id` and
+`turn_seq`. Resuming from the last received id (`after` or `Last-Event-ID`, whichever is larger)
+neither loses nor repeats events. An invalid cursor → `400`. The stream ends once the run has ended
+and its events are sent.
+
+```jsonc
+// Run
+{
+  "id": "uuid",
+  "owner": "alice",
+  "name": "fix flaky test",
+  "status": "queued|running|succeeded|failed|needs_input|cancelled",
+  "cancel_requested": false,       // true once a running run was asked to stop
+  "harness": "claude-code|codex",
+  "preset": "default",
+  "repo": "owner/name",            // omitted if none
+  "model": "...",                  // omitted if harness default
+  "prompt": "...",                 // omitted in lists
+  "error": "...",                  // why a run failed
+  "created_at": "RFC3339",
+  "started_at": "RFC3339",         // omitted until it starts
+  "ended_at": "RFC3339"            // omitted until it ends
+}
+
+// RunEvent
+{"id": 42, "run_id": "uuid", "kind": "lifecycle|harness|stderr|egress|system", "payload": {...}, "ts": "RFC3339"}
+```

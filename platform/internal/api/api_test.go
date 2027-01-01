@@ -310,7 +310,12 @@ type sseEvent struct {
 // openSSE starts an event stream and returns a channel of events that closes when the stream ends.
 func (e env) openSSE(t *testing.T, ctx context.Context, id uuid.UUID, lastEventID string) <-chan sseEvent {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+"/sessions/"+id.String()+"/events", nil)
+	return e.openStream(t, ctx, "/sessions/"+id.String()+"/events", lastEventID)
+}
+
+func (e env) openStream(t *testing.T, ctx context.Context, path, lastEventID string) <-chan sseEvent {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+path, nil)
 	req.Header.Set("Authorization", "Bearer "+alice)
 	req.Header.Set("Accept", "text/event-stream")
 	if lastEventID != "" {

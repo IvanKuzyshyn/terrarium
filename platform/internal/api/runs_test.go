@@ -1,0 +1,365 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	. "github.com/onsi/gomega"
+
+	"terrarium/internal/api"
+	"terrarium/internal/catalog"
+	"terrarium/internal/run"
+	"terrarium/internal/store"
+	"terrarium/internal/testutil"
+)
+
+func runBody(name string) map[string]string {
+	return map[string]string{"name": name, "harness": "codex", "prompt": "hi"}
+}
+
+// postRun creates a run with an Idempotency-Key header per key given.
+func (e env) postRun(t *testing.T, token string, body map[string]string, keys ...string) (int, map[string]any) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/runs", strings.NewReader(string(b)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	for _, k := range keys {
+		req.Header.Add("Idempotency-Key", k)
+	}
+	resp, err := specClient(t).Do(req)
+	if err != nil {
+		t.Error(err)
+		return 0, nil
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func (e env) createRun(t *testing.T, token, name string) uuid.UUID {
+	t.Helper()
+	code, body := e.postRun(t, token, runBody(name))
+	if code != http.StatusAccepted {
+		t.Fatalf("create run: %d %v", code, body)
+	}
+	return uuid.MustParse(body["id"].(string))
+}
+
+func (e env) transition(t *testing.T, id uuid.UUID, to string) {
+	t.Helper()
+	if ok, err := e.st.TransitionRun(context.Background(), id, to, "test"); err != nil || !ok {
+		t.Fatalf("transition to %s: %v %v", to, ok, err)
+	}
+}
+
+func TestCreateRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, 10*time.Millisecond)
+	with := func(k, v string) map[string]string {
+		b := runBody("r")
+		b[k] = v
+		return b
+	}
+	for name, body := range map[string]any{
+		"no name":        with("name", " "),
+		"long name":      with("name", strings.Repeat("x", 121)),
+		"bad harness":    with("harness", "gpt-shell"),
+		"empty prompt":   with("prompt", " "),
+		"huge prompt":    with("prompt", strings.Repeat("a", 100<<10+1)),
+		"bad repo":       with("repo", "https://github.com/octo/hello"),
+		"unknown preset": with("preset", "nope"),
+		"unknown field":  with("image", "evil"),
+		"not json":       "{",
+		"body too large": `{"name":"r","harness":"codex","prompt":"hi"` + strings.Repeat(" ", 200<<10) + "}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, got := e.do(t, http.MethodPost, "/runs", alice, body)
+			NewWithT(t).Expect(code).To(Equal(http.StatusBadRequest), "%v", got)
+		})
+	}
+
+	g := NewWithT(t)
+	code, body := e.postRun(t, alice, map[string]string{"name": " my  run ", "harness": "codex", "prompt": "hi", "repo": "octo/hello", "preset": "explore", "model": "m"})
+	g.Expect(code).To(Equal(http.StatusAccepted), "%v", body)
+	g.Expect(body).To(And(
+		HaveKeyWithValue("status", "queued"), HaveKeyWithValue("owner", "alice"), HaveKeyWithValue("name", "my run"),
+		HaveKeyWithValue("prompt", "hi"), HaveKeyWithValue("harness", "codex"), HaveKeyWithValue("preset", "explore"),
+		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("model", "m"), HaveKeyWithValue("cancel_requested", false),
+	))
+	code, got := e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
+	g.Expect(code).To(Equal(http.StatusOK), "every user can read every run")
+	g.Expect(got).To(Equal(body))
+	for _, id := range []string{"not-a-uuid", uuid.NewString()} {
+		code, _ = e.do(t, http.MethodGet, "/runs/"+id, alice, nil)
+		g.Expect(code).To(Equal(http.StatusNotFound))
+	}
+}
+
+func TestCreateRunIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	_, first := e.postRun(t, alice, runBody("r"), "key-1")
+	code, again := e.postRun(t, alice, runBody("r"), "key-1")
+	g.Expect(code).To(Equal(http.StatusAccepted))
+	g.Expect(again).To(Equal(first))
+	code, _ = e.postRun(t, alice, runBody("other"), "key-1")
+	g.Expect(code).To(Equal(http.StatusConflict), "same key, different request")
+	_, bobs := e.postRun(t, bob, runBody("r"), "key-1")
+	g.Expect(bobs["id"]).NotTo(Equal(first["id"]), "keys are per user")
+
+	for name, keys := range map[string][]string{
+		"empty": {""}, "too long": {strings.Repeat("k", 256)}, "space": {"a b"}, "repeated": {"a", "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, _ := e.postRun(t, alice, runBody("r"), keys...)
+			NewWithT(t).Expect(code).To(Equal(http.StatusBadRequest))
+		})
+	}
+
+	ids := make([]any, 8)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() {
+			_, body := e.postRun(t, alice, runBody("race"), "key-2")
+			ids[i] = body["id"]
+		})
+	}
+	wg.Wait()
+	g.Expect(ids).To(HaveEach(And(Not(BeNil()), Equal(ids[0]))), "concurrent creates with one key")
+}
+
+func TestPresetEditsDoNotAffectExistingRuns(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	body := runBody("r")
+	body["preset"] = "explore"
+	_, created := e.postRun(t, alice, body, "k")
+	id := uuid.MustParse(created["id"].(string))
+	before, err := e.st.GetRun(context.Background(), id)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(before.Spec.Limits.TokenBudget).To(BeEquivalentTo(500000), "spec resolved from the preset")
+
+	// The server restarts with a changed default preset and without the explore preset.
+	b, err := os.ReadFile(filepath.Join("..", "..", "config", "presets.yaml"))
+	g.Expect(err).NotTo(HaveOccurred())
+	edited, _, found := strings.Cut(strings.Replace(string(b), "token_budget: 2000000", "token_budget: 7", 1), "  # Narrow preset")
+	g.Expect(found).To(BeTrue())
+	path := filepath.Join(t.TempDir(), "presets.yaml")
+	g.Expect(os.WriteFile(path, []byte(edited), 0o600)).To(Succeed())
+	cat, err := catalog.Load(path)
+	g.Expect(err).NotTo(HaveOccurred())
+	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Log: testutil.Logger()}).Handler())
+	t.Cleanup(srv.Close)
+	e.srv = srv
+
+	fresh, err := e.st.GetRun(context.Background(), e.createRun(t, alice, "new"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(fresh.Spec.Limits.TokenBudget).To(BeEquivalentTo(7), "new runs use the edit")
+	after, err := e.st.GetRun(context.Background(), id)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(after).To(Equal(before))
+	code, replay := e.postRun(t, alice, body, "k")
+	g.Expect(code).To(Equal(http.StatusAccepted), "replay after the preset was removed: %v", replay)
+	g.Expect(replay).To(Equal(created))
+}
+
+func TestListRuns(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	a := e.createRun(t, alice, "a")
+	e.createRun(t, bob, "b")
+	c := e.createRun(t, alice, "c")
+	e.transition(t, a, run.StatusRunning)
+	e.transition(t, c, run.StatusFailed)
+	for query, want := range map[string]struct {
+		names []string
+		total float64
+	}{
+		"":                            {[]string{"c", "b", "a"}, 3},
+		"?limit=2":                    {[]string{"c", "b"}, 3},
+		"?limit=2&offset=2":           {[]string{"a"}, 3},
+		"?offset=3":                   {nil, 3},
+		"?status=queued":              {[]string{"b"}, 1},
+		"?status=running,failed":      {[]string{"c", "a"}, 2},
+		"?status=succeeded,cancelled": {nil, 0},
+	} {
+		t.Run(query, func(t *testing.T) {
+			g := NewWithT(t)
+			code, body := e.do(t, http.MethodGet, "/runs"+query, alice, nil)
+			g.Expect(code).To(Equal(http.StatusOK), "%v", body)
+			g.Expect(body).To(HaveKeyWithValue("total", want.total))
+			var names []string
+			for _, r := range body["runs"].([]any) {
+				names = append(names, r.(map[string]any)["name"].(string))
+				g.Expect(r).NotTo(HaveKey("prompt"))
+			}
+			g.Expect(names).To(Equal(want.names))
+		})
+	}
+	for _, q := range []string{"status=complete", "limit=0", "limit=201", "offset=-1"} {
+		code, _ := e.do(t, http.MethodGet, "/runs?"+q, alice, nil)
+		g.Expect(code).To(Equal(http.StatusBadRequest), q)
+	}
+}
+
+func TestCancelRun(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	cancel := func(id uuid.UUID, token string) (int, map[string]any) {
+		return e.do(t, http.MethodPost, "/runs/"+id.String()+"/cancel", token, nil)
+	}
+	id := e.createRun(t, alice, "queued")
+	code, _ := cancel(id, bob)
+	g.Expect(code).To(Equal(http.StatusForbidden), "only the owner can cancel")
+	for range 2 { // cancelling a finished run is a no-op
+		code, body := cancel(id, alice)
+		g.Expect(code).To(Equal(http.StatusOK), "%v", body)
+		g.Expect(body).To(And(HaveKeyWithValue("status", "cancelled"), HaveKey("ended_at")))
+	}
+
+	id = e.createRun(t, alice, "running")
+	e.transition(t, id, run.StatusRunning)
+	code, body := cancel(id, alice)
+	g.Expect(code).To(Equal(http.StatusOK), "%v", body)
+	g.Expect(body).To(And(HaveKeyWithValue("status", "running"), HaveKeyWithValue("cancel_requested", true)))
+	code, _ = cancel(uuid.New(), alice)
+	g.Expect(code).To(Equal(http.StatusNotFound))
+}
+
+func TestRunEventsPaging(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	id := e.createRun(t, alice, "r")
+	for i := range 4 {
+		g.Expect(e.st.AppendRunEvent(context.Background(), id, store.EventStderr, map[string]int{"n": i})).To(Succeed())
+	}
+	p := "/runs/" + id.String() + "/events"
+	var ids []any
+	after := 0.0
+	for range 4 { // the last page is empty and keeps the cursor
+		code, body := e.do(t, http.MethodGet, fmt.Sprintf("%s?limit=2&after=%.0f", p, after), bob, nil)
+		g.Expect(code).To(Equal(http.StatusOK), "%v", body)
+		for _, ev := range body["events"].([]any) {
+			ids = append(ids, ev.(map[string]any)["id"])
+		}
+		after = body["next_after"].(float64)
+	}
+	g.Expect(ids).To(HaveLen(5), "created + 4 stderr")
+	g.Expect(after).To(Equal(ids[4]))
+	_, body := e.do(t, http.MethodGet, p+"?kind=stderr", alice, nil)
+	g.Expect(body["events"]).To(HaveLen(4))
+	// A bad cursor must not silently restart from the beginning.
+	for _, q := range []string{"after=x", "after=-1", "limit=0", "limit=1001", "kind=nope"} {
+		code, _ := e.do(t, http.MethodGet, p+"?"+q, alice, nil)
+		g.Expect(code).To(Equal(http.StatusBadRequest), q)
+	}
+}
+
+// Each connection is dropped after a few events and resumed from the last id it saw.
+func TestRunEventStreamResumes(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, time.Millisecond)
+	id := e.createRun(t, alice, "r")
+	e.transition(t, id, run.StatusRunning)
+	const lines = 40
+	writer := make(chan error, 1)
+	go func() {
+		for i := range lines {
+			if err := e.st.AppendRunEvent(context.Background(), id, store.EventStderr, map[string]int{"n": i}); err != nil {
+				writer <- err
+				return
+			}
+		}
+		_, err := e.st.TransitionRun(context.Background(), id, run.StatusSucceeded, "done")
+		writer <- err
+	}()
+
+	var got []int64
+	last := ""
+	for ended := false; !ended; {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ch := e.openStream(t, ctx, "/runs/"+id.String()+"/events", last)
+		for range 7 {
+			ev, ok := <-ch
+			if !ok {
+				g.Expect(ctx.Err()).NotTo(HaveOccurred(), "stream did not end after the run did")
+				ended = true
+				break
+			}
+			got = append(got, ev.id)
+			last = strconv.FormatInt(ev.id, 10)
+		}
+		cancel()
+	}
+	g.Expect(<-writer).To(Succeed())
+	all, err := e.st.RunEvents(context.Background(), id, 0, "", 1000)
+	g.Expect(err).NotTo(HaveOccurred())
+	var want []int64
+	for _, ev := range all {
+		want = append(want, ev.ID)
+	}
+	g.Expect(want).To(HaveLen(lines + 3))
+	g.Expect(got).To(Equal(want), "lost or repeated events")
+}
+
+// EventPoll 0 makes the window between reading events and checking the status as likely as possible.
+func TestRunEventStreamDeliversTerminalEvent(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newEnv(t, 0)
+	for range 30 {
+		id := e.createRun(t, alice, "r")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ch := e.openStream(t, ctx, "/runs/"+id.String()+"/events", "")
+		next(t, ch)
+		_, err := e.st.CancelRun(context.Background(), id, "x")
+		g.Expect(err).NotTo(HaveOccurred())
+		var last sseEvent
+		for ev := range ch {
+			last = ev
+		}
+		cancel()
+		g.Expect(string(last.data.Payload)).To(ContainSubstring(run.StatusCancelled))
+	}
+}
+
+func TestRunEndpointsAreProtected(t *testing.T) {
+	_, sandboxNet, _ := net.ParseCIDR("172.31.250.0/24")
+	h := (&api.Server{DenyNet: sandboxNet}).Handler()
+	id := uuid.NewString()
+	for _, target := range []string{"POST /runs", "GET /runs", "GET /runs/" + id, "POST /runs/" + id + "/cancel", "GET /runs/" + id + "/events"} {
+		for addr, want := range map[string]int{
+			"172.31.250.7:51000": http.StatusForbidden,
+			"127.0.0.1:51000":    http.StatusUnauthorized,
+		} {
+			t.Run(target+" from "+addr, func(t *testing.T) {
+				method, path, _ := strings.Cut(target, " ")
+				req := httptest.NewRequest(method, path, nil)
+				req.RemoteAddr = addr
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				NewWithT(t).Expect(rec.Code).To(Equal(want))
+			})
+		}
+	}
+}

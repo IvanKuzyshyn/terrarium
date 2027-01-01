@@ -1,0 +1,65 @@
+// Package run holds the run domain: one request with a frozen Spec and at most one outcome.
+package run
+
+// Run statuses.
+const (
+	StatusQueued  = "queued"
+	StatusRunning = "running"
+	// Terminal statuses. Continuing after one of them takes a new run.
+	StatusSucceeded  = "succeeded"
+	StatusFailed     = "failed"
+	StatusNeedsInput = "needs_input"
+	StatusCancelled  = "cancelled"
+)
+
+// Predecessors maps each status to the statuses a run may enter it from. It is the only definition
+// of the legal transitions; the store applies it in the WHERE clause of every status change.
+var Predecessors = map[string][]string{
+	StatusRunning:    {StatusQueued},
+	StatusSucceeded:  {StatusRunning},
+	StatusFailed:     {StatusQueued, StatusRunning}, // queued: the run could not be started
+	StatusNeedsInput: {StatusRunning},
+	StatusCancelled:  {StatusQueued, StatusRunning},
+}
+
+// Terminal reports whether a run has ended.
+func Terminal(status string) bool {
+	switch status {
+	case StatusSucceeded, StatusFailed, StatusNeedsInput, StatusCancelled:
+		return true
+	}
+	return false
+}
+
+// Spec is resolved from the presets once, when the run is created, so later preset edits affect
+// only new runs.
+type Spec struct {
+	Harness       string    `json:"harness"`
+	Preset        string    `json:"preset"`
+	Image         string    `json:"image"`
+	Repo          string    `json:"repo,omitempty"`
+	Model         string    `json:"model,omitempty"`
+	Instructions  string    `json:"instructions,omitempty"`
+	Resources     Resources `json:"resources"`
+	Network       Network   `json:"network"`
+	Limits        Limits    `json:"limits"`
+	Guard         string    `json:"guard"`
+	CatalogDigest string    `json:"catalog_digest"`
+}
+
+type Resources struct {
+	CPUs     float64 `json:"cpus"`
+	MemoryMB int64   `json:"memory_mb"`
+	PIDs     int64   `json:"pids"`
+}
+
+// Network lists the hosts the sandbox may reach on port 443.
+type Network struct {
+	Allow []string `json:"allow"`
+}
+
+type Limits struct {
+	MaxAgentSteps int   `json:"max_agent_steps"`
+	TokenBudget   int64 `json:"token_budget"`
+	TTLSeconds    int   `json:"ttl_seconds"`
+}

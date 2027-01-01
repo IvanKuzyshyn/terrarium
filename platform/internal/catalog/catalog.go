@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"terrarium/internal/run"
 	"terrarium/internal/session"
 )
 
@@ -157,6 +158,23 @@ func (c *Catalog) Resolve(r Request) (session.Spec, error) {
 		return session.Spec{}, fmt.Errorf("preset %q: resources.cpus, memory_mb and pids must be positive", name)
 	}
 	return spec, nil
+}
+
+// ResolveRun is Resolve for runs, which have no lifecycle rules or idle timeout.
+func (c *Catalog) ResolveRun(r Request) (run.Spec, error) {
+	s, err := c.Resolve(r)
+	if err != nil {
+		return run.Spec{}, err
+	}
+	return run.Spec{
+		Harness: s.Harness, Preset: s.Preset, Image: s.Image, Repo: s.Repo, Model: s.Model, Instructions: s.Instructions,
+		Resources: run.Resources(s.Resources),
+		Network:   run.Network(s.Network),
+		Limits: run.Limits{
+			MaxAgentSteps: s.Limits.MaxAgentSteps, TokenBudget: s.Limits.TokenBudget, TTLSeconds: s.Limits.TTLSeconds,
+		},
+		Guard: s.Guard, CatalogDigest: s.CatalogDigest,
+	}, nil
 }
 
 func pick[T comparable](v, fallback T) T {
