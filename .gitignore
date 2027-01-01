@@ -16,3 +16,10 @@ web/node_modules/
 web/.next/
 web/out/
 
+
+# Terraform: state and plans describe the AWS account, and tfvars hold the user's own values
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars

@@ -1,0 +1,18 @@
+# What is different on AWS, added to deploy/compose.yaml by `mise run up` (TERRARIUM_COMPOSE_OVERRIDE).
+
+services:
+  server:
+    environment: &credentials
+      TERRARIUM_SNAPSHOT_CREDENTIALS_FILE: /run/aws/credentials.json
+    # The directory, because the file in it is replaced when it is renewed.
+    volumes: [/run/terrarium/server:/run/aws:ro]
+
+  worker:
+    environment: *credentials
+    volumes: [/run/terrarium/worker:/run/aws:ro]
+
+  # Not used for snapshots here, only by `mise run test-isolation`, which expects the default names.
+  storage:
+    environment:
+      BUCKET: terrarium-snapshots
+      VGW_REGION: us-east-1

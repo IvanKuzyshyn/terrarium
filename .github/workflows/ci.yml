@@ -79,3 +79,15 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+
+  # Needs no AWS account: the provider is a mock.
+  aws:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: terraform shellcheck
+      - run: mise run test-aws
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: "false"

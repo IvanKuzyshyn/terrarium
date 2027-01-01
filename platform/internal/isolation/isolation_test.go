@@ -82,7 +82,7 @@ func TestIsolation(t *testing.T) {
 	browserSpec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "browser"})
 	g.Expect(err).NotTo(HaveOccurred())
 
-	snapshots, err := bucket.Open(t.Context(), cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile)
+	snapshots, err := bucket.Open(t.Context(), cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile, cfg.SnapshotCredentialsFile)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	published, err := net.Listen("tcp", fmt.Sprintf(":%d", publishedPort))
