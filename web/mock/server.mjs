@@ -11,6 +11,7 @@ const CANCEL_MS = 3000;
 // token -> user; POST /login adds users (token "<name>-token").
 const TOKENS = { "dev-token": "dev", "mallory-token": "mallory" };
 const PRESETS = [{ name: "default" }, { name: "explore" }];
+const ALLOWED_REPOS = ["acme/payments", "acme/web", "octo/cli", "expressjs/cors"];
 const STATUSES = ["queued", "running", "succeeded", "failed", "needs_input", "cancelled"];
 
 /** @type {Map<string, any>} newest last */
@@ -33,7 +34,7 @@ function setStatus(r, status, message, ts = new Date().toISOString()) {
 }
 
 function view(r, withPrompt) {
-  const out = { ...r, events: undefined };
+  const out = { ...r, events: undefined, old: undefined };
   if (!withPrompt) out.prompt = out.result = undefined;
   return out;
 }
@@ -99,7 +100,7 @@ function resultOf(r) {
   if (/\bfail\b/.test(r.prompt)) return { status: "failed", summary: "DEPLOY.md does not exist" };
   if (r.name.startsWith("<img")) return { status: "succeeded", summary: HOSTILE, report: `# Report\n\n${HOSTILE}\n\n${"x".repeat(300)}` };
   if (r.harness === "codex") return { status: "succeeded", summary: "Updated main.go.", report: "# Changes\n\n- main.go: one fix\n\nThe package index host was blocked, so the dependencies are unchanged." };
-  if (r.repo) return { status: "succeeded", summary: "Updated the README and opened a draft pull request.", pull_request: { number: 12 } };
+  if (r.repo) return { status: "succeeded", summary: "Updated the README and opened a draft pull request.", pull_request: { number: 12, checked_commit: r.old ? undefined : "3f2a1c9d5e7b8a6041c2d3e4f5a6b7c8d9e0f1a2" } };
   return { status: "succeeded", summary: "Updated the README.", answer: "The install script host is blocked, so I updated the README instead." };
 }
 
@@ -198,6 +199,9 @@ function invalid(body) {
   if (body.repo && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(body.repo)) return "repo must be owner/name";
   if (!["claude-code", "codex"].includes(body.harness)) return `unknown harness "${body.harness}"`;
   if (body.preset && !PRESETS.some((p) => p.name === body.preset)) return `unknown preset "${body.preset}"`;
+  if (body.repo && !ALLOWED_REPOS.includes(body.repo)) {
+    return `repository ${body.repo} is not on this deployment's list (TERRARIUM_GITHUB_REPOS), which allows: ${ALLOWED_REPOS.join(", ")}`;
+  }
   return "";
 }
 
@@ -323,6 +327,7 @@ function seedPast(i) {
     return;
   }
   setStatus(r, "running", "creating sandbox", at(1000));
+  r.old = i > 40; // from before pull requests were checked
   r.runtime = i % 7 === 3 ? "runc" : "runsc";
   const failure = i % 6 === 5 ? FAILURES[i % FAILURES.length] : "";
   const steps = stepsOf(r);

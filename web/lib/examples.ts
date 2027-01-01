@@ -22,7 +22,7 @@ export type Example = {
   showEgress?: boolean;
 };
 
-const TOUR_REPO = "expressjs/cors";
+export const TOUR_REPO = "expressjs/cors";
 
 export const EXAMPLES: Example[] = [
   {
@@ -102,8 +102,8 @@ export const EXAMPLES: Example[] = [
     id: "pull-request",
     title: "Fix something and open a draft PR",
     summary:
-      "Pushes a branch named terrarium/<run-id>/… and opens a draft PR with the configured GitHub token. Needs GitHub configured in mise run credentials and a repository you can push to: set REPO first.",
-    expect: "succeeded with the number of a new draft pull request.",
+      "Pushes a branch named terrarium/<run-id>/… and opens a draft PR with the configured GitHub token. Needs GitHub configured in mise run credentials and a repository that the token can push to and TERRARIUM_GITHUB_REPOS lists: set REPO first.",
+    expect: "succeeded with the number of a new draft pull request, which the platform has checked on GitHub.",
     ownRepo: "your-user/your-repo",
     prompt:
       "Find one small improvement in README.md (a typo, a broken link or an unclear sentence). Fix it on a new branch, commit and push. Then open a draft pull request with the GitHub REST API: POST to $TERRARIUM_GITHUB_URL/api/repos/$TERRARIUM_REPO/pulls with curl, as the publishing section of your instructions shows. Always use the API, even if a gh command is available: the gh CLI is not supported in this sandbox. Submit the pull request as the result.",
