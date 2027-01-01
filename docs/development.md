@@ -7,7 +7,7 @@
 | `mise.toml` | Required tools (pinned) and every developer command: `mise tasks` |
 | `platform/` | Go module: API server, gateway, worker, sandboxd, credentials CLI (`cmd/`, `internal/`), runtime config (`config/`: presets, prices), sandbox image (`images/agent`) and a Go-only `Makefile` |
 | `web/` | Next.js web UI; `web/README.md` has its checks and a mock API |
-| `deploy/` | `compose.yaml`, the control-plane `Dockerfile` and the macOS VM (`lima.yaml`) |
+| `deploy/` | `compose.yaml`, the control-plane `Dockerfile`, the macOS VM (`lima.yaml`) and Terraform for AWS (`aws/`) |
 | `docs/` | Operations, contracts, decisions, threat model, drills, research |
 
 ## Tests
@@ -36,3 +36,9 @@ egress proxy, the `sandboxd` token, the process limit, a clone with its history,
 missing (Docker Desktop) or `octocat/Hello-World` is not in `TERRARIUM_GITHUB_REPOS`. It takes about a minute. Meanwhile the worker is stopped, so runs wait, and the host
 listens on ports 18080 and 18081. Its own runs stay in the list as `isolation test`. CI runs it on every pull
 request.
+
+```bash
+mise run test-aws
+```
+
+This checks the Terraform configuration and the scripts in `deploy/aws`. It needs no AWS account.

@@ -78,8 +78,9 @@ containers; on Linux it ends on the host. The web UI marks every run that used a
 ### Linux
 
 No VM is needed: [install gVisor](https://gvisor.dev/docs/user_guide/install/), run
-`sudo runsc install` and restart Docker. But `mise run credentials` and `mise run up` know only the macOS keychain, so on Linux
-the stack starts without API keys and every run fails.
+`sudo runsc install` and restart Docker. `mise run credentials` works only on macOS. On Linux, set `TERRARIUM_ANTHROPIC_API_KEY`,
+`TERRARIUM_OPENAI_API_KEY` and `TERRARIUM_GITHUB_TOKEN` in the environment of `mise run up`; without them the stack starts, but
+runs fail.
 
 ## GitHub
 

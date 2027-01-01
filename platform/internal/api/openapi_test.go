@@ -74,11 +74,13 @@ func TestOnlyTheseRoutesArePublic(t *testing.T) {
 func TestDocumentedCommands(t *testing.T) {
 	g := NewWithT(t)
 	root := filepath.Join("..", "..", "..")
-	files, err := filepath.Glob(filepath.Join(root, "docs", "contracts", "*.md"))
-	g.Expect(err).NotTo(HaveOccurred())
-	files = append(files, filepath.Join(root, "README.md"), filepath.Join(root, "web", "README.md"),
-		filepath.Join(root, "docs", "operations.md"), filepath.Join(root, "docs", "development.md"))
-	var bodies []string
+	var files, bodies []string
+	for _, pattern := range []string{"README.md", "web/README.md", "docs/*.md", "docs/contracts/*.md"} {
+		found, err := filepath.Glob(filepath.Join(root, pattern))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(found).NotTo(BeEmpty(), pattern)
+		files = append(files, found...)
+	}
 	for _, file := range files {
 		text, err := os.ReadFile(file)
 		g.Expect(err).NotTo(HaveOccurred())

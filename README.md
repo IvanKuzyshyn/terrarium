@@ -30,7 +30,7 @@ You need a Mac with:
 
 For Docker Desktop without the VM, or Linux, see [Sandbox runtime](docs/operations.md#sandbox-runtime) first.
 
-**1. Get the code and the pinned tools** (Go, Node, jq and yq):
+**1. Get the code and the pinned tools** (Go, Node and some smaller ones):
 
 ```bash
 git clone https://github.com/IvanKuzyshyn/terrarium.git
@@ -146,6 +146,7 @@ The research behind this project was influenced by
 | Document | Contents |
 |---|---|
 | [Operations](docs/operations.md) | Credentials, VM, GitHub, users, limits, snapshots, upgrades, all settings |
+| [AWS](docs/aws.md) | Running it on one EC2 instance; not verified yet |
 | [Development](docs/development.md) | Repository layout, tests |
 | [API](docs/contracts/api.md), [MCP](docs/contracts/mcp.md) | What clients can do, and how runs, results and follow-ups behave |
 | [Gateway](docs/contracts/gateway.md), [sandboxd](docs/contracts/sandboxd.md) | Internal contracts: credentials and network access, the sandbox |
