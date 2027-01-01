@@ -4,6 +4,10 @@
 set -euo pipefail
 cd /opt/terrarium
 
+# First, so that an instance also stops if its start keeps failing.
+systemctl link "$PWD"/deploy/aws/instance/terrarium-idle.service
+systemctl enable --now "$PWD"/deploy/aws/instance/terrarium-idle.timer
+
 deploy/aws/instance/setup.sh
 
 settings="$(aws ssm get-parameter --name /terrarium/settings --query Parameter.Value --output text)"

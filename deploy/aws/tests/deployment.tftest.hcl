@@ -30,7 +30,8 @@ mock_provider "aws" {
 }
 
 variables {
-  revision = "1111111111111111111111111111111111111111"
+  revision    = "1111111111111111111111111111111111111111"
+  alert_email = "you@example.com"
 }
 
 run "deploy" {
@@ -97,6 +98,34 @@ run "deploy" {
       length(aws_s3_bucket_lifecycle_configuration.backups.rule[0].expiration) == 0
     )
     error_message = "The newest backup must never expire."
+  }
+  assert {
+    condition     = aws_instance.terrarium.instance_initiated_shutdown_behavior == "stop"
+    error_message = "The instance shuts itself down when idle, and must not be deleted by that."
+  }
+  assert {
+    condition     = strcontains(aws_ssm_parameter.settings.value, "TERRARIUM_IDLE_MINUTES='30'")
+    error_message = "The instance must learn after which time to stop."
+  }
+  assert {
+    condition = (
+      aws_budgets_budget.monthly.budget_type == "COST" &&
+      aws_budgets_budget.monthly.time_unit == "MONTHLY" &&
+      aws_budgets_budget.monthly.limit_amount == "50" &&
+      aws_budgets_budget.monthly.limit_unit == "USD" &&
+      length(aws_budgets_budget.monthly.cost_filter) == 0
+    )
+    error_message = "The budget must be $50 a month for the whole account."
+  }
+  assert {
+    condition = toset([for n in aws_budgets_budget.monthly.notification :
+      "${n.notification_type} ${n.comparison_operator} ${n.threshold} ${n.threshold_type} ${join(",", n.subscriber_email_addresses)}"
+      ]) == toset([
+      "ACTUAL GREATER_THAN 80 PERCENTAGE you@example.com",
+      "ACTUAL GREATER_THAN 100 PERCENTAGE you@example.com",
+      "FORECASTED GREATER_THAN 100 PERCENTAGE you@example.com",
+    ])
+    error_message = "The alerts must come before the budget is used up."
   }
 
   # Written out in full, so that no permission is added unnoticed.
@@ -235,4 +264,22 @@ run "refuses_quotes" {
     settings = { TERRARIUM_GITHUB_REPOS = "a/b'; reboot '" }
   }
   expect_failures = [var.settings]
+}
+
+run "idle_period_can_be_changed" {
+  variables {
+    idle_minutes = 60
+  }
+  assert {
+    condition     = strcontains(aws_ssm_parameter.settings.value, "TERRARIUM_IDLE_MINUTES='60'")
+    error_message = "The instance must learn about the new period."
+  }
+}
+
+run "refuses_to_stop_before_a_missed_backup" {
+  command = plan
+  variables {
+    idle_minutes = 19
+  }
+  expect_failures = [var.idle_minutes]
 }

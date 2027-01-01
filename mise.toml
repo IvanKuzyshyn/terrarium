@@ -156,7 +156,7 @@ TERRARIUM_STORAGE_KEY="${TERRARIUM_STORAGE_KEY:-$(cat ~/.terrarium/storage.key)}
 description = "Check the Terraform configuration and the instance's scripts (needs no AWS account)"
 dir = "deploy/aws"
 run = [
-  "shellcheck instance/*.sh user-data.sh ../install-gvisor.sh",
+  "shellcheck instance/*.sh *.sh ../install-gvisor.sh",
   "terraform fmt -check -recursive",
   "terraform init -backend=false -input=false -lockfile=readonly",
   "terraform validate",

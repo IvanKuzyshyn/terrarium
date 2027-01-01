@@ -3,6 +3,9 @@
 # what start.sh cannot do for itself. Everything else can then change without a new instance.
 set -eu
 
+# start.sh enables this timer, which stops an unused instance. In case the instance never gets that far:
+systemd-run --on-active=2h sh -c 'systemctl is-enabled --quiet terrarium-idle.timer || systemctl poweroff'
+
 echo "AWS_REGION=$AWS_REGION" > /etc/default/terrarium
 
 # Without the agent nobody can reach the instance. Canonical's images should have it.
