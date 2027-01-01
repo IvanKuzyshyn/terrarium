@@ -1,131 +1,71 @@
 // Shapes from docs/contracts/api.md.
 
-export type SessionStatus =
-  | "pending"
-  | "provisioning"
-  | "idle"
-  | "running"
-  | "stopping"
-  | "complete"
-  | "failed"
-  | "stopped";
+export const STATUSES = ["queued", "running", "succeeded", "failed", "needs_input", "cancelled"] as const;
+export type RunStatus = (typeof STATUSES)[number];
 
-// Equal to SessionStatus since complete/failed/stopped became terminal statuses.
-export type DisplayStatus = SessionStatus;
-
-export const DISPLAY_STATUSES: DisplayStatus[] = [
-  "pending",
-  "provisioning",
-  "idle",
-  "running",
-  "stopping",
-  "complete",
-  "failed",
-  "stopped",
-];
-
-export type TurnStatus =
-  | "queued"
-  | "running"
-  | "complete"
-  | "failed"
-  | "stopped"
-  | "limit_exceeded";
+const ENDED: RunStatus[] = ["succeeded", "failed", "needs_input", "cancelled"];
+export const hasEnded = (status: RunStatus) => ENDED.includes(status);
 
 export type Harness = "claude-code" | "codex";
 
 export const HARNESSES: Harness[] = ["claude-code", "codex"];
 
-export interface Usage {
-  input_tokens: number;
-  output_tokens: number;
-  cached_input_tokens: number;
-  agent_steps: number;
-}
-
-export interface Turn {
-  seq: number;
-  prompt: string;
-  status: TurnStatus;
-  result?: string;
+export interface Run {
+  id: string;
+  owner: string;
+  name: string;
+  status: RunStatus;
+  cancel_requested: boolean;
+  harness: Harness;
+  preset: string;
+  repo?: string;
+  model?: string;
+  prompt?: string;
   error?: string;
-  usage?: Usage;
+  tokens_used: number;
+  cost_usd: number;
+  cost_complete: boolean;
   created_at: string;
   started_at?: string;
   ended_at?: string;
 }
 
-export interface Session {
-  id: string;
-  owner: string;
+// cancel_requested stays true after the end, whatever the outcome.
+export const isCancelling = (run: Run) => run.cancel_requested && !hasEnded(run.status);
+
+export interface RunList {
+  runs: Run[];
+  total: number;
+}
+
+export interface CreateRun {
   name: string;
-  status: SessionStatus;
-  display_status: DisplayStatus;
-  harness: Harness;
-  preset: string;
-  lifecycle?: Lifecycle;
+  harness: string;
+  prompt: string;
   repo?: string;
+  preset?: string;
   model?: string;
-  tokens_used: number;
-  token_budget: number;
-  cost_usd: number;
-  cost_complete: boolean;
-  duration_seconds: number;
-  error?: string;
-  created_at: string;
-  updated_at: string;
-  expires_at: string;
-  idle_until?: string;
-  ended_at?: string;
-  turn_count: number;
-  current_turn?: number;
-  turns?: Turn[];
 }
 
 export type EventKind = "lifecycle" | "harness" | "stderr" | "egress" | "system";
 
-export interface SessionEvent {
+export interface RunEvent {
   id: number;
-  session_id: string;
+  run_id: string;
   kind: EventKind | string;
-  turn_seq?: number | null;
   payload: Record<string, unknown>;
   ts: string;
 }
 
-export interface SessionList {
-  sessions: Session[];
-  total: number;
-}
-
-export interface Stats {
-  total: number;
-  running: number;
-  active: number;
-  failed: number;
-  failure_rate: number;
-  total_cost_usd: number;
-  cost_complete: boolean;
-}
-
 export interface EgressPayload {
-  decision: "allowed" | "denied";
+  decision: "allowed" | "denied" | "flagged";
   via: "connect" | "inference" | "github";
-  host: string;
+  host?: string;
   method?: string;
   path?: string;
   reason?: string;
-}
-
-// Sessions that accept no more work (stopping is on its way to one of the terminal statuses).
-export const TERMINAL_SESSION: SessionStatus[] = ["stopping", "complete", "failed", "stopped"];
-
-export const ENDED_SESSION: SessionStatus[] = ["complete", "failed", "stopped"];
-
-export type LifecycleAction = "terminate" | "keep_idle";
-
-export interface Lifecycle {
-  on_complete: LifecycleAction;
-  on_failure: LifecycleAction;
-  on_stop: LifecycleAction;
+  rules?: string[]; // injection guard
+  excerpt?: string;
+  refs?: string[]; // git push
+  head?: string; // pull request
 }

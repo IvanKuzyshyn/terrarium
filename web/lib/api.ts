@@ -2,7 +2,7 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 import { requireAuth } from "./auth";
-import type { Session, SessionList, Stats, Turn } from "./types";
+import type { CreateRun, Run, RunList } from "./types";
 
 export const API_URL = (process.env.TERRARIUM_API_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
 
@@ -35,8 +35,10 @@ export async function apiRaw(token: string, path: string, init: RequestInit = {}
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const { token } = await requireAuth();
-  const res = await apiRaw(token, path, init);
-  // A revoked or rotated token: send the engineer back to log in again.
+  const res = await apiRaw(token, path, init).catch(() => {
+    throw new ApiError(502, "The Terrarium API is unreachable.");
+  });
+  // A revoked or rotated token: send the user back to log in again.
   if (res.status === 401) redirect("/login?expired=1");
   if (!res.ok) throw await errorFrom(res);
   return (await res.json()) as T;
@@ -56,18 +58,11 @@ export async function login(name: string, host: string): Promise<{ name: string;
 }
 
 // `search` is the query string built by `apiSearch` in lib/query.ts.
-export const listSessions = (search: string) => api<SessionList>(`/sessions?${search}`);
-export const getStats = (search: string) => api<Stats>(`/stats?${search}`);
-export const getSession = (id: string) => api<Session>(`/sessions/${encodeURIComponent(id)}`);
+export const listRuns = (search: string) => api<RunList>(`/runs?${search}`);
+export const getRun = (id: string) => api<Run>(`/runs/${encodeURIComponent(id)}`);
+export const listPresets = async () => (await api<{ presets: { name: string }[] }>("/presets")).presets.map((p) => p.name);
 
-export const createTurn = (id: string, prompt: string) =>
-  api<Turn>(`/sessions/${encodeURIComponent(id)}/turns`, {
-    method: "POST",
-    body: JSON.stringify({ prompt }),
-  });
+export const createRun = (body: CreateRun, idempotencyKey: string) =>
+  api<Run>("/runs", { method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(body) });
 
-export const stopTurn = (id: string) =>
-  api<Record<string, never>>(`/sessions/${encodeURIComponent(id)}/turns/current/stop`, { method: "POST" });
-
-export const deleteSession = (id: string) =>
-  api<Session>(`/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const cancelRun = (id: string) => api<Run>(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });

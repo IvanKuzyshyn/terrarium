@@ -3,21 +3,21 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useOptimistic, useTransition } from "react";
 import { CurrentUserContext } from "@/components/current-user";
-import { SessionDrawer } from "@/components/session/session-drawer";
+import { RunDrawer } from "@/components/run/run-drawer";
 import { PAGE_SIZE, parseQuery, uiHref, type RunsQuery } from "@/lib/query";
-import type { Session, SessionList } from "@/lib/types";
+import type { Run, RunList } from "@/lib/types";
 import { RunsTable } from "./runs-table";
 import { Toolbar } from "./toolbar";
 
 export function RunsView({
   user,
   list,
-  openSession,
+  openRun,
   openError,
 }: {
   user: string;
-  list: SessionList;
-  openSession: Session | null;
+  list: RunList;
+  openRun: Run | null;
   openError: string | null;
 }) {
   const router = useRouter();
@@ -26,7 +26,7 @@ export function RunsView({
   const [pending, startTransition] = useTransition();
   // Controls and the drawer react immediately; the server catches up with the URL in the background.
   const [query, setQuery] = useOptimistic(urlQuery);
-  const openId = query.session;
+  const openId = query.run;
 
   const go = (next: RunsQuery, mode: "push" | "replace") =>
     startTransition(() => {
@@ -34,27 +34,26 @@ export function RunsView({
       router[mode](uiHref(next), { scroll: false });
     });
   const update = (patch: Partial<RunsQuery>) => go({ ...query, page: 1, ...patch }, "replace");
-  const open = (id: string) => go({ ...query, session: id }, "push");
-  const close = () => go({ ...query, session: null }, "replace");
-  const hrefFor = (id: string) => uiHref({ ...query, session: id });
+  const open = (id: string) => go({ ...query, run: id }, "push");
+  const close = () => go({ ...query, run: null }, "replace");
+  const hrefFor = (id: string) => uiHref({ ...query, run: id });
 
-  const drawerSession =
-    (openSession?.id === openId ? openSession : null) ?? list.sessions.find((s) => s.id === openId) ?? null;
-  const drawerError = openId && openId === urlQuery.session && !openSession ? openError : null;
+  const drawerRun =
+    (openRun?.id === openId ? openRun : null) ?? list.runs.find((r) => r.id === openId) ?? null;
+  const drawerError = openId && openId === urlQuery.run && !openRun ? openError : null;
 
   // Derived from the rows actually returned, so a page past the end reads "0–0 of N", not "51–15".
   const offset = (urlQuery.page - 1) * PAGE_SIZE;
-  const first = list.sessions.length === 0 ? 0 : offset + 1;
-  const last = list.sessions.length === 0 ? 0 : offset + list.sessions.length;
-  const filtered = query.q !== "" || query.status.length > 0 || query.harness.length > 0 || query.mine;
+  const first = list.runs.length === 0 ? 0 : offset + 1;
+  const last = list.runs.length === 0 ? 0 : offset + list.runs.length;
 
   return (
     <CurrentUserContext value={user}>
       <Toolbar query={query} update={update} pending={pending} />
-      <RunsTable sessions={list.sessions} query={query} update={update} open={open} hrefFor={hrefFor} activeId={openId} />
-      {list.sessions.length === 0 && (
+      <RunsTable runs={list.runs} open={open} hrefFor={hrefFor} activeId={openId} />
+      {list.runs.length === 0 && (
         <p className="rounded-lg border border-line bg-panel px-4 py-10 text-center text-sm text-muted">
-          {filtered ? "No runs match these filters." : "No runs yet. Sessions are created through the API."}
+          {list.total > 0 ? "No runs on this page." : query.status.length > 0 ? "No runs match this filter." : "No runs yet."}
         </p>
       )}
       <nav aria-label="Pagination" className="flex items-center justify-between gap-3 text-sm text-muted">
@@ -80,7 +79,7 @@ export function RunsView({
           </button>
         </div>
       </nav>
-      <SessionDrawer openId={openId} session={drawerSession} error={drawerError} onClose={close} />
+      <RunDrawer openId={openId} run={drawerRun} error={drawerError} onClose={close} />
     </CurrentUserContext>
   );
 }

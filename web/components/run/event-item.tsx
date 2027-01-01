@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { formatTokens } from "@/lib/format";
-import type { SessionEvent } from "@/lib/types";
+import type { RunEvent } from "@/lib/types";
 
 type Obj = Record<string, unknown>;
 
@@ -14,7 +14,7 @@ function time(ts: string) {
   return isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour12: false });
 }
 
-function Row({ ev, tag, tagClass, children }: { ev: SessionEvent; tag: string; tagClass?: string; children: ReactNode }) {
+function Row({ ev, tag, tagClass, children }: { ev: RunEvent; tag: string; tagClass?: string; children: ReactNode }) {
   return (
     <div className="flex gap-2 py-0.5 text-[13px] leading-5">
       <span className="hidden w-16 shrink-0 font-mono text-[11px] leading-5 text-muted/70 sm:inline" title={`#${ev.id} ${ev.ts}`}>
@@ -41,7 +41,7 @@ function Json({ value }: { value: unknown }) {
   return <>{JSON.stringify(value, null, 2)}</>;
 }
 
-function Unknown({ ev, label }: { ev: SessionEvent; label?: string }) {
+function Unknown({ ev, label }: { ev: RunEvent; label?: string }) {
   return (
     <Row ev={ev} tag={ev.kind}>
       <Collapsed summary={label ?? ev.kind} body={JSON.stringify(ev.payload, null, 2)} />
@@ -53,7 +53,7 @@ function Text({ children }: { children: string }) {
   return <p className="whitespace-pre-wrap break-words text-fg">{children}</p>;
 }
 
-// Normalised like the API's turn usage so the event and the turn header agree: "in" is uncached
+// Normalised like the API's tokens_used: "in" is uncached
 // input (Claude reports cache writes separately; Codex includes cache reads in input_tokens).
 function usageLine(u: Obj, harness: "claude-code" | "codex"): string {
   const parts: string[] = [];
@@ -86,7 +86,7 @@ function toolResultText(content: unknown): string {
   return JSON.stringify(content, null, 2);
 }
 
-function ClaudeEvent({ ev, e, hideResultText }: { ev: SessionEvent; e: Obj; hideResultText: boolean }) {
+function ClaudeEvent({ ev, e, hideResultText }: { ev: RunEvent; e: Obj; hideResultText: boolean }) {
   const type = str(e.type);
   if (type === "system") {
     const sub = str(e.subtype);
@@ -159,7 +159,7 @@ function ClaudeEvent({ ev, e, hideResultText }: { ev: SessionEvent; e: Obj; hide
             <span className={isErr ? "text-red-300" : "text-emerald-300"}>{str(e.subtype) || "result"}</span>
             {num(e.num_turns) !== undefined && <span>{num(e.num_turns)} {num(e.num_turns) === 1 ? "step" : "steps"}</span>}
             <span>{usageLine(obj(e.usage), "claude-code")}</span>
-            {cost !== undefined && <span title="Claude Code's own estimate; see the session cost for the gateway's">≈ ${cost.toFixed(3)}</span>}
+            {cost !== undefined && <span title="Claude Code's own estimate; see the run's cost for the gateway's">≈ ${cost.toFixed(3)}</span>}
           </div>
           {str(e.result) && (isErr || !hideResultText) && <Text>{str(e.result)}</Text>}
         </div>
@@ -186,7 +186,7 @@ function ClaudeEvent({ ev, e, hideResultText }: { ev: SessionEvent; e: Obj; hide
   return <Unknown ev={ev} label={`claude ${type || "event"}`} />;
 }
 
-function CodexEvent({ ev, e, completedItems }: { ev: SessionEvent; e: Obj; completedItems: Set<string> }) {
+function CodexEvent({ ev, e }: { ev: RunEvent; e: Obj }) {
   const type = str(e.type);
   const item = obj(e.item);
   const itemType = str(item.type);
@@ -219,7 +219,6 @@ function CodexEvent({ ev, e, completedItems }: { ev: SessionEvent; e: Obj; compl
     );
   }
   if (type === "item.started" && itemType === "command_execution") {
-    if (completedItems.has(str(item.id))) return null;
     return (
       <Row ev={ev} tag="exec" tagClass="text-amber-300">
         <span className="font-mono text-xs text-fg/80">
@@ -281,15 +280,18 @@ function CodexEvent({ ev, e, completedItems }: { ev: SessionEvent; e: Obj; compl
   return <Unknown ev={ev} label={`codex ${type}${itemType ? ` ${itemType}` : ""}`} />;
 }
 
-// Reason codes set by the gateway (internal/gateway) on denied egress.
+// Reason codes set by the gateway (internal/gateway) on refused and flagged requests.
 const EGRESS_REASONS: Record<string, string> = {
   host: "host not allowlisted",
   port: "port not allowed",
   method: "method not allowed",
-  status: "session not active",
+  status: "run not active",
   route: "unknown route",
   harness: "route not allowed for this harness",
-  budget: "budget exhausted",
+  budget: "limit reached",
+  request: "request not accepted",
+  model: "model not in the price table",
+  injection: "injection phrasing in tool output",
 };
 
 export function egressReason(reason: unknown): string {
@@ -297,30 +299,23 @@ export function egressReason(reason: unknown): string {
   return EGRESS_REASONS[r] ?? r;
 }
 
-export function EventItem({
-  ev,
-  completedItems,
-  hideResultText = false,
-}: {
-  ev: SessionEvent;
-  completedItems: Set<string>;
-  hideResultText?: boolean;
-}) {
+// Memoised: a long run has thousands of events and new ones arrive all the time.
+export const EventItem = memo(function EventItem({ ev, hideResultText = false }: { ev: RunEvent; hideResultText?: boolean }) {
   const p = obj(ev.payload);
   switch (ev.kind) {
     case "harness": {
       const e = obj(p.event);
-      if (p.harness === "codex") return <CodexEvent ev={ev} e={e} completedItems={completedItems} />;
+      if (p.harness === "codex") return <CodexEvent ev={ev} e={e} />;
       if (p.harness === "claude-code") return <ClaudeEvent ev={ev} e={e} hideResultText={hideResultText} />;
       return <Unknown ev={ev} />;
     }
     case "lifecycle": {
-      const text = p.turn_status
-        ? `turn → ${str(p.turn_status)}`
-        : `session → ${str(p.status)}${p.message ? ` (${str(p.message)})` : ""}`;
       return (
         <Row ev={ev} tag="state">
-          <span className="font-mono text-xs text-muted">{text}</span>
+          <span className="font-mono text-xs break-words text-muted">
+            run → {str(p.status)}
+            {p.message ? ` (${str(p.message)})` : ""}
+          </span>
         </Row>
       );
     }
@@ -337,10 +332,10 @@ export function EventItem({
         </Row>
       );
     case "egress": {
-      const denied = p.decision === "denied";
+      const tone = { denied: "text-red-300", flagged: "text-amber-300" }[str(p.decision)] ?? "text-muted";
       return (
-        <Row ev={ev} tag="egress" tagClass={denied ? "text-red-400" : "text-muted"}>
-          <span className={`font-mono text-xs break-all ${denied ? "text-red-300" : "text-muted"}`}>
+        <Row ev={ev} tag="egress" tagClass={tone}>
+          <span className={`font-mono text-xs break-words ${tone}`}>
             {str(p.decision)} {str(p.method)} {str(p.host)}
             {str(p.path)} {p.reason ? `(${egressReason(p.reason)})` : ""}
           </span>
@@ -350,4 +345,4 @@ export function EventItem({
     default:
       return <Unknown ev={ev} />;
   }
-}
+});

@@ -5,17 +5,16 @@ import { PUBLIC_API_URL } from "@/lib/public-api";
 
 const LINKS = [
   { href: "/", label: "Runs", key: "runs" },
-  { href: "/mcp", label: "MCP", key: "mcp" },
   { href: "/examples", label: "Examples", key: "examples" },
 ] as const;
 
 export function TopNav({ user, active = "runs" }: { user: string; active?: (typeof LINKS)[number]["key"] }) {
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-bg/95 backdrop-blur">
-      <div className="flex h-12 items-center gap-4 px-3 sm:px-6">
+      <div className="flex h-12 items-center gap-2 px-3 sm:gap-4 sm:px-6">
         <Link href="/" className="flex items-center gap-2 text-sm font-semibold text-fg">
           <Logo size={22} />
-          Terrarium
+          <span className="sr-only sm:not-sr-only">Terrarium</span>
         </Link>
         <nav aria-label="Main" className="flex items-center gap-1">
           {LINKS.map((l) => (
