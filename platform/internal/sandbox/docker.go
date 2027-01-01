@@ -29,6 +29,10 @@ const (
 	labelInstance = "terrarium.instance"
 	sandboxdPort  = 7777
 	apiVersion    = "v1.47"
+
+	// Docker's names for the runtimes.
+	gVisor = "runsc"
+	plain  = "runc"
 )
 
 type CreateRequest struct {
@@ -44,6 +48,7 @@ type Sandbox struct {
 	ContainerID string
 	Endpoint    string // sandboxd base URL reachable from the worker
 	Running     bool
+	Runtime     string // Docker's name of the runtime the container was created with; not set by List
 }
 
 type Provider interface {
@@ -59,20 +64,21 @@ type Provider interface {
 type Docker struct {
 	network  string
 	instance string
+	runtime  string
 	hosts    []string
 	hc       *http.Client
 }
 
 // NewDocker talks to the Engine API on a unix socket. Sandboxes join only `network`. `instance`
 // labels this deployment's sandboxes so orphan cleanup never touches another stack's containers.
-// `hosts` are the "name:ip" pairs sandboxes can resolve.
-func NewDocker(socketPath, network, instance string, hosts []string) *Docker {
+// `runtime` is a result of ParseRuntime. `hosts` are the "name:ip" pairs sandboxes can resolve.
+func NewDocker(socketPath, network, instance, runtime string, hosts []string) *Docker {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", socketPath)
 	}}
 	// A hung daemon must not stall the worker forever.
-	return &Docker{network: network, instance: instance, hosts: hosts, hc: &http.Client{Transport: tr, Timeout: 60 * time.Second}}
+	return &Docker{network: network, instance: instance, runtime: runtime, hosts: hosts, hc: &http.Client{Transport: tr, Timeout: 60 * time.Second}}
 }
 
 // The name is deterministic, so a sandbox can be found without having seen the response to its creation.
@@ -101,6 +107,41 @@ func (d *Docker) CheckNetwork(ctx context.Context) error {
 	return nil
 }
 
+// ParseRuntime returns the Docker runtime that a value of TERRARIUM_SANDBOX_RUNTIME stands for.
+func ParseRuntime(setting string) (string, error) {
+	switch setting {
+	case gVisor:
+		return gVisor, nil
+	case "unsafe-" + plain:
+		return plain, nil
+	}
+	return "", fmt.Errorf("TERRARIUM_SANDBOX_RUNTIME is '%s', but must be runsc (gVisor) or unsafe-runc (plain containers)", setting)
+}
+
+// CheckRuntime returns an error if sandboxes are to run under gVisor and Docker cannot do that.
+func (d *Docker) CheckRuntime(ctx context.Context) error {
+	if d.runtime != gVisor {
+		return nil
+	}
+	var info struct {
+		Runtimes map[string]struct{ Status map[string]string }
+	}
+	if _, err := d.do(ctx, http.MethodGet, "/info", nil, &info); err != nil {
+		return fmt.Errorf("docker info: %w", err)
+	}
+	problem := "gVisor is missing: Docker has no runtime named runsc"
+	if rt, ok := info.Runtimes[gVisor]; ok {
+		// Docker accepts any program under this name. This is what the program says about itself.
+		if strings.Contains(rt.Status["org.opencontainers.runtime-spec.features"], `"dev.gvisor.`) {
+			return nil
+		}
+		problem = "Docker's runtime named runsc does not identify itself as gVisor, or is too old to do so"
+	}
+	return errors.New(problem + ". Either install gVisor (https://gvisor.dev/docs/user_guide/install/), register it with" +
+		" `sudo runsc install` and restart Docker; or set TERRARIUM_SANDBOX_RUNTIME=unsafe-runc to run agents in plain" +
+		" containers, which share the host's kernel. Docker Desktop cannot run gVisor; see the README")
+}
+
 type ulimit struct {
 	Name       string
 	Soft, Hard int64
@@ -114,7 +155,7 @@ const gVisorHostTasks = 8
 // gets no more, so there a per-user limit must be reached first. Plain containers must not get that
 // one: the host counts it for all sandboxes together, because they all run as the same user.
 func processLimits(runtime string, pids int64) (cgroup int64, ulimits []ulimit) {
-	if strings.Contains(runtime, "runsc") {
+	if runtime == gVisor {
 		return pids * gVisorHostTasks, []ulimit{{Name: "nproc", Soft: pids, Hard: pids}}
 	}
 	return pids, nil
@@ -128,12 +169,7 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 	env = append(env, "SANDBOXD_TOKEN="+req.SandboxToken)
 	sort.Strings(env)
 
-	// Sandboxes run on the daemon's default runtime.
-	var info struct{ DefaultRuntime string }
-	if _, err := d.do(ctx, http.MethodGet, "/info", nil, &info); err != nil {
-		return Sandbox{}, fmt.Errorf("docker info: %w", err)
-	}
-	pidsLimit, ulimits := processLimits(info.DefaultRuntime, req.Resources.PIDs)
+	pidsLimit, ulimits := processLimits(d.runtime, req.Resources.PIDs)
 
 	body := map[string]any{
 		"Image":  req.Image,
@@ -142,6 +178,7 @@ func (d *Docker) Create(ctx context.Context, req CreateRequest) (Sandbox, error)
 		// Explicit, so an image without USER never runs the agent as root.
 		"User": "1000:1000",
 		"HostConfig": map[string]any{
+			"Runtime":        d.runtime,
 			"NetworkMode":    d.network,
 			"ExtraHosts":     d.hosts, // Docker DNS does not work under gVisor
 			"ReadonlyRootfs": true,
@@ -177,6 +214,9 @@ func (d *Docker) Get(ctx context.Context, id uuid.UUID) (Sandbox, error) {
 		State struct {
 			Running bool `json:"Running"`
 		} `json:"State"`
+		HostConfig struct {
+			Runtime string `json:"Runtime"`
+		} `json:"HostConfig"`
 	}
 	status, err := d.do(ctx, http.MethodGet, "/containers/"+containerName(id)+"/json", nil, &info)
 	if status == http.StatusNotFound {
@@ -185,7 +225,7 @@ func (d *Docker) Get(ctx context.Context, id uuid.UUID) (Sandbox, error) {
 	if err != nil {
 		return Sandbox{}, err
 	}
-	return Sandbox{RunID: id, ContainerID: info.ID, Endpoint: endpoint(id), Running: info.State.Running}, nil
+	return Sandbox{RunID: id, ContainerID: info.ID, Endpoint: endpoint(id), Running: info.State.Running, Runtime: info.HostConfig.Runtime}, nil
 }
 
 func (d *Docker) Delete(ctx context.Context, id uuid.UUID) error {

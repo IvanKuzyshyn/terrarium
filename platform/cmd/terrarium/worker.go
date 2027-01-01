@@ -25,6 +25,10 @@ func runWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	runtime, err := sandbox.ParseRuntime(cfg.SandboxRuntime)
+	if err != nil {
+		return err
+	}
 	key, err := readSessionKey(cfg.SessionKeyFile)
 	if err != nil {
 		return err
@@ -34,8 +38,11 @@ func runWorker(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
-	sandboxes := sandbox.NewDocker(cfg.DockerSocket, cfg.SandboxNetwork, cfg.Instance, cfg.SandboxHosts)
+	sandboxes := sandbox.NewDocker(cfg.DockerSocket, cfg.SandboxNetwork, cfg.Instance, runtime, cfg.SandboxHosts)
 	if err := sandboxes.CheckNetwork(ctx); err != nil {
+		return err
+	}
+	if err := sandboxes.CheckRuntime(ctx); err != nil {
 		return err
 	}
 
@@ -92,7 +99,7 @@ func runWorker(ctx context.Context) error {
 	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	defer srv.Close()
 	go func() {
-		slog.Info("worker ready", "taskQueue", orchestration.TaskQueue, "addr", srv.Addr)
+		slog.Info("worker ready", "taskQueue", orchestration.TaskQueue, "addr", srv.Addr, "sandboxRuntime", cfg.SandboxRuntime)
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			errc <- err
 		}
