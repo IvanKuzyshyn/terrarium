@@ -330,7 +330,7 @@ components:
         name: { type: string, description: "1-120 characters; need not be unique." }
         harness: { $ref: "#/components/schemas/Harness" }
         prompt: { type: string, description: "The task; non-empty, at most 100 KB." }
-        repo: { type: string, description: "GitHub repository owner/name to clone.", examples: [octocat/Hello-World] }
+        repo: { type: string, description: "GitHub repository owner/name to clone; `400` if the operator does not allow it (`TERRARIUM_GITHUB_REPOS`).", examples: [octocat/Hello-World] }
         preset: { type: string, description: From GET /presets; default `default`. }
         model: { type: string, description: Model override for the harness. }
 
@@ -378,11 +378,16 @@ components:
         report: { type: string, description: "A longer document in Markdown, at most 100 KB." }
         pull_request:
           type: object
-          description: A pull request in the run's `repo`, as the agent reported it.
+          description: A draft pull request in the run's `repo`, from a branch of the run.
           additionalProperties: false
           required: [number]
           properties:
             number: { type: integer, minimum: 1 }
+            checked_commit:
+              type: string
+              description: |
+                The pull request's head commit when the platform checked it, at the end of the run. It can have
+                changed since. Missing for runs from before pull requests were checked.
 
     RunEvent:
       type: object

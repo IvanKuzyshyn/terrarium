@@ -18,7 +18,7 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
 | Tool | Input | Output |
 |---|---|---|
 | `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`) |
-| `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
+| `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`; the error for a `repo` that is not allowed lists those that are), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
 | `get_run` | `id` | Result |
 | `list_runs` | `status[]`?, `limit`? (1–50, default 20), `offset`? | `{runs[], total}`, newest first, without `prompt` and `result` |
 | `wait_for_run` | `id`, `timeout_seconds`? (1–50, default 30) | Result, as soon as the run has ended. At the timeout: its current state with `timed_out: true`; call again to go on waiting |

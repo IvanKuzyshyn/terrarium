@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +20,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"terrarium/internal/credentials"
+	"terrarium/internal/gateway"
 	"terrarium/internal/harness"
 	"terrarium/internal/run"
 	"terrarium/internal/sandboxclient"
@@ -271,6 +277,58 @@ func TestRunAgentResult(t *testing.T) {
 			g.Expect(e.do(t.Context(), e.a.Finish, nil, id, failed("timed out"))).To(Succeed())
 			if c.result != nil {
 				g.Expect(testutil.MustRun(t, e.st, id).Status).To(Equal(c.want.Status), "a result outlives a stop")
+			}
+		})
+	}
+}
+
+// The worker asks the real gateway, which asks a fake GitHub. The result is written without submit-result,
+// so nothing has checked it before.
+func TestRunAgentChecksPullRequest(t *testing.T) {
+	t.Parallel()
+	const draft = `{"state":"open","draft":true,"head":{"ref":"terrarium/%s/fix","sha":"abc123","repo":{"full_name":"octo/hello"}}}`
+	for name, c := range map[string]struct {
+		status int
+		pr     string
+		want   Outcome
+		retry  string // error of the attempt, which Temporal repeats
+	}{
+		"draft":   {200, draft, succeeded, ""},
+		"ready":   {200, strings.Replace(draft, "true", "false", 1), failed("agent submitted an invalid result: pull request #12: it is not a draft"), ""},
+		"missing": {404, "", failed("agent submitted an invalid result: pull request #12: it does not exist in this run's repository"), ""},
+		"down":    {502, "", Outcome{}, "pull request #12 could not be checked: GitHub answered 502"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			e := newEnv(t)
+			spec := testutil.Spec(run.HarnessClaude)
+			spec.Repo = "octo/hello"
+			var id uuid.UUID
+			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.status)
+				if c.pr != "" {
+					fmt.Fprintf(w, c.pr, id)
+				}
+			}))
+			defer github.Close()
+			token := filepath.Join(t.TempDir(), "token")
+			g.Expect(os.WriteFile(token, []byte("t"), 0o600)).To(Succeed())
+			gw := httptest.NewServer((&gateway.Gateway{Store: e.st, GitHubTokenFile: token, GitHubAPIBaseURL: github.URL, GitHubRepos: run.Repos{"octo/hello"}}).Handler())
+			defer gw.Close()
+			e.a.Gateway.URL = gw.URL
+			e.agentRuns(submit(`{"status":"succeeded","summary":"Done.","pull_request":{"number":12}}`))
+			id = e.provisioned(t, spec)
+
+			if c.retry != "" {
+				g.Expect(e.do(t.Context(), e.a.RunAgent, nil, id)).To(MatchError(ContainSubstring(c.retry)))
+				c.status, c.pr = 200, draft // GitHub is back
+				g.Expect(e.runAgent(t, id)).To(Equal(succeeded))
+			} else {
+				g.Expect(e.runAgent(t, id)).To(Equal(c.want))
+			}
+			if c.want.Status != run.StatusFailed {
+				g.Expect(testutil.MustRun(t, e.st, id).Result.PullRequest).To(Equal(&run.PullRequest{Number: 12, CheckedCommit: "abc123"}))
 			}
 		})
 	}

@@ -22,6 +22,7 @@ import (
 	"terrarium/internal/api"
 	"terrarium/internal/catalog"
 	"terrarium/internal/credentials"
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 	"terrarium/internal/testutil"
 )
@@ -86,6 +87,7 @@ func newEnv(t *testing.T, eventPoll time.Duration) env {
 		Workflows:  workflows,
 		Log:        testutil.Logger(),
 		EventPoll:  eventPoll,
+		Repos:      run.Repos{"octo/hello"},
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)

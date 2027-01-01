@@ -45,6 +45,8 @@ services:
       <<: *cp-env
       # Login is by user name only, so it is served only to these hosts (comma-separated).
       TERRARIUM_LOGIN_ALLOWED_HOSTS: ${TERRARIUM_LOGIN_ALLOWED_HOSTS:-localhost}
+      # GitHub repositories runs may use (comma-separated owner/name). Empty: none.
+      TERRARIUM_GITHUB_REPOS: &github-repos ${TERRARIUM_GITHUB_REPOS:-}
     secrets: [{ source: session_key, uid: "65532", mode: 0400 }]
     ports: ["127.0.0.1:8080:8080"]
     depends_on: { postgres: { condition: service_healthy } }
@@ -57,6 +59,9 @@ services:
     <<: *control-plane
     command: ["gateway"]
     restart: unless-stopped
+    environment:
+      <<: *cp-env
+      TERRARIUM_GITHUB_REPOS: *github-repos
     secrets: [anthropic_api_key, openai_api_key, github_token]
     networks:
       default: {}

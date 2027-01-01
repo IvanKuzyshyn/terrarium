@@ -16,7 +16,8 @@ export interface RunResult {
   summary: string;
   answer?: string;
   report?: string;
-  pull_request?: { number: number };
+  // checked_commit: the head commit when the platform checked it; missing for runs from before it did.
+  pull_request?: { number: number; checked_commit?: string };
 }
 
 export interface Run {

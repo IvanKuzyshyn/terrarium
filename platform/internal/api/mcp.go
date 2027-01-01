@@ -51,7 +51,7 @@ func (s *Server) mcpHandler() http.Handler {
 		Description: "Start a coding agent on a task in a fresh sandbox. Returns at once with the run's id; follow it with wait_for_run. " +
 			"This spends real money: by default the run is stopped at about $2 or after 30 minutes (list_options has each preset's limits). " +
 			"Always set idempotency_key: if this call times out or fails, repeat it with the same key and arguments and you get the same run instead of paying for a second one. " +
-			"With a repo, the agent can push branches and open pull requests there if the prompt asks for it. " +
+			"With a repo, the agent can push new branches and open draft pull requests there if the prompt asks for it. " +
 			"The codex harness is experimental; prefer claude-code.",
 	}, s.mcpStart)
 	addTool(s, srv, &mcp.Tool{

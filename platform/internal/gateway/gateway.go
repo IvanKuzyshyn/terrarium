@@ -62,6 +62,8 @@ type Gateway struct {
 	AnthropicKeyFile string
 	OpenAIKeyFile    string
 	GitHubTokenFile  string
+	// GitHubRepos are the only repositories the GitHub token is used for, whatever a run's spec says.
+	GitHubRepos run.Repos
 
 	AnthropicBaseURL string
 	OpenAIBaseURL    string

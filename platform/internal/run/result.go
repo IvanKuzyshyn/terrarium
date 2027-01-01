@@ -23,6 +23,9 @@ type Result struct {
 // the repository and the number, so a result cannot point anywhere else.
 type PullRequest struct {
 	Number int `json:"number"`
+	// CheckedCommit is its head commit when the worker found it to be an open draft of this run. Only the
+	// worker sets it. Results from before pull requests were checked have none.
+	CheckedCommit string `json:"checked_commit,omitempty" jsonschema:"head commit when the platform checked that this is an open draft from the run's branch; missing if it was not checked"`
 }
 
 const (
@@ -52,7 +55,8 @@ EOF
 - Exactly one of these for "succeeded", at most one otherwise:
   - answer: the complete reply to the user, at most 10 KB.
   - report: a longer document in Markdown, at most 100 KB.
-  - pull_request: the pull request you opened in the run's repository, as {"number": 12}.
+  - pull_request: the draft pull request you opened from a branch of this run, as {"number": 12}. It is
+    checked on GitHub and must be open and a draft.
 
 Other fields are not allowed. Write line breaks inside a JSON string as \n. For a long text, write the
 JSON to a file and run: submit-result < file.json
@@ -105,6 +109,9 @@ func ParseResult(data []byte, hasRepo bool) (Result, error) {
 		outputs++
 		if n := r.PullRequest.Number; n < 1 || n > maxPullRequestNumber {
 			add("pull_request.number must be the pull request's number")
+		}
+		if r.PullRequest.CheckedCommit != "" {
+			add("pull_request.checked_commit cannot be submitted")
 		}
 		if !hasRepo {
 			add("pull_request is not possible, because this run has no repository")

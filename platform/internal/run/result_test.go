@@ -49,6 +49,7 @@ func TestParseResultRejects(t *testing.T) {
 		"too large":          {strings.Repeat(" ", MaxResultBytes+1), []string{"larger than 256 KB"}},
 		"PR number":          {`{"status":"failed","summary":"s","pull_request":{"number":0}}`, []string{"pull_request.number"}},
 		"PR without number":  {`{"status":"failed","summary":"s","pull_request":{}}`, []string{"pull_request.number"}},
+		"PR says checked":    {`{"status":"failed","summary":"s","pull_request":{"number":1,"checked_commit":"abc"}}`, []string{"checked_commit"}},
 		"PR number as text":  {`{"status":"failed","summary":"s","pull_request":{"number":"12"}}`, []string{"/pull_request/number"}},
 		"bounded long error": {`{"` + strings.Repeat("x", 100_000) + `":1}`, []string{"xxx"}},
 	} {

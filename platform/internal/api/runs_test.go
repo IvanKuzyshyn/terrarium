@@ -82,6 +82,7 @@ func TestCreateRun(t *testing.T) {
 		"empty prompt":   with("prompt", " "),
 		"huge prompt":    with("prompt", strings.Repeat("a", 100<<10+1)),
 		"bad repo":       with("repo", "https://github.com/octo/hello"),
+		"other repo":     with("repo", "octo/other"),
 		"unknown preset": with("preset", "nope"),
 		"unknown field":  with("image", "evil"),
 		"runtime":        with("runtime", "runc"),
@@ -95,6 +96,8 @@ func TestCreateRun(t *testing.T) {
 	}
 
 	g := NewWithT(t)
+	_, got := e.do(t, http.MethodPost, "/runs", alice, with("repo", "octo/other"))
+	g.Expect(got["error"]).To(And(ContainSubstring("octo/other is not on this deployment's list"), ContainSubstring("allows: octo/hello")))
 	code, body := e.postRun(t, alice, map[string]string{"name": " my  run ", "harness": "codex", "prompt": "hi", "repo": "octo/hello", "preset": "explore", "model": "m"})
 	g.Expect(code).To(Equal(http.StatusAccepted), "%v", body)
 	g.Expect(body).To(And(
@@ -102,7 +105,7 @@ func TestCreateRun(t *testing.T) {
 		HaveKeyWithValue("prompt", "hi"), HaveKeyWithValue("harness", "codex"), HaveKeyWithValue("preset", "explore"),
 		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("model", "m"), HaveKeyWithValue("cancel_requested", false),
 	))
-	code, got := e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
+	code, got = e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
 	g.Expect(code).To(Equal(http.StatusOK), "every user can read every run")
 	g.Expect(got).To(Equal(body))
 	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")

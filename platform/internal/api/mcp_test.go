@@ -94,6 +94,10 @@ func TestMCPRun(t *testing.T) {
 
 	args := startArgs("via mcp")
 	args["repo"], args["preset"] = "octo/hello", "explore"
+	args["repo"] = "octo/other"
+	_, toolErr := call(t, cs, "start_run", args)
+	g.Expect(toolErr).To(ContainSubstring("allows: octo/hello"))
+	args["repo"] = "octo/hello"
 	started, toolErr := call(t, cs, "start_run", args)
 	g.Expect(toolErr).To(BeEmpty())
 	g.Expect(started).To(And(HaveKeyWithValue("status", "queued"), HaveKeyWithValue("owner", "alice"), HaveKeyWithValue("prompt", "hi"),

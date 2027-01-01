@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,8 +60,40 @@ func TestSubmit(t *testing.T) {
 	g.Expect(os.ReadFile(path)).To(BeEquivalentTo(first), "a rejected result does not replace an accepted one")
 
 	t.Setenv("TERRARIUM_REPO", "octo/hello")
-	_, err = submit(second)
-	g.Expect(err).NotTo(HaveOccurred())
+	var status int
+	var answer string
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.Expect(r.URL.Path).To(Equal("/github/check/pulls/12"))
+		_, secret, _ := r.BasicAuth()
+		g.Expect(secret).To(Equal("run-secret"))
+		w.WriteHeader(status)
+		fmt.Fprint(w, answer)
+	}))
+	defer gateway.Close()
+	t.Setenv("TERRARIUM_GITHUB_URL", strings.Replace(gateway.URL, "://", "://terrarium:run-secret@", 1)+"/github")
+	status, answer = http.StatusUnprocessableEntity, `{"error":"it is not a draft"}`
+	out, err = submit(second)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(out).To(And(ContainSubstring("the result was rejected: pull request #12: it is not a draft"), ContainSubstring("submit it again")))
+	g.Expect(os.ReadFile(path)).To(BeEquivalentTo(first))
+
+	status, answer = http.StatusServiceUnavailable, `{"error":"GitHub's rate limit is reached"}`
+	out, err = submit(second)
+	g.Expect(err).NotTo(HaveOccurred(), "the worker checks again")
+	g.Expect(out).To(And(ContainSubstring("accepted"), ContainSubstring("could not be checked: GitHub's rate limit is reached")))
 	g.Expect(os.ReadFile(path)).To(BeEquivalentTo(second))
+	g.Expect(os.WriteFile(path, []byte(first), 0o600)).To(Succeed())
+
+	status, answer = http.StatusOK, `{"commit":"abc"}`
+	out, err = submit(second)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out).NotTo(ContainSubstring("could not be checked"))
+	g.Expect(os.ReadFile(path)).To(BeEquivalentTo(second))
+	g.Expect(out).NotTo(ContainSubstring("run-secret"))
 	g.Expect(os.ReadDir(filepath.Dir(path))).To(HaveLen(1), "no temporary files left")
+
+	gateway.Close()
+	out, err = submit(second)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out).To(And(ContainSubstring("could not be checked"), Not(ContainSubstring("run-secret"))))
 }

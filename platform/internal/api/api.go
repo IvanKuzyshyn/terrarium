@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"terrarium/internal/catalog"
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 )
 
@@ -25,8 +25,6 @@ const (
 	maxPromptBytes = 100 << 10
 	maxNameRunes   = 120
 )
-
-var repoPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`)
 
 type Server struct {
 	Store      *store.Store
@@ -44,6 +42,8 @@ type Server struct {
 	DenyNet *net.IPNet
 	// LoginHosts are the host names POST /login answers on ("localhost" includes loopback IPs).
 	LoginHosts []string
+	// Repos are the repositories runs may use. The gateway enforces the same list.
+	Repos run.Repos
 }
 
 type route struct {

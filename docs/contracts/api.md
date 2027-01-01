@@ -27,7 +27,8 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 
 Validation: `name` required, 1–120 characters after trimming, not unique (runs are identified by `id`
 only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (GitHub repository, cloned into
-`/home/agent/work`). Unknown query values → `400`.
+`/home/agent/work`) and on the operator's list `TERRARIUM_GITHUB_REPOS`, else `400` with the allowed ones;
+an empty list allows none. Unknown query values → `400`.
 
 ## Runs
 
@@ -109,7 +110,7 @@ status. A result is a claim: an agent can still report success wrongly.
 | `summary` | Required, at most 1000 characters: what was done, why it failed or what the agent needs |
 | `answer` | The reply to the prompt, at most 10 KB |
 | `report` | A longer document in Markdown, at most 100 KB |
-| `pull_request` | `{"number": 12}`, a pull request in the run's `repo`. Reported by the agent and not checked yet |
+| `pull_request` | `{"number": 12, "checked_commit": "<sha>"}`, an open draft pull request in the run's `repo` from a branch of the run. The agent submits only `number`; see [Pull requests](#pull-requests) |
 
 `succeeded` comes with exactly one of `answer`, `report` and `pull_request`, the others with at most one.
 Everything in a result is untrusted text: render it without interpreting HTML, and do not turn its links
@@ -129,6 +130,21 @@ The result is stored once, in the same transaction that ends the run, after the 
 | The worker restarts before storing it | The result waits in the sandbox, and the next worker stores it |
 | The sandbox is lost before the agent has exited | The result is lost with it: `failed: sandbox lost` |
 | The result was written without `submit-result` and is invalid | `failed: agent submitted an invalid result: ...` |
+
+#### Pull requests
+
+A pull request is checked on GitHub twice, by the gateway ([gateway.md](gateway.md)): when the agent submits
+it, so that the agent can still correct a mistake, and by the worker after the agent has exited. Only the
+second check decides, because the agent cannot influence it. It is made for every status.
+
+| Case | Outcome |
+|---|---|
+| The check fails when submitting | `submit-result` refuses the result and says why |
+| The check fails at the end | `failed: agent submitted an invalid result: pull request #12: it is not a draft` |
+| GitHub is down or its rate limit is reached when submitting | The result is accepted, and the agent is told that the check is still to come |
+| The same at the end | The run stays `running` and the worker asks again for about 5 minutes, longer if GitHub does not answer at all. Then `failed: running the agent failed: pull request #12 could not be checked: ...`. The pull request stays on GitHub, but the run never has an unchecked one |
+| Cancelled or timed out while the worker waits for GitHub | The worker tries for another 30 seconds, then `cancelled` or `failed: timed out after 30m0s` |
+| The pull request changes after the run has ended | The run does not change. `checked_commit` is the head commit that was checked. It is missing for runs from before pull requests were checked |
 
 ### Events
 

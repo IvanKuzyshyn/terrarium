@@ -349,7 +349,16 @@ function Submitted({ run }: { run: Run }) {
               {run.repo}#{result.pull_request.number}
             </GitHubLink>
           </p>
-          <p className="mt-1 text-xs text-muted">Reported by the agent, not checked.</p>
+          <p className="mt-1 text-xs break-words text-muted">
+            {result.pull_request.checked_commit ? (
+              <>
+                Checked on GitHub when the run ended: an open draft from this run&apos;s branch, at commit{" "}
+                <span className="font-mono">{result.pull_request.checked_commit.slice(0, 7)}</span>. It may have changed since.
+              </>
+            ) : (
+              "Reported by the agent, not checked."
+            )}
+          </p>
         </Section>
       )}
     </>

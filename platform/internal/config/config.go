@@ -1,7 +1,11 @@
 // Package config parses process configuration from the environment.
 package config
 
-import "github.com/caarlos0/env/v11"
+import (
+	"github.com/caarlos0/env/v11"
+
+	"terrarium/internal/run"
+)
 
 type Server struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
@@ -12,6 +16,8 @@ type Server struct {
 	LoginAllowedHosts []string `env:"TERRARIUM_LOGIN_ALLOWED_HOSTS" envDefault:"localhost" envSeparator:","`
 	// Requests from the sandbox network are refused, in case the server is ever attached to it.
 	SandboxSubnet string `env:"TERRARIUM_SANDBOX_SUBNET" envDefault:"172.31.250.0/24"`
+	// GitHub repositories runs may use, as comma-separated owner/name. Empty: none.
+	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
 	// Key that derives user API tokens.
 	SessionKeyFile string `env:"TERRARIUM_SESSION_KEY_FILE" envDefault:"/run/secrets/session_key"`
 	// host:port of the Temporal frontend.
@@ -29,6 +35,8 @@ type Gateway struct {
 	// File holding the GitHub token pushes and PRs are made with. Optional: without it public repos
 	// still clone, but pushes and PRs are refused.
 	GitHubTokenFile string `env:"TERRARIUM_GITHUB_TOKEN_FILE" envDefault:"/run/secrets/github_token"`
+	// Same list as the server's. Here it also stops runs that were created before it changed.
+	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
 	// List prices for the cost estimate.
 	PricingFile string `env:"TERRARIUM_PRICING_FILE" envDefault:"/etc/terrarium/pricing.yaml"`
 }
@@ -50,7 +58,8 @@ type Worker struct {
 	SandboxHosts []string `env:"TERRARIUM_SANDBOX_HOSTS" envDefault:"gateway:172.31.250.2" envSeparator:","`
 	// Label value that scopes orphan cleanup to this deployment's sandboxes.
 	Instance string `env:"TERRARIUM_INSTANCE" envDefault:"local"`
-	// Base URL of the gateway's inference listener as seen from a sandbox.
+	// Base URL of the gateway's inference listener as seen from a sandbox. The worker uses it too, to check
+	// pull requests.
 	GatewayURL string `env:"TERRARIUM_GATEWAY_URL" envDefault:"http://gateway:8080"`
 	// host:port of the gateway's CONNECT proxy as seen from a sandbox.
 	GatewayProxy string `env:"TERRARIUM_GATEWAY_PROXY" envDefault:"gateway:3128"`
