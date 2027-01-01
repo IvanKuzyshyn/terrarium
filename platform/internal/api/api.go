@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"terrarium/internal/auth"
 	"terrarium/internal/catalog"
 	"terrarium/internal/run"
 	"terrarium/internal/store"
@@ -27,20 +28,24 @@ const (
 )
 
 type Server struct {
-	Store      *store.Store
-	Catalog    *catalog.Catalog
-	SessionKey []byte
-	Workflows  interface {
+	Store   *store.Store
+	Catalog *catalog.Catalog
+	// Providers are the ways to log in, by the name in POST /login/<name>.
+	Providers map[string]auth.Provider
+	Passwords *auth.Password
+	Workflows interface {
 		Start(ctx context.Context, runID uuid.UUID) error
 		Cancel(ctx context.Context, runID uuid.UUID) error
 	}
 	Log *slog.Logger
 	// EventPoll is how often an SSE stream checks for new events.
 	EventPoll time.Duration
+	// AuthRecheck is how often a request that is still open checks that its token still works.
+	AuthRecheck time.Duration
 	// DenyNet is the sandbox network. The server is not attached to it; should that ever change, the
 	// API still refuses anything arriving from there.
 	DenyNet *net.IPNet
-	// LoginHosts are the host names POST /login answers on ("localhost" includes loopback IPs).
+	// LoginHosts are the host names login answers on ("localhost" includes loopback IPs).
 	LoginHosts []string
 	// Repos are the repositories runs may use. The gateway enforces the same list.
 	Repos run.Repos
@@ -58,7 +63,12 @@ func (s *Server) restRoutes() []route {
 		{"GET /healthz", true, func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		}},
-		{"POST /login", true, s.login},
+		{"POST /login/{provider}", true, s.login},
+		{"POST /logout", false, sessionOnly(s.logout)},
+		{"POST /password", false, sessionOnly(s.changePassword)},
+		{"GET /tokens", false, sessionOnly(s.listTokens)},
+		{"POST /tokens", false, sessionOnly(s.createToken)},
+		{"DELETE /tokens/{id}", false, sessionOnly(s.deleteToken)},
 		{"GET /whoami", false, s.whoami},
 		{"GET /presets", false, s.presets},
 		{"POST /runs", false, s.postRun},
@@ -99,7 +109,7 @@ func (s *Server) denySandboxes(next http.Handler) http.Handler {
 }
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"name": owner(r.Context())})
+	writeJSON(w, http.StatusOK, map[string]any{"name": owner(r.Context()), "admin": caller(r.Context()).user.Admin})
 }
 
 func (s *Server) presets(w http.ResponseWriter, _ *http.Request) {

@@ -12,10 +12,11 @@ architecture.
 | Anthropic API key | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
 | OpenAI API key (optional; Codex is experimental) | Same as above | Sandboxes, logs, the database |
 | GitHub token, one fine-grained token for all users | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
-| Session key (derives each run's gateway secret and sandboxd token, and user tokens) | Server and worker containers only (compose secret) | Sandboxes, gateway, database, Temporal |
+| Session key (derives each run's gateway secret and sandboxd token) | Worker container only (compose secret) | Sandboxes, server, gateway, database, Temporal |
 | Snapshots of workspaces and transcripts | Storage service or S3 bucket, 30 days | Sandboxes, other engineers (planned: only the owner or an admin can download one) |
 | Storage key (local only) | Worker and storage containers only (compose secret, generated) | Sandboxes, logs, the database |
-| User API tokens | Derived from the server's session key (HMAC of the user name); the database stores sha256 only; the web UI keeps it in an encrypted httpOnly cookie | Browser JS, other engineers |
+| Passwords | Argon2id hashes in the database; an admin sees a generated one once | Everyone else, logs |
+| Session and API tokens | Random; the database stores sha256 only. The web UI keeps the session token in an encrypted httpOnly cookie. An API token is shown once | Browser JS (session token), other engineers |
 | Money on the API accounts | Upstream vendors | Runaway or hijacked agents |
 | Engineer's code and repos | Sandbox workspace volume (deleted when the run ends) and its snapshot | Other runs, the internet |
 
@@ -31,7 +32,7 @@ flowchart LR
         PG[(Postgres)]
         T[Temporal]
     end
-    ENG[Engineer device] -->|bearer token| SRV
+    ENG[Engineer device] -->|password, bearer token| SRV
     SB -->|placeholders only| GW
     SRV --> T
     WK --> T
@@ -94,8 +95,18 @@ flags naive payloads; it is not a boundary.
 | Steal the sandboxd token to drive another sandbox | The token is derived from the session key and not stored. It is unset from sandboxd's env, `/proc/1/environ` unreadable, children don't inherit it | Demonstrated (sandboxd tests; isolation tests search a sandbox for it and try to open and trace `sandboxd`). Residual: visible to operators via `docker inspect` |
 | Read real keys from logs | Gateway logs header names only | Demonstrated (log grep: 0 matches) |
 | Read part of a key from an upstream error | The gateway replaces upstream `401` bodies; OpenAI's quotes part of the key | Demonstrated (gateway tests) |
-| Log in as someone else | Login is by name only (no password); `POST /login` answers only for hosts in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`) and the ports bind to 127.0.0.1 | **Residual.** Anyone with access to the machine can act as any user. Exposing the UI to other hosts needs real authentication first |
-| Steal engineer API token from the browser | httpOnly encrypted cookie; pages never contain the token, the browser receives it only from `/api/token` when the user clicks a copy action | Demonstrated (UI e2e scanned all responses) |
+| Become the first admin, or sign up | No endpoint creates users. `mise run users` writes to the database, which takes access to Docker on the host. Until it has run nobody can log in, and there is no default password | Demonstrated (tests + live, fresh and upgraded) |
+| Keep using a login from before there were passwords | The migration deletes the old tokens, and the old name-only endpoint is gone | Demonstrated (live upgrade: old token and old login `401`) |
+| Guess a password | At least 15 characters, as NIST SP 800-63B-4 asks for a single factor. After 5 failures per name, attempts wait up to a minute, so about 1,440 guesses a day. Parallel ones count before they are checked | Demonstrated (tests + live). The counts are lost on a restart of the server |
+| Crack a stolen database | Argon2id with a salt, 64 MiB, 3 passes and 4 lanes: the option of RFC 9106 for hosts that cannot spare 2 GiB. 30 ms on an M4 Pro. Tokens are 256 random bits, so sha256 is enough | Demonstrated (tests) |
+| Lock a user out by failing in their name | A browser that had a session of the user within 90 days is counted and queued apart from all others. Sessions and API tokens are not affected | Demonstrated (tests). **Residual:** while an attack lasts, a new browser or client may have to try for a long time |
+| Exhaust memory with parallel logins | At most two hashes at once, one each for known and unknown browsers, and 16 waiting for each; the rest get `429`. Counters have a fixed size | Demonstrated (tests; live 40 clients with made-up names: the server stayed at 208 MiB) |
+| Find out who has an account | Unknown, disabled and known users get the same answer, take the same time and are throttled alike | Demonstrated (tests + live). Every user can see the names of run owners |
+| Use a session after logout, a password change or disabling | Checked in the database on every request, and every 10 seconds while one stays open | Demonstrated (tests + live, with a copied cookie) |
+| Use a leaked API token | It cannot create tokens or change the password, and can be revoked; `/account` shows its last use | Demonstrated (tests). **Residual:** it can start runs until then, and need not expire |
+| Make a user's browser act (CSRF) | Login, tokens, password and logout are server actions, which Next.js accepts only from its own origin; `/api/token` checks the same, and cookies are `SameSite=Lax`. The API takes no cookies, and refuses logins from pages of other origins | Demonstrated (tests + live for `/api/token`) |
+| DNS rebinding: a website points its name at 127.0.0.1 and becomes the same origin | It gets no cookie, because that belongs to another host. Login answers only for `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`), so it cannot try passwords or use up attempts | Demonstrated (tests) |
+| Steal a token from the browser | httpOnly encrypted cookie; pages never contain the session token. Browser code sees an API token when the user creates one, and a 24-hour one from `/api/token` when the user copies an example | Demonstrated (live) |
 | Take secrets out of a snapshot | Only the workspace and transcripts are archived. The worker overwrites the run's gateway secret and `sandboxd` token in them; both are useless once the run has ended | Demonstrated (isolation tests search a stored snapshot after the agent dumped its environment, with a control). **Residual:** copies that the agent encoded or compressed, for example in a git commit, and secrets of the user's own in the workspace |
 | Compromise of the host or Docker socket | The worker holds the Docker socket (root-equivalent); the server does not | Accepted locally. Design: replace with a sandbox runtime API (Kata/Firecracker) with scoped credentials |
 
@@ -173,8 +184,9 @@ uid 1000.
    gateway compromise exposes the token with all its repositories. A classic token or a `gh` login's token
    still works if it was stored earlier, and reaches far more. Planned: a GitHub App.
 10. A run can use up the token's GitHub rate limit, which then delays the pull request checks of other runs.
-11. Login has no password; anyone who can reach the UI on an allowed host can act as any user
-    (localhost only by default).
+11. Passwords are the only factor, and without HTTPS they are readable on any network in between. Ports are
+    published on 127.0.0.1 only. Cookies do not depend on the port, so another service on the same host name
+    receives the encrypted ones and could use them.
 12. Snapshots are not encrypted by Terrarium. Locally, whoever can read Docker's volumes can read them, as with
     the database. There is no limit on their total size: each is at most 1 GiB, and a full disk makes new ones
     `missing`, but it can also stop Postgres on the same disk.

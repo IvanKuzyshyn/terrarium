@@ -46,7 +46,7 @@ jobs:
       TERRARIUM_GITHUB_TOKEN: ""
     steps:
       - uses: actions/checkout@v7
-      # Server and worker derive secrets from this key; `mise run up` creates it on a developer machine.
+      # The worker derives secrets from this key; `mise run up` creates it on a developer machine.
       - run: echo "TERRARIUM_SESSION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - run: echo "TERRARIUM_STORAGE_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       # The worker refuses to start without it.

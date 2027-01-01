@@ -2,7 +2,7 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 import { requireAuth } from "./auth";
-import type { CreateRun, Run, RunList } from "./types";
+import type { ApiToken, CreateRun, Run, RunList } from "./types";
 
 export const API_URL = (process.env.TERRARIUM_API_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
 
@@ -38,24 +38,37 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await apiRaw(token, path, init).catch(() => {
     throw new ApiError(502, "The Terrarium API is unreachable.");
   });
-  // A revoked or rotated token: send the user back to log in again.
+  // The session has ended: send the user back to log in again.
   if (res.status === 401) redirect("/login?expired=1");
   if (!res.ok) throw await errorFrom(res);
-  return (await res.json()) as T;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
-// login creates the user on first use. host is what the browser addressed; the API only serves
-// logins for allowed hosts (localhost by default).
-export async function login(name: string, host: string): Promise<{ name: string; token: string }> {
-  const res = await fetch(`${API_URL}/login`, {
+// host is what the browser addressed; the API only serves logins for allowed hosts (localhost by
+// default). previous_token is the last session token this browser had.
+export async function login(
+  credentials: { name: string; password: string; previous_token?: string },
+  host: string,
+): Promise<{ name: string; token: string }> {
+  const res = await fetch(`${API_URL}/login/password`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Forwarded-Host": host },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(credentials),
     cache: "no-store",
   });
   if (!res.ok) throw await errorFrom(res);
   return (await res.json()) as { name: string; token: string };
 }
+
+export const logout = (token: string) => apiRaw(token, "/logout", { method: "POST" });
+
+export const changePassword = (current_password: string, new_password: string) =>
+  api<void>("/password", { method: "POST", body: JSON.stringify({ current_password, new_password }) });
+
+export const listTokens = async () => (await api<{ tokens: ApiToken[] }>("/tokens")).tokens;
+export const createToken = (name: string, expires_in_hours?: number) =>
+  api<ApiToken & { token: string }>("/tokens", { method: "POST", body: JSON.stringify({ name, expires_in_hours }) });
+export const deleteToken = (id: string) => api<void>(`/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 // `search` is the query string built by `apiSearch` in lib/query.ts.
 export const listRuns = (search: string) => api<RunList>(`/runs?${search}`);

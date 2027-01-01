@@ -1,8 +1,8 @@
-// Shown in place of the API token; copy actions substitute the real token.
+// Shown in place of an API token; copy actions substitute the real token.
 export const TOKEN_MASK = "••••••••";
 
-export async function fetchToken(): Promise<string> {
-  const res = await fetch("/api/token", { cache: "no-store" });
+async function fetchToken(): Promise<string> {
+  const res = await fetch("/api/token", { method: "POST", cache: "no-store" });
   if (!res.ok) throw new Error(`token: HTTP ${res.status}`);
   return ((await res.json()) as { token: string }).token;
 }

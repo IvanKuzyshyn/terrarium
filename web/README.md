@@ -2,9 +2,9 @@
 
 Next.js (App Router, TypeScript) console for Terrarium runs. It is a backend-for-frontend over
 the HTTP API in `docs/contracts/api.md`: the browser talks only to this app; server components,
-server actions and the SSE proxy route call the API with the user's token, which lives in an
-encrypted (`jose`, A256GCM), httpOnly, SameSite=Lax cookie. Login is by user name (`POST /login`,
-localhost only); the browser gets the token only from `/api/token` when the user clicks a copy action.
+server actions and the SSE proxy route call the API with the session's token, which lives in an
+encrypted (`jose`, A256GCM), httpOnly, SameSite=Lax cookie and never reaches browser code. A second such cookie
+keeps the last session token for 90 days, so that failed logins of others do not slow this browser's down.
 
 - `/` lists all users' runs with a status filter and paging, and refreshes every 3 s. The view state is
   in the query string; `?run=<id>` opens a run in a right-side drawer. The owner can cancel it there.
@@ -13,7 +13,9 @@ localhost only); the browser gets the token only from `/api/token` when the user
   blocked requests are read from these events (`lib/events.ts`), because the run does not contain them.
 - `/new` starts a run. Each form sends one `Idempotency-Key`, also when it is submitted again, so a double
   click or a retry does not start a second run.
-- `/examples` has scripts that use the API directly.
+- `/account` creates and revokes API tokens and changes the password. A new token is shown once.
+- `/examples` has scripts that use the API directly. Copying one gets an API token from `/api/token`, which creates
+  one for 24 hours the first time and keeps it in the session cookie. It is listed on `/account`.
 
 Everything that comes from a run, its result included, is untrusted and rendered as text, never as HTML or
 Markdown. Links go only to github.com and are
@@ -32,7 +34,7 @@ built from the repository, branch and pull request number.
 
 The mock (`mock/server.mjs`, no dependencies) implements the API contract in memory, including SSE,
 and simulates runs with Claude- and Codex-shaped events and a blocked request. Log in with any user
-name; `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
+name and the password `mock-password-1`; `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
 longer run, one with `fail` a failed run, one with `ask` a run that needs input, one with `unsafe` a run marked as using the unsafe runtime.
 
 ```sh
@@ -71,5 +73,5 @@ docker run --rm -p 3000:3000 \
   -e TERRARIUM_WEB_SECRET=... terrarium-web:local
 ```
 
-Bind to localhost. Login has no password and the API serves it only for allowed hosts
-(`TERRARIUM_LOGIN_ALLOWED_HOSTS`, default `localhost`); never publish it on a public interface.
+Bind to localhost: there is no HTTPS, so never publish it on a public interface. The API serves logins only for
+the hosts in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`).

@@ -71,6 +71,15 @@ export interface CreateRun {
   model?: string;
 }
 
+// The token itself is only in the answer that creates it.
+export interface ApiToken {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at?: string;
+  expires_at?: string;
+}
+
 export type EventKind = "lifecycle" | "harness" | "stderr" | "egress" | "system";
 
 export interface RunEvent {

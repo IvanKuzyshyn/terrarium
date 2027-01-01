@@ -1,4 +1,5 @@
-// Command terrarium runs the control-plane processes: server (API), gateway, worker, migrate.
+// Command terrarium runs the control-plane processes: server (API), gateway, worker and
+// migrate. It also manages users.
 package main
 
 import (
@@ -29,7 +30,7 @@ func main() {
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "terrarium",
-		Short: "Terrarium control plane: API server, credential gateway, Temporal worker and migrations",
+		Short: "Terrarium control plane: API server, credential gateway, Temporal worker, migrations and users",
 		Long: "Terrarium runs coding agents in disposable sandboxes. This binary runs the control-plane\n" +
 			"processes; each is configured through TERRARIUM_* environment variables (internal/config).",
 		// Usage is printed for mistakes in the command line, not for failures while running.
@@ -37,6 +38,7 @@ func rootCmd() *cobra.Command {
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(
+		usersCmd(),
 		&cobra.Command{
 			Use:   "server",
 			Short: "Run the HTTP API",

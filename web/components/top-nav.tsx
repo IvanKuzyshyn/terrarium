@@ -8,7 +8,7 @@ const LINKS = [
   { href: "/examples", label: "Examples", key: "examples" },
 ] as const;
 
-export function TopNav({ user, active = "runs" }: { user: string; active?: (typeof LINKS)[number]["key"] }) {
+export function TopNav({ user, active = "runs" }: { user: string; active?: (typeof LINKS)[number]["key"] | "account" }) {
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-bg/95 backdrop-blur">
       <div className="flex h-12 items-center gap-2 px-3 sm:gap-4 sm:px-6">

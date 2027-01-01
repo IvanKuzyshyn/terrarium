@@ -61,12 +61,6 @@ func GatewaySecret(key []byte, runID string) string { return derive(key, "gatewa
 // reason; it is not stored at all.
 func SandboxToken(key []byte, runID string) string { return derive(key, "sandbox-token:"+runID) }
 
-// UserToken is a user's API token, derived from the server key so it can be shown again at any
-// login while the database stores only its hash.
-func UserToken(key []byte, name string) string {
-	return "trm_" + derive(key, "user-token:"+name)
-}
-
 func derive(key []byte, purpose string) string {
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(purpose))
