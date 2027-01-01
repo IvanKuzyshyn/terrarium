@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -683,6 +684,8 @@ func TestConnectProxy(t *testing.T) {
 		{"suffix trick", "example.test.evil.com:443", basic(secret), 403},
 		{"wrong port", "example.test:8443", basic(secret), 403},
 		{"no port", "example.test", basic(secret), 403},
+		{"IPv4 address", "169.254.169.254:443", basic(secret), 403},
+		{"IPv6 address", "[::1]:443", basic(secret), 403},
 		{"stopped run", "example.test:443", basic(stopped), 403},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -693,14 +696,15 @@ func TestConnectProxy(t *testing.T) {
 	resp, _, _ = connect(t, e.proxy.URL, "GET", "http://plain.test/", basic(secret), "")
 	g.Expect(resp.StatusCode).To(Equal(403), "plain GET")
 
-	resp, c, br := connect(t, e.proxy.URL, "CONNECT", "example.test:443", basic(secret), "early-bytes|")
+	hello := string(clientHello(t, &tls.Config{ServerName: "example.test"}))
+	resp, c, br := connect(t, e.proxy.URL, "CONNECT", "example.test:443", basic(secret), hello)
 	g.Expect(resp.StatusCode).To(Equal(200), "allowed")
 	io.WriteString(c, "more")
-	buf := make([]byte, len("early-bytes|more"))
+	buf := make([]byte, len(hello+"more"))
 	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, err := io.ReadFull(br, buf)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(string(buf)).To(Equal("early-bytes|more"), "tunnel echoed")
+	g.Expect(string(buf)).To(Equal(hello+"more"), "tunnel echoed")
 
 	got := map[string]string{}
 	for _, ev := range st.eventsFor(id) {

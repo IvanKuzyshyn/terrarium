@@ -183,8 +183,17 @@ run secret ([api.md](api.md#results)).
 - Only `CONNECT`; anything else `403`. Require `Proxy-Authorization` (`407` with
   `Proxy-Authenticate: Basic` if missing).
 - Allow only port `443` and hosts exactly in the run's `Allow` list.
-- Forward bytes already buffered after hijack.
-- Egress event per decision: `{"decision","via":"connect","host"}`.
+- The host must resolve to a public address. Private, loopback, link-local and shared (100.64.0.0/10) addresses → `403`.
+- After its `200` the gateway reads the client's TLS ClientHello, at most 64 KB and 10 seconds, and sends
+  it on only if its server name is the host of the `CONNECT`, in upper or lower case. TLS is not
+  terminated. Otherwise the connection is closed; a client that named no or another host first gets the TLS alert
+  `unrecognized_name`, which curl, Node and Python show by that name.
+- Only the first ClientHello is checked, and what follows is encrypted. What that leaves open is in the
+  [threat model](../threat-model.md#allowed-hosts-on-shared-cdns).
+- Egress event per decision: `{"decision","via":"connect","host"}`, and for `denied` a `reason`: `method`, `status`,
+  `port`, `host`, `address`, `server_name` (with the name as `server_name`), `no_server_name` or `not_tls` (no
+  complete ClientHello). `allowed` is recorded after the check, so not when the host cannot be
+  reached (`502`), and nothing is recorded if the client leaves without sending anything.
 
 ## Events
 
