@@ -4,9 +4,11 @@ package bucket
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
+	"net/url"
 	"os"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 // accessKeyID is the user name at a service of our own; its secret key comes from a file.
@@ -56,6 +59,19 @@ func (b *Bucket) Put(ctx context.Context, key string, content io.ReadSeeker, sha
 		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
 		ChecksumSHA256:    aws.String(base64.StdEncoding.EncodeToString(sha256)),
 	})
+	return brief(err)
+}
+
+// brief drops request ids and URLs: users see why their run has no snapshot.
+func brief(err error) error {
+	var answer smithy.APIError
+	var request *url.Error
+	switch {
+	case errors.As(err, &answer):
+		return fmt.Errorf("the service answered %s: %s", answer.ErrorCode(), answer.ErrorMessage())
+	case errors.As(err, &request):
+		return request.Err
+	}
 	return err
 }
 
