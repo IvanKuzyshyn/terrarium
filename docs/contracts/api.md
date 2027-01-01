@@ -6,8 +6,8 @@ REST route or response shape differs from the spec, so update it with every API 
 status.
 
 **Auth:** every endpoint except `/healthz` and `/login/{provider}` requires `Authorization: Bearer <token>`
-with an API token or a session token, see [Authentication](#authentication). Missing or unknown token → `401`. Every user can list and read
-every run; only its owner (the user who created it) can cancel it or follow up on it, anyone else → `403`.
+with an API token or a session token, see [Authentication](#authentication). Missing or unknown token → `401`. What a user may do
+with a run: [Authorization](#authorization).
 
 The same operations are available as MCP tools: [mcp.md](mcp.md).
 
@@ -29,6 +29,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `GET` | `/runs/{id}` | – | `200 Run` |
 | `POST` | `/runs/{id}/cancel` | – | `200 Run` |
 | `POST` | `/runs/{id}/follow-up` | `{"prompt":"...", "name":"..."?, "model":"..."?, "start_clean":false?}`, optional header `Idempotency-Key` | `202 Run`, the new run; see [Follow-ups](#follow-ups) |
+| `GET` | `/runs/{id}/snapshot` | – | `200`, a `.tar.gz` file; see [Downloading a snapshot](#downloading-a-snapshot) |
 | `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
 
 Validation: `name` required, 1–120 characters after trimming, not unique (runs are identified by `id`
@@ -68,6 +69,22 @@ many logins are waiting to be checked.
 `POST /login/{provider}` into a user. Sessions, tokens and disabling are the same for all. `password` is the only
 one; OpenID Connect is planned.
 
+## Authorization
+
+Every user can list and read every run, its events included. Only the run's owner and admins can cancel it,
+follow up on it or download its snapshot; anyone else gets `403`. The kind of token makes no difference.
+
+- `allowed_actions` of a run says which of these the caller may do. It does not say whether the run's status
+  allows it now. The web UI and MCP clients use it instead of knowing the rule.
+- The owner is the user who started the run. A follow-up belongs to whoever starts it, also when an admin continues
+  the run of someone else: it counts toward the limits of that admin, not of the earlier run's owner. A daily limit per
+  user is planned.
+- The run's events name who cancelled it, continued it or downloaded its snapshot.
+
+The rule is a `Policy` (`platform/internal/authz`), separate from how users log in. The HTTP API and MCP ask it before
+every action. Viewing is not part of it. `OwnerOrAdmin` is the only implementation; another one is set in
+`platform/cmd/terrarium/server.go`.
+
 ## Runs
 
 A run is one request with at most one outcome: a fresh sandbox, one agent process, and the sandbox is
@@ -86,7 +103,7 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 | `succeeded` | The agent submitted a result with this status |
 | `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer with a [follow-up](#follow-ups) |
 | `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning failed, the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
-| `cancelled` | The owner cancelled it before a result was submitted |
+| `cancelled` | The owner or an admin cancelled it before a result was submitted |
 
 **Starting.** `POST /runs` also answers `202` when Temporal is down. The run stays `queued`, and the
 worker starts it within about 30 seconds after Temporal is back. There is no limit on runs at once.
@@ -132,6 +149,7 @@ and returns it with `200`, so a cancel that loses the race against completion is
   // See Follow-ups. Omitted if the run does not continue another one
   "follow_up": {"of": "uuid", "start_clean": false, "branch": "terrarium/<run id>/...", "inherited": "conversation"},
   "follow_ups": ["uuid"],          // the runs that continue this one, oldest first; omitted in lists and if none
+  "allowed_actions": ["cancel", "follow_up", "download_snapshot"], // see Authorization; can be empty
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts
   "ended_at": "RFC3339"            // omitted until it ends
@@ -193,7 +211,7 @@ second check decides, because the agent cannot influence it. It is made for ever
 
 When a run has ended, whatever its outcome, the worker archives the workspace and the agent's transcript
 before it removes the sandbox. The run has its final status by then, and a problem with the snapshot never
-changes it. [Follow-ups](#follow-ups) start from a snapshot; nothing can open or download one yet.
+changes it. [Follow-ups](#follow-ups) start from a snapshot, and it can be downloaded.
 
 | `snapshot.status` | Meaning |
 |---|---|
@@ -212,6 +230,24 @@ changes it. [Follow-ups](#follow-ups) start from a snapshot; nothing can open or
 
 What is in an archive: [sandboxd.md](sandboxd.md#snapshots).
 
+#### Downloading a snapshot
+
+`GET /runs/{id}/snapshot` answers with the archive as an attachment, `terrarium-<run id>.tar.gz`. MCP has no tool for it.
+
+**Do not trust the content: an agent wrote it.** Links in it can point outside the directory you unpack it in, and git
+hooks, project settings and scripts can run commands as soon as you use `git`, an editor or an agent there.
+Unpack it in an empty directory inside a container or VM. It can also contain secrets that were in the workspace.
+
+| Case | Answer |
+|---|---|
+| Neither owner nor admin | `403` |
+| `pending` | `409` |
+| `missing`, `expired`, the run has not ended, or the file is gone from the storage | `404` |
+| The storage does not answer | `503` |
+| The file does not match the checksum recorded when it was saved | The download breaks off before its announced `Content-Length`, which clients report as an error, and an event of the run says why |
+
+Each download is recorded as an event of kind `system` before anything is sent, so also one that breaks off.
+
 ### Follow-ups
 
 `POST /runs/{id}/follow-up` continues a run that has ended, whatever its outcome, in a new run. That one has its
@@ -220,7 +256,7 @@ own sandbox, limits, credentials and result, and its `prompt` is only what the u
 - **Fixed:** harness, repository and preset are those of the earlier run, because neither agent can read the
   other's conversation and the files belong to the repository. The preset's limits are those it has now.
 - **Can change:** `name` and `model`, by default those of the earlier run.
-- **Errors:** `403` for anyone but the owner; `409` if the run has not ended; `400` if the repository is no longer
+- **Errors:** `403` for anyone but the owner and admins; `409` if the run has not ended; `400` if the repository is no longer
   on the operator's list or the preset is gone. `Idempotency-Key` works as for `POST /runs`.
 
 `follow_up.inherited` says what the run started with. It is missing until the sandbox is ready. An event of kind

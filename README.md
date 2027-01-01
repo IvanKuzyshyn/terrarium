@@ -192,7 +192,11 @@ mise run users list
 ```
 
 If an account may be compromised, disable it, enable it and reset the password: a reset alone leaves API
-tokens working. For now an admin can do no more than other users.
+tokens working.
+
+Every user can see every run. Only the user who started a run and admins can cancel it, follow up on it or download its
+snapshot. A follow-up belongs to whoever starts it: an admin who continues someone else's run pays for it from their own
+limits. An admin cannot manage users in the web UI or the API.
 
 **Upgrading from a version without passwords:** `mise run up` ends every login and API token from before. Nobody
 can log in until you run `mise run users add <name>` for them, with `--admin` for yourself; `up` lists the
@@ -208,11 +212,18 @@ Postgres server. `mise run up` creates and upgrades them, also on an existing vo
 another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
 allowed to create databases.
 
+The owner of a run and admins can download its snapshot in the web UI, under **Details**, or from
+`GET /runs/<id>/snapshot`. **Do not trust what is in it:** an agent wrote it, links in it can point outside the directory
+you unpack it in, and git hooks, project settings and scripts can run commands. Unpack it in an empty directory
+inside a container or VM.
+
 Snapshots of ended runs go to `storage`, a local S3-compatible service
 ([VersityGW](https://github.com/versity/versitygw)) without a published port. Each can take up to 1 GiB for 30
-days. If it is down, runs work as usual and only their snapshots are missing. To use Amazon S3 instead, set
+days. If it is down, runs work as usual and only their snapshots are missing. The server reads them for downloads through `storage-read`, a second, read-only
+service on the same files with its own key. To use Amazon S3 instead, set
 `TERRARIUM_SNAPSHOT_ENDPOINT` to an empty value, and `TERRARIUM_SNAPSHOT_BUCKET` and
-`TERRARIUM_SNAPSHOT_REGION`; the credentials then come from the instance's role. Never share a bucket between two
+`TERRARIUM_SNAPSHOT_REGION`; the credentials then come from the instance's role. The server only needs
+`s3:GetObject`; the worker also writes, lists and deletes. Never share a bucket between two
 deployments: each deletes the snapshots it does not know.
 
 ## Try it
@@ -243,7 +254,7 @@ This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and 
 UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
 orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), follow-ups (fallbacks, branches, chains), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
-ownership, idempotency, SSE). It needs Postgres but no Temporal server.
+authorization, snapshot downloads, idempotency, SSE). It needs Postgres but no Temporal server.
 
 ```bash
 mise run test-isolation
