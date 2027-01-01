@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"testing"
@@ -364,4 +365,11 @@ func TestPathAndRequestValidation(t *testing.T) {
 	}
 	_, err := f.client.Command(ctx, "unknown")
 	g.Expect(err).To(MatchError(sandboxclient.ErrNotFound), "unknown command")
+}
+
+func TestReserveThreads(t *testing.T) {
+	g := NewWithT(t)
+	before := pprof.Lookup("threadcreate").Count()
+	reserveThreads(before + 20)
+	g.Expect(pprof.Lookup("threadcreate").Count()).To(BeNumerically(">=", before+20))
 }

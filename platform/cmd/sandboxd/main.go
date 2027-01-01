@@ -12,13 +12,19 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 )
 
-const tokenEnv = "SANDBOXD_TOKEN"
+const (
+	tokenEnv = "SANDBOXD_TOKEN"
+	// Blocking system calls and garbage collection take a thread each; idle, sandboxd uses about 8.
+	reservedThreads = 32
+)
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -39,6 +45,7 @@ func rootCmd() *cobra.Command {
 		PreRun: func(cmd *cobra.Command, _ []string) { cmd.SilenceUsage = true },
 		RunE: func(*cobra.Command, []string) error {
 			hardenProcess()
+			reserveThreads(reservedThreads)
 			if os.Getpid() == 1 {
 				os.Exit(runInit())
 			}
@@ -89,6 +96,27 @@ func serve(addr, home string) error {
 	// Docker sends KILL 10s after TERM by default; leave headroom.
 	s.terminateAll(6 * time.Second)
 	return nil
+}
+
+// reserveThreads starts n threads, which the Go runtime then keeps for reuse. The runtime aborts the
+// process when it cannot create a thread, so without a reserve a command that uses up the sandbox's
+// process limit would take sandboxd, and with it the sandbox, down.
+func reserveThreads(n int) {
+	var started, done sync.WaitGroup
+	started.Add(n)
+	release := make(chan struct{})
+	for range n {
+		done.Go(func() {
+			// A locked goroutine holds its thread while it waits, so each of them gets a new one.
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			started.Done()
+			<-release
+		})
+	}
+	started.Wait()
+	close(release)
+	done.Wait()
 }
 
 // takeToken reads the token and removes it from the environment so child commands never see it.

@@ -10,6 +10,8 @@
   (constant-time compare) → otherwise `401`. Other sandboxes share the network, so the token is
   what stops them from driving this one.
 - Runs as the image's non-root user `agent` (uid 1000), `HOME=/home/agent`.
+- Creates 32 threads at startup and keeps them, in both its init and its server process. Commands that
+  use up the sandbox's process limit would otherwise crash it. They count towards that limit.
 - Command state lives in memory plus log files under `/home/agent/.sandboxd/`. It does not need to
   survive a sandboxd restart (a container restart kills the commands too).
 
@@ -45,7 +47,8 @@ all output (the state is captured after the process's pipes are closed and logs 
 ## How the worker runs it
 
 - `docker create` with: `--read-only`, tmpfs `/tmp`, a per-run volume at `/home/agent`,
-  `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit`, CPU/memory limits, network
+  `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit` (under gVisor 8 times
+  the preset's `pids`, with `--ulimit nproc` at `pids`), CPU/memory limits, network
   `terrarium-sandbox` only, `--add-host` for the gateway's fixed address, name `terrarium-sbx-<run-id>`, labels `terrarium.managed` and
   `terrarium.instance`, env `SANDBOXD_TOKEN` + harness env.
 - Because `/home/agent` is a fresh volume, sandboxd must create `/home/agent/.sandboxd` and
