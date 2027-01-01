@@ -20,7 +20,7 @@ yq = "4.54.1" # mikefarah/yq, same as the sandbox image
 # ---- Run the stack -------------------------------------------------------------------------
 
 [tasks.up]
-description = "Build images, apply migrations and start postgres, server, gateway and web UI"
+description = "Build images, apply migrations and start postgres, Temporal, server, gateway, worker and web UI"
 depends = ["image-agent"]
 run = '''
 set -eu
@@ -32,14 +32,15 @@ $compose up -d --wait postgres
 # Old server code must not act on rows whose meaning a migration changes.
 $compose stop server
 $compose run --rm --build migrate
+$compose run --rm temporal-schema
 # Real credentials go from the keychain into the gateway's compose secrets only.
 TERRARIUM_CLAUDE_OAUTH_TOKEN="$(security find-generic-password -a "$USER" -s terrarium-claude-oauth -w 2>/dev/null || true)" \
 TERRARIUM_GITHUB_TOKEN="$(security find-generic-password -a "$USER" -s terrarium-github -w 2>/dev/null || true)" \
 TERRARIUM_GIT_USER_NAME="$(git config --global user.name || true)" \
 TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
 TERRARIUM_WEB_SECRET="$(cat ~/.terrarium/web.secret)" \
-  $compose up -d --build --wait postgres server gateway web
-echo "Web UI: http://127.0.0.1:3000   API docs: http://127.0.0.1:8080/docs"
+  $compose up -d --build --wait postgres temporal temporal-ui server gateway worker web
+echo "Web UI: http://127.0.0.1:3000   API docs: http://127.0.0.1:8080/docs   Temporal UI: http://127.0.0.1:8233"
 '''
 
 [tasks.down]
@@ -47,12 +48,12 @@ description = "Stop the stack (data is kept)"
 run = "docker compose -f deploy/compose.yaml down"
 
 [tasks.reset]
-description = "Stop the stack and delete the database"
+description = "Stop the stack and delete the databases"
 run = "docker compose -f deploy/compose.yaml down -v"
 
 [tasks.logs]
-description = "Follow server and gateway logs"
-run = "docker compose -f deploy/compose.yaml logs -f server gateway"
+description = "Follow server, gateway and worker logs"
+run = "docker compose -f deploy/compose.yaml logs -f server gateway worker"
 
 [tasks.ps]
 description = "Show the stack's containers"

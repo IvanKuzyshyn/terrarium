@@ -47,6 +47,13 @@ type Gateway struct {
 	PricingFile string `env:"TERRARIUM_PRICING_FILE" envDefault:"/etc/terrarium/pricing.yaml"`
 }
 
+type Worker struct {
+	// Serves /healthz only.
+	Addr string `env:"TERRARIUM_WORKER_ADDR" envDefault:":8080"`
+	// host:port of the Temporal frontend.
+	TemporalAddress string `env:"TERRARIUM_TEMPORAL_ADDRESS" envDefault:"temporal:7233"`
+}
+
 type Migrate struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
 }

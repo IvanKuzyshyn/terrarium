@@ -35,6 +35,14 @@ jobs:
           tools: go
       - run: make -C platform build vet test
 
+  # The Go tests use no Temporal server. The worker is healthy only once it has run a workflow.
+  temporal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose -f deploy/compose.yaml run --rm temporal-schema
+      - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui worker
+
   web:
     runs-on: ubuntu-latest
     defaults:
