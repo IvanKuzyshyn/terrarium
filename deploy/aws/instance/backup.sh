@@ -18,7 +18,8 @@ fi
 # A copy of the files, not a dump: it has Terrarium's and Temporal's databases at the same moment.
 # Uploaded only when it is complete. The unit's PrivateTmp removes the file, also after an interruption.
 file="$(mktemp /var/tmp/backup.XXXXXX)"
-"${postgres[@]}" pg_basebackup -U terrarium -D - --format=tar --wal-method=fetch --gzip > "$file"
+# `fast` writes at most 128 MB at once (shared_buffers); the default would spread that over minutes.
+"${postgres[@]}" pg_basebackup -U terrarium -D - --checkpoint=fast --format=tar --wal-method=fetch --gzip > "$file"
 # The last file that Postgres sends. tar also checks the compressed data up to its end.
 tar -tzf "$file" ./global/pg_control > /dev/null
 aws s3 cp --only-show-errors "$file" "s3://$TERRARIUM_BACKUP_BUCKET/postgres.tar.gz"
