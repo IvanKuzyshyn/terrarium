@@ -94,7 +94,7 @@ func TestContainerEnvHasNoRealSecrets(t *testing.T) {
 	g := NewWithT(t)
 	env := ContainerEnv("sid", run.Spec{Harness: run.HarnessClaude}, Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}, strings.Repeat("a", 64))
 	g.Expect(env["ANTHROPIC_AUTH_TOKEN"]).To(HavePrefix("terrarium-"))
-	g.Expect(env).To(HaveKeyWithValue("NO_PROXY", "gateway"))
+	g.Expect(env).To(HaveKeyWithValue("NO_PROXY", "gateway,localhost,127.0.0.1"))
 	g.Expect(env).NotTo(HaveKey("OPENAI_API_KEY"), "placeholder for the other harness")
 }
 
