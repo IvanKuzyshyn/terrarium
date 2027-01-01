@@ -22,4 +22,4 @@ if ! echo "$checksum  $mise" | sha256sum --check --status 2> /dev/null; then
   mv "$mise.new" "$mise"
 fi
 mise trust --quiet
-mise settings task_run_auto_install=false
+mise settings task.run_auto_install=false

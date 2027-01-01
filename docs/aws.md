@@ -35,7 +35,7 @@ US dollars per month in `eu-north-1`, without tax and model usage:
 You need an AWS account with a login that may create networks, instances, roles, buckets and parameters, the
 [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) version 2 with its
 [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html),
-and Terraform and jq, which `mise install` provides.
+and Terraform, which `mise install` provides.
 
 **1. Store the keys.** They go from your terminal to Parameter Store, encrypted, and never through Terraform. Only
 the Anthropic key is needed for a start; see the [README](../README.md#prerequisites) for what each enables.
@@ -44,9 +44,8 @@ the Anthropic key is needed for a start; see the [README](../README.md#prerequis
 export AWS_REGION=eu-north-1
 put_key() {
   printf '%s: ' "$1"; read -rs value; echo
-  printf '%s' "$value" | jq -Rs --arg name "/terrarium/$1" \
-    '{Name: $name, Value: ., Type: "SecureString", Overwrite: true}' |
-    aws ssm put-parameter --cli-input-json file:///dev/stdin
+  printf '%s' "$value" | aws ssm put-parameter --name "/terrarium/$1" --type SecureString --overwrite \
+    --value file:///dev/stdin
   unset value
 }
 put_key anthropic-api-key
