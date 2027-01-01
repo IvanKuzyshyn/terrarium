@@ -1,0 +1,41 @@
+# Linux VM with Docker and gVisor for macOS. `mise run vm-create` creates it, `mise run vm-delete`
+# removes it. Changes here apply only to a new VM.
+minimumLimaVersion: 2.3.0
+
+base: template:_images/ubuntu-lts
+
+cpus: 4
+memory: 8GiB
+# The most it can grow to; the file on the Mac takes only what is used.
+disk: 40GiB
+
+# No files of the Mac are shared: an escape from a sandbox must not find the home directory.
+mounts: []
+
+# Docker brings its own.
+containerd: { system: false, user: false }
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      command -v dockerd >/dev/null && exit 0
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y docker.io gpg
+  - mode: system
+    file: install-gvisor.sh
+
+# Lima reports a VM as started even if a script above failed.
+probes:
+  - description: Docker with gVisor
+    script: |
+      #!/bin/sh
+      timeout 60 sh -c 'until sudo docker info | grep -q "Runtimes:.* runsc"; do sleep 2; done'
+    hint: See /var/log/cloud-init-output.log in the VM
+
+# Lima forwards the published ports to the Mac's 127.0.0.1 by itself.
+portForwards:
+  - guestSocket: /var/run/docker.sock
+    hostSocket: "{{.Dir}}/sock/docker.sock"
