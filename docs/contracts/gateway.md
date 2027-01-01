@@ -55,17 +55,55 @@ the macOS keychain through a compose secret.
   body is dropped because OpenAI's quotes part of the key.
 - Both are `400` because the harnesses retry `503` for up to minutes before showing the message.
 
-**Token budget:** before forwarding inference, if `TokensUsed >= TokenBudget` → `429`
-`{"error":"run token budget exhausted"}` and egress event `denied` reason `budget`. While
-streaming the response through, parse usage and call `store.AddUsage` once per response:
-- Claude SSE: `message_start.message.usage` (`input_tokens` + `cache_creation_input_tokens`) and
-  the final `message_delta.usage.output_tokens`; non-streaming JSON: top-level `usage`.
+**Accepted requests:** all inference routes read the JSON body (at most 10 MB) and forward it
+unchanged only if its usage report will cover its whole cost and all its tools run in the sandbox.
+Otherwise → `400` naming the problem, and egress event `denied` reason `request` or `model`. The rules
+list what may pass (`internal/gateway/request.go`), so new vendor features are refused until added:
+- Only known top-level fields. Refused, for example: `mcp_servers`, `container`, `fallbacks`, `thread`
+  and `inference_geo` (Anthropic); `background`, `prompt`, `conversation` and `prompt_cache_options`
+  (OpenAI). Duplicate field names are refused, so the vendor cannot read another value than the gateway.
+- Tools: custom tools and the tools Anthropic defines but the client runs (`bash_*`, `text_editor_*`,
+  `memory_*`, `computer_*`, `browser_toolset_*`, `wait_*`); for OpenAI `function`, `custom`,
+  `local_shell`, `apply_patch`, `tool_search` with `execution: client`, and `namespace` of these. Tools
+  declared inside messages or input items follow the same rule, and only known block and item types pass.
+- Standard price only: `service_tier` is absent, `standard_only` (Anthropic) or `default` (OpenAI), and
+  `speed` is absent or `standard`. No server-side compaction at Anthropic, which the usage totals leave
+  out, and no explicit OpenAI cache breakpoints, which can ask for 12-hour writes.
+- The model has a price in `pricing.yaml`: its exact name, optionally followed by a release date.
+  `count_tokens` is free and skips this check.
+
+After an update of Claude Code or Codex, check that a run still works.
+
+**Spending limits:** before forwarding inference, if the run has reached `limits.cost_usd` or
+`limits.token_budget` → `429` `{"error":"run cost limit of $2.00 reached"}` or
+`{"error":"run token budget exhausted"}`, and egress event `denied` reason `budget`. Runs created before
+the cost limit existed have none and get no model requests. The worker then stops the agent and the run
+fails with the same reason.
+
+What a request costs is known only when its response ends, so requests in flight go over the limit. A run
+has at most 4 model requests in flight (`maxParallelRequests`); others wait and then see what was spent.
+The overshoot is therefore less than the cost of 4 requests. An agent that works sequentially goes over by
+at most one request, usually cents. The theoretical maximum is 4 requests that each write a 1M-token
+prompt to the 1-hour cache and get 128K output tokens: about $42 with Claude Opus 5.6, or $106 with the
+most expensive priced model, Claude Fable 5.1.
+
+A response the client abandons is read to its end, for at most an hour, because only the end reports the
+usage. This can cost more than letting the vendor stop, but it is exact: the only safe upper bound is
+the full 128K output tokens, which with Claude Opus 5.6 is more than the default limit. The request keeps
+its slot until then. If a response breaks off without final usage, the run is charged what was reported,
+or else the input estimated from the request size, and
+`cost_complete` becomes false. If usage cannot be stored, the gateway retries every second and the request
+keeps its slot, so at most 4 responses are unrecorded before the run stops spending. Restarting the gateway
+loses the usage of requests in flight.
+
+While streaming the response through, parse usage and call `store.AddUsage` once per response:
+- Claude SSE: `message_start.message.usage` (`input_tokens` + `cache_creation_input_tokens`, of which
+  `cache_creation.ephemeral_1h_input_tokens` has its own price) and the final `message_delta.usage.output_tokens`; non-streaming JSON: top-level `usage`.
 - Codex SSE: the `response.usage` of the final event (`response.completed`, `.incomplete` or
   `.failed`); non-streaming JSON: top-level `usage`. `input_tokens` includes
   `input_tokens_details.cached_tokens` and `.cache_write_tokens`, so both are subtracted from it.
 Count = uncached input + cache writes + output. The same numbers and `pricing.yaml` give the cost
-estimate. Not counted: server-side tools billed per call, and what a vendor bills for a response the
-client abandons (for Claude the output, for Codex everything). Usage parsing must never block or alter the stream.
+estimate. Usage parsing must never block or alter the stream.
 
 **Injection guard:** on priced routes (`/anthropic/v1/messages`, `/openai/responses`), when
 `spec.guard` is `monitor` or `block`, scan the tool output that is new in this request: Claude's
