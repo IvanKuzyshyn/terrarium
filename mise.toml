@@ -160,6 +160,8 @@ run = [
   "terraform fmt -check -recursive",
   "terraform init -backend=false -input=false -lockfile=readonly",
   "terraform validate",
+  # `terraform test` cannot see this.
+  "grep -q 'prevent_destroy = true' data.tf",
   "terraform test",
 ]
 

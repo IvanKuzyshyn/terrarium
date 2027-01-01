@@ -7,8 +7,13 @@ mock_provider "aws" {
   mock_data "aws_ami" {
     defaults = { id = "ami-11111111111111111" }
   }
-  mock_resource "aws_s3_bucket" {
-    defaults = { arn = "arn:aws:s3:::snapshots" }
+  override_resource {
+    target = aws_s3_bucket.snapshots
+    values = { arn = "arn:aws:s3:::snapshots" }
+  }
+  override_resource {
+    target = aws_s3_bucket.backups
+    values = { arn = "arn:aws:s3:::backups" }
   }
   override_resource {
     target = aws_iam_role.instance
@@ -45,29 +50,53 @@ run "deploy" {
     error_message = "Containers must not get the instance's credentials."
   }
   assert {
-    condition     = aws_instance.terrarium.root_block_device[0].encrypted
-    error_message = "The disk must be encrypted."
-  }
-  assert {
-    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.snapshots.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
-    error_message = "The bucket must be encrypted."
+    condition     = aws_instance.terrarium.root_block_device[0].encrypted && aws_ebs_volume.data.encrypted
+    error_message = "The disks must be encrypted."
   }
   assert {
     condition = alltrue([
-      aws_s3_bucket_public_access_block.snapshots.block_public_acls,
-      aws_s3_bucket_public_access_block.snapshots.block_public_policy,
-      aws_s3_bucket_public_access_block.snapshots.ignore_public_acls,
-      aws_s3_bucket_public_access_block.snapshots.restrict_public_buckets,
+      for encryption in [
+        aws_s3_bucket_server_side_encryption_configuration.snapshots,
+        aws_s3_bucket_server_side_encryption_configuration.backups,
+      ] : one(one(encryption.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
     ])
-    error_message = "The bucket must not become public."
+    error_message = "The buckets must be encrypted."
+  }
+  assert {
+    condition = alltrue([
+      for block in [aws_s3_bucket_public_access_block.snapshots, aws_s3_bucket_public_access_block.backups] :
+      block.block_public_acls && block.block_public_policy && block.ignore_public_acls && block.restrict_public_buckets
+    ])
+    error_message = "The buckets must not become public."
   }
   assert {
     condition     = aws_s3_bucket_lifecycle_configuration.snapshots.rule[0].expiration[0].days > 30
     error_message = "The bucket must not delete snapshots before Terrarium does."
   }
   assert {
-    condition     = aws_instance.terrarium.disable_api_termination && !aws_s3_bucket.snapshots.force_destroy
+    condition     = aws_instance.terrarium.disable_api_termination && !aws_s3_bucket.snapshots.force_destroy && !aws_s3_bucket.backups.force_destroy
     error_message = "Data must be protected by default."
+  }
+  assert {
+    condition = (
+      aws_volume_attachment.data.volume_id == aws_ebs_volume.data.id &&
+      aws_volume_attachment.data.instance_id == aws_instance.terrarium.id &&
+      aws_volume_attachment.data.stop_instance_before_detaching &&
+      strcontains(aws_ssm_parameter.settings.value, "TERRARIUM_DATA_VOLUME='${aws_ebs_volume.data.id}'")
+    )
+    error_message = "The instance must have the data volume, know which one it is, and stop before it is detached."
+  }
+  assert {
+    condition     = aws_s3_bucket_versioning.backups.versioning_configuration[0].status == "Enabled"
+    error_message = "A new backup must not replace the ones before it."
+  }
+  assert {
+    condition = (
+      aws_s3_bucket_lifecycle_configuration.backups.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30 &&
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule) == 1 &&
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule[0].expiration) == 0
+    )
+    error_message = "The newest backup must never expire."
   }
 
   # Written out in full, so that no permission is added unnoticed.
@@ -93,6 +122,11 @@ run "deploy" {
         Effect   = "Allow"
         Action   = "sts:AssumeRole"
         Resource = ["arn:aws:iam::123456789012:role/server", "arn:aws:iam::123456789012:role/worker"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "arn:aws:s3:::backups/postgres.tar.gz"
       },
     ]
     error_message = "The instance's role has other permissions than expected."
@@ -140,12 +174,41 @@ run "upgrade_keeps_the_instance" {
   }
 }
 
+# What docs/aws.md says about replacing the instance on purpose.
+run "replacement_keeps_the_volume" {
+  plan_options {
+    replace = [aws_instance.terrarium]
+  }
+  variables {
+    revision = "2222222222222222222222222222222222222222"
+  }
+  override_data {
+    target = data.aws_ami.ubuntu
+    values = { id = "ami-22222222222222222" }
+  }
+  assert {
+    condition     = aws_instance.terrarium.id != run.deploy.instance_id && aws_volume_attachment.data.instance_id == aws_instance.terrarium.id
+    error_message = "The new instance must get the volume."
+  }
+  assert {
+    condition     = aws_ebs_volume.data.id == run.deploy.data_volume_id
+    error_message = "The volume must stay."
+  }
+  assert {
+    condition = (
+      aws_instance.terrarium.ami == "ami-22222222222222222" &&
+      strcontains(aws_instance.terrarium.user_data, "2222222222222222222222222222222222222222")
+    )
+    error_message = "A new instance must start with the current image and revision."
+  }
+}
+
 run "protection_can_be_switched_off" {
   variables {
     deletion_protection = false
   }
   assert {
-    condition     = !aws_instance.terrarium.disable_api_termination && aws_s3_bucket.snapshots.force_destroy
+    condition     = !aws_instance.terrarium.disable_api_termination && aws_s3_bucket.snapshots.force_destroy && aws_s3_bucket.backups.force_destroy
     error_message = "Without protection, destroy must be able to remove everything."
   }
 }

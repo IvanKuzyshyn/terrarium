@@ -37,8 +37,8 @@ resource "aws_instance" "terrarium" {
   tags = { Name = "terrarium" }
 
   lifecycle {
-    # Both change with time and matter only to a new instance. A new image would replace this one, with its
-    # data, and new user data would stop it for nothing.
+    # Both change with time and matter only to a new instance. A new image would replace this one and
+    # end its runs, and new user data would stop it for nothing.
     ignore_changes = [ami, user_data]
   }
 
@@ -62,6 +62,8 @@ resource "aws_ssm_parameter" "settings" {
     TERRARIUM_SNAPSHOT_ENDPOINT = "" # Amazon S3
     TERRARIUM_WORKER_ROLE       = aws_iam_role.snapshots["worker"].arn
     TERRARIUM_SERVER_ROLE       = aws_iam_role.snapshots["server"].arn
+    TERRARIUM_DATA_VOLUME       = aws_ebs_volume.data.id
+    TERRARIUM_BACKUP_BUCKET     = aws_s3_bucket.backups.bucket
     TERRARIUM_COMPOSE_OVERRIDE  = "deploy/aws/instance/compose.yaml"
   }) : "${name}='${value}'"])
 }

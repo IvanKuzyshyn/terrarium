@@ -47,6 +47,12 @@ resource "aws_iam_role_policy" "instance" {
         Action   = "sts:AssumeRole"
         Resource = [for role in aws_iam_role.snapshots : role.arn]
       },
+      {
+        # Writing only: whoever takes over the instance can neither delete backups nor read older ones.
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${aws_s3_bucket.backups.arn}/postgres.tar.gz"
+      },
     ]
   })
 }

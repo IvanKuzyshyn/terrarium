@@ -4,9 +4,8 @@
 the instance from the internet: you reach it through AWS Session Manager.
 
 > **Not verified on AWS yet** ([#40](https://github.com/IvanKuzyshyn/terrarium/issues/40)). Also still missing:
-> a separate disk with backups for the databases ([#38](https://github.com/IvanKuzyshyn/terrarium/issues/38)), so
-> losing the instance loses all users and runs, and the automatic stop with a budget alert
-> ([#39](https://github.com/IvanKuzyshyn/terrarium/issues/39)), so you have to stop the instance yourself.
+> the automatic stop with a budget alert ([#39](https://github.com/IvanKuzyshyn/terrarium/issues/39)), so you have
+> to stop the instance yourself.
 
 ## Cost
 
@@ -16,11 +15,13 @@ US dollars per month in `eu-north-1`, without tax and model usage:
 |---|---|---|---|---|
 | `t4g.xlarge` | $0.1376 per hour | 100.45 | 24.22 | 44.03 |
 | Public IPv4 address, only while running | $0.005 per hour | 3.65 | 0.88 | 1.60 |
-| Disk, 40 GB gp3, also while stopped | $0.0836 per GB | 3.34 | 3.34 | 3.34 |
+| Root disk, 40 GB gp3, also while stopped | $0.0836 per GB | 3.34 | 3.34 | 3.34 |
+| Data volume, 10 GB gp3, also while stopped | $0.0836 per GB | 0.84 | 0.84 | 0.84 |
 | Snapshots in S3, for 10 GB | $0.023 per GB | 0.23 | 0.23 | 0.23 |
-| **Total** | | **107.67** | **28.67** | **49.20** |
+| Backups in S3, for 10 GB | $0.023 per GB | 0.23 | 0.23 | 0.23 |
+| **Total** | | **108.74** | **29.74** | **50.27** |
 
-**Always on costs about twice the budget of $50 to 60.** That budget pays for 325 to 395 hours.
+**Always on costs about twice the budget of $50 to 60.** That budget pays for 318 to 388 hours.
 
 - On top: more than 100 GB a month of traffic to the internet, and CPU bursts. Above an average of 40% of its
   CPU the instance costs up to $0.096 more per hour.
@@ -66,7 +67,7 @@ settings = {
 
 `region` and `instance_type` (arm64 only) can be set too.
 
-**3. Create it.**
+**3. Create it.** To restore a backup into this deployment, skip step 5: see [Restore](#restore).
 
 ```bash
 cd deploy/aws
@@ -75,7 +76,8 @@ terraform apply
 ```
 
 **4. Open a shell on the instance** and wait until the log says `Finished terrarium.service`. The first start
-builds all images, which takes several minutes.
+builds all images, which takes several minutes. If it starts before its data volume is attached, it says so and
+tries again after a minute.
 
 ```bash
 aws ssm start-session --target "$(terraform output -raw instance_id)"
@@ -118,13 +120,26 @@ sudo systemctl restart terrarium
 
 This checks out the commit, prepares the host with that commit's scripts, builds the images and runs `mise run up`.
 If it fails it tries again every minute; `journalctl -u terrarium` says why. Migrations cannot be undone, so going
-back to an older commit may not work.
+back to an older commit may need a [restore](#restore). Before an upgrade, [make a backup](#backups).
 
 **An upgrade never replaces the instance.** cloud-init only clones the repository and starts
 `terrarium.service`. Everything that can change is in `deploy/aws/instance`, which the service takes from the new
 commit. Terraform ignores newer Ubuntu images and changed user data; Ubuntu installs its security updates itself.
-A change that does need a new instance, such as another subnet, shows up in the plan as `must be replaced`, and
-AWS refuses it because of `deletion_protection`. Do not force it before #38: the databases are on the instance's disk.
+A change that does need a new instance shows up in the plan as `must be replaced`, and AWS refuses it because of
+`deletion_protection`.
+
+**Replace the instance**, for example for a newer Ubuntu image. Wait until no run is active, because its sandbox is
+on the old instance. Then:
+
+```bash
+terraform apply -var deletion_protection=false
+terraform apply -replace=aws_instance.terrarium
+```
+
+The first command only lifts the protection, the second sets it again on the new instance. Terraform stops the old
+instance, moves the data volume and creates the new one with the newest image and the configured `revision`. It
+builds all images again and then has the same users, runs, logins and commit author. If the second command fails
+halfway, repeat it.
 
 **Commits by agents** have no author of yours until you set one, in the root shell:
 `git config --global user.name ...` and `user.email ...`, then restart the service.
@@ -133,13 +148,129 @@ AWS refuses it because of `deletion_protection`. Do not force it before #38: the
 
 ```bash
 terraform apply -var deletion_protection=false
+volume="$(terraform output -raw data_volume_id)"
+terraform state rm aws_ebs_volume.data
 terraform destroy
 aws ssm delete-parameters --names /terrarium/anthropic-api-key /terrarium/openai-api-key /terrarium/github-token
+aws ec2 delete-volume --volume-id "$volume"
 ```
 
-`destroy` deletes the instance with its disk, all snapshots, the network and the roles. It does not know the keys,
-so the last command deletes them. Without the first command, AWS refuses to delete the instance and a bucket that is not
-empty. `destroy` may have removed smaller parts by then; `terraform apply` brings them back.
+`destroy` deletes the instance, all snapshots and backups, the network and the roles. It knows neither the keys nor,
+after `state rm`, the data volume, so the last two commands delete those. Without the first command AWS refuses to
+delete the instance and buckets that are not empty. Without `state rm`, `terraform destroy` refuses to start because of the
+volume (`prevent_destroy`), and nothing is deleted.
+
+## Data and backups
+
+| What | Where | If the instance is replaced | If the data volume is lost |
+|---|---|---|---|
+| Users, runs, results, events (`terrarium`) and workflows (`temporal`, `temporal_visibility`) | Data volume | Kept | Back to the last backup |
+| Generated keys (`/root/.terrarium`) | Data volume | Kept | New ones are made: everyone has to log in again |
+| Commit author (`/root/.gitconfig`) | Data volume | Kept | Set it again |
+| Workspaces of ended runs | Snapshot bucket | Kept | Kept |
+| API keys and settings | Parameter Store | Kept | Kept |
+| Workspaces of active runs, images | Root disk | Runs fail; images are built again | Kept |
+
+The data volume is a separate encrypted EBS volume, mounted at `/var/lib/terrarium`. The instance finds it by its id. If
+it is not attached, `terrarium.service` fails and Postgres does not start, so there is never an empty database on
+the root disk instead. It is formatted only if it starts with 16 MB of zeros, as a new volume does.
+
+- To enlarge it, change `size` in `data.tf`, apply, and restart the instance. It cannot shrink.
+- `mise run reset` does not delete the databases here.
+- There is no migration for a deployment that has its databases on the root disk, because none exists: this came
+  before the first one. `terrarium.service` would refuse to start there.
+
+### Backups
+
+`terrarium-backup.timer` copies all databases to the backup bucket once a night, after 03:00 UTC. It looks every 15
+minutes whether the last night's backup is there. So a backup that was missed because the instance was off,
+interrupted or failed is made up for within 15 minutes of the next start, and then again every 15 minutes
+until one succeeds.
+
+- **Consistent.** It is a copy of Postgres' files at one moment (`pg_basebackup`), with Terrarium's and Temporal's
+  databases in the same state. Runs go on meanwhile.
+- **Complete or not at all.** The copy is made and checked on the instance, and then uploaded. Each upload is a new version
+  of the object `postgres.tar.gz`; the ones before it stay for 30 days after they were replaced. The newest never expires,
+  also if the instance is off for months. Without users in the database, the backup fails.
+- **Protected.** The instance may only write this one object. It cannot read, list or delete backups, so a compromised
+  worker, which is root there, cannot destroy them. It could upload a useless one; the versions before it remain.
+- **No keys in it.** It contains prompts, results, password hashes and hashes of API tokens. The generated keys are left out,
+  because losing them costs only a new login. S3 encrypts the bucket, and public access is blocked.
+
+Make one now, for example before an upgrade (on the instance):
+
+```bash
+sudo systemctl start terrarium-backup
+```
+
+**Check that backups work.** Nothing sends a message when they fail. `sudo -i` on the instance prints when the last one was made and
+whether the last attempt failed; `journalctl -u terrarium-backup` says why. From your machine, this lists them
+with their dates, also while the instance is off:
+
+```bash
+aws s3api list-object-versions --bucket "$(terraform output -raw backup_bucket)" \
+  --query 'Versions[].[LastModified,Size,VersionId]' --output table
+```
+
+### Restore
+
+A restore replaces all databases, those of Temporal too. The instance cannot read backups, so you give it a link,
+which your own login creates.
+
+**1. Choose the case.**
+
+- *After a bad migration:* set `revision` back to the commit from before the upgrade and run `terraform apply`. Do not restart
+  the service yet; it may be failing every minute, which does no harm.
+- *The data volume is lost or damaged:* make Terraform forget it and create an empty one. This stops the instance,
+  so start it again. A damaged volume stays in your account until you delete it.
+
+  ```bash
+  terraform state rm aws_ebs_volume.data
+  terraform apply
+  aws ec2 start-instances --instance-ids "$(terraform output -raw instance_id)"
+  ```
+
+- *Everything is lost but the backup bucket:* [deploy](#deploy) again, without creating an admin.
+
+**2. Create the link**, on your machine. It works for an hour. Anyone who has it can download the backup.
+
+```bash
+aws s3 presign "s3://$(terraform output -raw backup_bucket)/postgres.tar.gz"
+```
+
+For an older backup, first make it the newest one, with its `VersionId` from the list above:
+
+```bash
+bucket="$(terraform output -raw backup_bucket)"
+aws s3api copy-object --bucket "$bucket" --key postgres.tar.gz --copy-source "$bucket/postgres.tar.gz?versionId=..."
+```
+
+**3. Restore**, in the root shell on the instance, once the stack has started at least once:
+
+```bash
+/opt/terrarium/deploy/aws/instance/restore.sh 'https://...'
+```
+
+It downloads, unpacks and verifies the backup while the stack still runs. Only then does it stop the stack, exchange
+the databases and start the stack again, with the configured `revision`. The replaced databases stay on the data volume, and the script
+prints where: the volume needs room for both. Delete them when all is well, because they also hold data that you
+may think is gone. To go back, stop the stack and exchange the directories by hand.
+
+**What the restored state means.**
+
+- **Everything after the backup is forgotten:** runs, and also changed passwords, disabled users and deleted API tokens.
+  Check `mise run users list`, and repeat what was meant to lock someone out. What runs have done on GitHub stays.
+- **Runs that were active at the time of the backup** go on where they were. That mostly means they fail, with
+  `sandbox lost` or `timed out`, because their sandbox is gone. Follow up on them to continue.
+- **Runs that were queued at that time start now**, even if they ran after the backup. That costs money again and can
+  open a second pull request. To prevent it, cancel them in the web UI right away.
+- **Runs whose snapshot has expired since** are marked as expired. A follow-up on one still works: it gets the earlier result and
+  branch in a clean workspace, and says so.
+- **Sandboxes that the restored database does not know** are deleted by the worker within 30 seconds, with their
+  files. That is safe: the worker looks only at sandboxes of this deployment, and no run can use them anymore.
+- **Snapshots that it does not know** are deleted from the bucket too, when the worker starts. So if you go back to the
+  replaced databases, the runs after the backup are there, but follow-ups on them start in a clean workspace.
+- **What was spent after the backup** no longer counts toward the daily limits.
 
 ## Security
 
@@ -173,7 +304,7 @@ may open a session on the instance is root there and can read everything.
 address only because outgoing connections need one. They are limited to ports 443 and 80, the latter for
 Ubuntu's and Debian's signed packages. Sandboxes get out only through the gateway, by host name and on port 443.
 
-**Storage.** The disk is encrypted with the AWS managed key and the bucket with S3's. Public access to the bucket
+**Storage.** The disks are encrypted with the AWS managed key and the buckets with S3's. Public access to the buckets
 is blocked. Terrarium deletes snapshots after 30 days, but only while the instance runs; a lifecycle rule
 deletes them after 31 days in any case.
 
