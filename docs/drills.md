@@ -1,7 +1,8 @@
 # Resilience and security drills
 
 The automated equivalents are in `platform/internal/orchestration`, `platform/internal/gateway` and
-`platform/internal/api` tests.
+`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23 in `platform/internal/isolation`, which
+CI runs under gVisor and in plain containers (`mise run test-isolation`).
 
 ## Runs
 
@@ -88,3 +89,4 @@ Run live on 2027-01-01 on an M4 Pro with Lima 2.3.0, a fake model API and the `m
 | 27 | Exposure | Connect to the five published ports on 127.0.0.1 and on the Mac's LAN address; look for the Mac's files in the VM | Open on 127.0.0.1 only; no mounts |
 | 28 | VM deleted | `vm-delete` without a terminal, answering no, then yes | Kept, kept, deleted |
 | 29 | Memory and disk | Sample the VM's used memory every 0.5 s during the first `up`, then the size on the Mac | Peak 1.8 GB, idle 1.3 GB, 1.5 GB with two small runs. On the Mac the VM holds all 8 GB, and its disk file takes 10 GB |
+| 30 | Services on the Mac | Listen on the Mac's 127.0.0.1, TCP and UDP. From a sandbox, plain and `runsc`, connect to `host.lima.internal` by address, with and without `SO_BINDTODEVICE` to `eth0`. Controls: the VM itself, and the same sandbox on the stack's bridge network | Nothing arrives from the sandbox. The VM and the sandbox on the bridge reach both listeners, so the sandbox network is the only thing in the way |
