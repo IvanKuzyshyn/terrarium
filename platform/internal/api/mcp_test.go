@@ -198,7 +198,7 @@ func TestMCPCancelIsForTheOwner(t *testing.T) {
 
 	bobs := e.mcp(t, bob)
 	_, toolErr := call(t, bobs, "cancel_run", args)
-	g.Expect(toolErr).To(ContainSubstring("only alice"))
+	g.Expect(toolErr).To(ContainSubstring("only the run's owner (alice) or an admin"))
 	g.Expect(e.workflows.take()).To(BeEmpty())
 	got, _ := call(t, bobs, "get_run", args)
 	g.Expect(got).To(And(HaveKeyWithValue("owner", "alice"), HaveKeyWithValue("cancel_requested", false)))

@@ -20,6 +20,7 @@ import (
 
 	"terrarium/internal/api"
 	"terrarium/internal/auth"
+	"terrarium/internal/authz"
 	"terrarium/internal/catalog"
 	"terrarium/internal/credentials"
 	"terrarium/internal/run"
@@ -32,6 +33,7 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 const (
 	alice = "alice-token"
 	bob   = "bob-token"
+	root  = "root-token" // an admin
 )
 
 // someHash is of a password nobody knows; one is enough, because hashing is slow.
@@ -47,6 +49,7 @@ type env struct {
 	st        *store.Store
 	srv       *httptest.Server
 	workflows *fakeWorkflows
+	bucket    *testutil.Bucket
 }
 
 // fakeWorkflows records the calls it gets, e.g. "start <run id>", and fails them with err.
@@ -82,8 +85,8 @@ func newEnv(t *testing.T, eventPoll time.Duration) env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, token := range map[string]string{"alice": alice, "bob": bob} {
-		if err := st.AddUser(context.Background(), name, someHash(), false); err != nil {
+	for name, token := range map[string]string{"alice": alice, "bob": bob, "root": root} {
+		if err := st.AddUser(context.Background(), name, someHash(), name == "root"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.CreateAPIToken(context.Background(), name, "test", credentials.Hash(token), nil); err != nil {
@@ -94,12 +97,14 @@ func newEnv(t *testing.T, eventPoll time.Duration) env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflows := &fakeWorkflows{}
+	workflows, bucket := &fakeWorkflows{}, &testutil.Bucket{}
 	s := &api.Server{
 		Store:       st,
 		Catalog:     cat,
 		Providers:   map[string]auth.Provider{"password": passwords, "code": codeProvider{st}},
 		Passwords:   passwords,
+		Policy:      authz.OwnerOrAdmin{},
+		Snapshots:   bucket,
 		LoginHosts:  []string{"localhost"},
 		Workflows:   workflows,
 		Log:         testutil.Logger(),
@@ -109,7 +114,7 @@ func newEnv(t *testing.T, eventPoll time.Duration) env {
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return env{st: st, srv: srv, workflows: workflows}
+	return env{st: st, srv: srv, workflows: workflows, bucket: bucket}
 }
 
 func (e env) do(t *testing.T, method, path, token string, body any) (int, map[string]any) {

@@ -12,6 +12,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"terrarium/internal/api"
+	"terrarium/internal/authz"
 	"terrarium/internal/catalog"
 	"terrarium/internal/run"
 	"terrarium/internal/store"
@@ -80,7 +81,7 @@ func TestFollowUpRefused(t *testing.T) {
 		code  int
 		says  string
 	}{
-		"someone else's":    {ended.String(), bob, prompt, http.StatusForbidden, "only alice, who started this run, can follow up on it"},
+		"someone else's":    {ended.String(), bob, prompt, http.StatusForbidden, "only the run's owner (alice) or an admin can follow up on it"},
 		"not ended":         {queued.String(), alice, prompt, http.StatusConflict, "has not ended"},
 		"unknown":           {uuid.NewString(), alice, prompt, http.StatusNotFound, "run not found"},
 		"no prompt":         {ended.String(), alice, map[string]any{"prompt": " "}, http.StatusBadRequest, "prompt is required"},
@@ -102,7 +103,7 @@ func TestFollowUpRefused(t *testing.T) {
 	g := NewWithT(t)
 	cat, err := catalog.Load(filepath.Join("..", "..", "config", "presets.yaml"))
 	g.Expect(err).NotTo(HaveOccurred())
-	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Repos: run.Repos{"octo/other"}, Log: testutil.Logger()}).Handler())
+	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, Repos: run.Repos{"octo/other"}, Log: testutil.Logger()}).Handler())
 	t.Cleanup(srv.Close)
 	e.srv = srv
 	code, body := e.do(t, http.MethodPost, "/runs/"+ended.String()+"/follow-up", alice, prompt)
@@ -135,5 +136,5 @@ func TestMCPFollowUp(t *testing.T) {
 	g.Expect(toolErr).To(ContainSubstring("Idempotency-Key must be"))
 	delete(args, "idempotency_key")
 	_, toolErr = call(t, e.mcp(t, bob), "follow_up_run", args)
-	g.Expect(toolErr).To(ContainSubstring("only alice"))
+	g.Expect(toolErr).To(ContainSubstring("only the run's owner (alice) or an admin"))
 }

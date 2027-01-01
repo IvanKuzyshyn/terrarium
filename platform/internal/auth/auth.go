@@ -1,5 +1,5 @@
 // Package auth verifies who a user is. Each way to log in is a Provider; sessions, API tokens and
-// what a user may do are the same for all of them and live elsewhere.
+// what a user may do (internal/authz) are the same for all of them and live elsewhere.
 package auth
 
 import (

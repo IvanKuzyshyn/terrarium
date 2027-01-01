@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"terrarium/internal/auth"
+	"terrarium/internal/authz"
 	"terrarium/internal/catalog"
 	"terrarium/internal/run"
 	"terrarium/internal/store"
@@ -33,9 +35,15 @@ type Server struct {
 	// Providers are the ways to log in, by the name in POST /login/<name>.
 	Providers map[string]auth.Provider
 	Passwords *auth.Password
+	// Policy decides what users may do with runs, for the HTTP API and MCP alike.
+	Policy    authz.Policy
 	Workflows interface {
 		Start(ctx context.Context, runID uuid.UUID) error
 		Cancel(ctx context.Context, runID uuid.UUID) error
+	}
+	// Snapshots is all the server can do with the storage.
+	Snapshots interface {
+		Get(ctx context.Context, key string) (io.ReadCloser, error)
 	}
 	Log *slog.Logger
 	// EventPoll is how often an SSE stream checks for new events.
@@ -76,6 +84,7 @@ func (s *Server) restRoutes() []route {
 		{"GET /runs/{id}", false, s.getRun},
 		{"POST /runs/{id}/cancel", false, s.cancelRun},
 		{"POST /runs/{id}/follow-up", false, s.followUp},
+		{"GET /runs/{id}/snapshot", false, s.downloadSnapshot},
 		{"GET /runs/{id}/events", false, s.runEvents},
 	}
 }

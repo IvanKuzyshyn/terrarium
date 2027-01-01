@@ -15,6 +15,8 @@ import (
 
 	"terrarium/internal/api"
 	"terrarium/internal/auth"
+	"terrarium/internal/authz"
+	"terrarium/internal/bucket"
 	"terrarium/internal/catalog"
 	"terrarium/internal/config"
 	"terrarium/internal/orchestration"
@@ -43,6 +45,11 @@ func runServer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// As in the worker, nothing checks here that the service works.
+	snapshots, err := bucket.Open(ctx, cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile)
+	if err != nil {
+		return fmt.Errorf("snapshot bucket: %w", err)
+	}
 	// Lazy: runs are accepted while Temporal is down, and the worker starts them later.
 	tc, err := client.NewLazyClient(client.Options{
 		HostPort: cfg.TemporalAddress,
@@ -58,6 +65,7 @@ func runServer(ctx context.Context) error {
 		Handler: (&api.Server{
 			Store: st, Catalog: cat, Workflows: orchestration.Runs{Client: tc},
 			Providers: map[string]auth.Provider{"password": passwords}, Passwords: passwords, AuthRecheck: 10 * time.Second,
+			Policy: authz.OwnerOrAdmin{}, Snapshots: snapshots,
 			LoginHosts: cfg.LoginAllowedHosts, Log: slog.Default(), EventPoll: 500 * time.Millisecond,
 			DenyNet: sandboxNet, Repos: cfg.GitHubRepos,
 		}).Handler(),
