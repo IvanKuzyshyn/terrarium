@@ -267,7 +267,7 @@ func (a *Activities) submitted(ctx context.Context, r store.Run) (run.Result, er
 		case err != nil:
 			return run.Result{}, fmt.Errorf("%w: %w", errInvalidResult, err)
 		}
-		res.PullRequest.CheckedCommit = checked.Commit
+		res.PullRequest.CheckedCommit, res.PullRequest.CheckedBranch = checked.Commit, checked.Branch
 	}
 	return res, nil
 }

@@ -339,7 +339,8 @@ func TestRunAgentChecksPullRequest(t *testing.T) {
 				g.Expect(e.runAgent(t, id)).To(Equal(c.want))
 			}
 			if c.want.Status != run.StatusFailed {
-				g.Expect(testutil.MustRun(t, e.st, id).Result.PullRequest).To(Equal(&run.PullRequest{Number: 12, CheckedCommit: "abc123"}))
+				g.Expect(testutil.MustRun(t, e.st, id).Result.PullRequest).To(Equal(&run.PullRequest{Number: 12, CheckedCommit: "abc123",
+					CheckedBranch: run.BranchPrefix(id.String()) + "fix"}))
 			}
 		})
 	}
