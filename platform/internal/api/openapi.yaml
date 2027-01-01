@@ -3,7 +3,7 @@ info:
   title: Terrarium API
   version: "1"
   description: |
-    Run coding agents (Claude Code, Codex) in disposable sandboxes.
+    Run coding agents (Claude Code; Codex is experimental) in disposable sandboxes.
 
     Log in with `POST /login` (or copy your token from the web UI's user menu) and send it as
     `Authorization: Bearer <token>`. Every user can read every session and run; only the user who
@@ -583,6 +583,7 @@ components:
     Harness:
       type: string
       enum: [claude-code, codex]
+      description: "`codex` is experimental: it has not been tested with a real API key."
 
     LifecycleAction:
       type: string
@@ -629,7 +630,7 @@ components:
         model: { type: string }
         tokens_used: { type: integer }
         token_budget: { type: integer }
-        cost_usd: { type: number, description: API-equivalent cost estimate. }
+        cost_usd: { type: number, description: Cost estimate from API list prices. }
         cost_complete: { type: boolean, description: False if a model was unpriced (cost is a lower bound). }
         duration_seconds: { type: integer }
         error: { type: string }

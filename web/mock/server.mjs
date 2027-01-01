@@ -99,7 +99,7 @@ function addCost(s, usage) {
 
 function claudeScript(s, turn) {
   const sid = s.harnessSession || (s.harnessSession = randomUUID());
-  // A prompt mentioning "ratelimit" simulates hitting the subscription limit.
+  // A prompt mentioning "ratelimit" simulates hitting a rate limit.
   const limited = turn.prompt.includes("ratelimit");
   const resetsAt = Math.floor(Date.now() / 1000) + 3600;
   return [

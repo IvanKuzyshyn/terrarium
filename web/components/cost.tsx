@@ -2,7 +2,7 @@ import { formatTokens, formatUsd } from "@/lib/format";
 import type { Session } from "@/lib/types";
 
 const ESTIMATE_NOTE =
-  "API-equivalent estimate from list prices. Subscriptions are not billed per token; this is for comparison only.";
+  "Estimate from API list prices. The vendor's invoice is authoritative.";
 const INCOMPLETE_NOTE = "Lower bound: some requests used models that have no price in the price table.";
 
 export function costTitle(complete: boolean): string {

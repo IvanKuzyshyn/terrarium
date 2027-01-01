@@ -34,7 +34,7 @@ function savedCollapsed(): string {
   return localStorage.getItem(COLLAPSED_KEY) ?? "";
 }
 
-// One harness choice drives every example: most people have only one subscription configured, so
+// One harness choice drives every example: most people have only one API key configured, so
 // they pick once and it is remembered. Collapsed examples are remembered too, to mark the ones
 // already tried.
 export function Examples({ api }: { api: string }) {

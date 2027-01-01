@@ -96,14 +96,14 @@ failures and lost sandboxes end as `failed`.
   "status": "pending|provisioning|idle|running|stopping|complete|failed|stopped",
   "display_status": "...",          // same as status (kept for compatibility)
   "lifecycle": {"on_complete": "terminate", "on_failure": "terminate", "on_stop": "keep_idle"},
-  "harness": "claude-code|codex",
+  "harness": "claude-code|codex",  // codex is experimental: not tested with a real API key
   "preset": "default",
   "repo": "owner/name",            // omitted if none
   "model": "...",                  // omitted if harness default
   "tokens_used": 12345,
   "token_budget": 2000000,
-  // API-equivalent cost estimate in USD, computed by the gateway from list prices
-  // (platform/config/pricing.yaml). Subscriptions are not billed per token; this is for comparison only.
+  // Cost estimate in USD, computed by the gateway from API list prices
+  // (platform/config/pricing.yaml). The vendor's invoice is authoritative.
   "cost_usd": 0.42,
   // false if some requests used a model missing from the price table (cost_usd is then a lower bound)
   "cost_complete": true,
@@ -125,7 +125,7 @@ failures and lost sandboxes end as `failed`.
   "active": 5,          // not terminal (pending, provisioning, idle, running, stopping)
   "failed": 3,          // status failed
   "failure_rate": 0.0769, // failed / ended sessions (complete + failed + stopped); 0 when none ended
-  "total_cost_usd": 12.34, // sum of sessions' cost_usd (API-equivalent estimate)
+  "total_cost_usd": 12.34, // sum of sessions' cost_usd (estimate)
   "cost_complete": true    // false if any session used an unpriced model (total is a lower bound)
 }
 
