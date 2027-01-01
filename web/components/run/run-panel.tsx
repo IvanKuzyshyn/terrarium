@@ -1,8 +1,8 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { cancelRun } from "@/app/actions";
+import { useRefresh } from "@/components/auto-refresh";
 import { useCurrentUser } from "@/components/current-user";
 import { costLabel, costTitle } from "@/components/cost";
 import { HARNESS_LABELS, HarnessIcon } from "@/components/harness-icon";
@@ -20,7 +20,7 @@ type Conn = "connecting" | "live" | "reconnecting" | "ended";
 type Tab = "timeline" | "result" | "network" | "details";
 
 function useEventStream(runId: string) {
-  const router = useRouter();
+  const refresh = useRefresh();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [conn, setConn] = useState<Conn>("connecting");
 
@@ -45,7 +45,7 @@ function useEventStream(runId: string) {
         batch = [];
         flush = undefined;
         setEvents((prev) => [...prev, ...added]);
-        if (added.some((e) => e.kind === "lifecycle")) router.refresh();
+        if (added.some((e) => e.kind === "lifecycle")) void refresh();
       }, 100);
     };
 
@@ -73,7 +73,7 @@ function useEventStream(runId: string) {
       clearTimeout(flush);
       clearTimeout(retry);
     };
-  }, [runId, router]);
+  }, [runId, refresh]);
 
   return { events, conn };
 }
@@ -108,7 +108,7 @@ export function RunPanel({ run, onClose }: { run: Run; onClose: () => void }) {
             aria-selected={tab === t.id}
             aria-controls={`panel-${t.id}`}
             onClick={() => setTab(t.id)}
-            className={`-mb-px flex items-center gap-1.5 border-b-2 px-2.5 py-2.5 text-sm whitespace-nowrap ${
+            className={`-mb-px flex items-center gap-1.5 border-b-2 px-1.5 py-2.5 sm:px-2.5 text-sm whitespace-nowrap ${
               tab === t.id ? "border-accent text-fg" : "border-transparent text-muted hover:text-fg"
             }`}
           >
@@ -117,7 +117,7 @@ export function RunPanel({ run, onClose }: { run: Run; onClose: () => void }) {
           </button>
         ))}
         <span className="ml-auto self-center pl-3 font-mono text-[11px] whitespace-nowrap text-muted">
-          <span className="hidden sm:inline">stream </span>
+          <span className="sr-only sm:not-sr-only">stream </span>
           <ConnDot conn={conn} />
         </span>
       </div>
@@ -228,7 +228,7 @@ function GitHubLink({ path, children }: { path: string; children: ReactNode }) {
       href={`https://github.com/${path.split("/").map(encodeURIComponent).join("/")}`}
       target="_blank"
       rel="noopener noreferrer"
-      className="break-all text-accent hover:underline"
+      className="break-words text-accent hover:underline"
     >
       {children}
     </a>
@@ -353,7 +353,7 @@ function GitHubSection({ repo, events }: { repo: string; events: RunEvent[] }) {
             </GitHubLink>
           ))}
           {prHeads.map((h) => (
-            <span key={h} className="break-all text-muted">
+            <span key={h} className="break-words text-muted">
               requested from {h}
             </span>
           ))}
@@ -409,7 +409,7 @@ function EgressList({ events, tone }: { events: RunEvent[]; tone: string }) {
       {events.map((e) => {
         const p = e.payload as unknown as EgressPayload;
         return (
-          <li key={e.id} className="border-b border-line/60 px-3 py-1.5 font-mono text-xs break-all last:border-0">
+          <li key={e.id} className="border-b border-line/60 px-3 py-1.5 font-mono text-xs break-words last:border-0">
             <div className={tone}>{p.host ?? VIA[p.via]}</div>
             <div className="text-muted">
               {p.via} {p.method} {p.path}
@@ -484,5 +484,9 @@ function useFollowTail(ref: RefObject<HTMLDivElement | null>, count: number) {
 
 function ConnDot({ conn }: { conn: Conn }) {
   const color = { connecting: "text-amber-300", live: "text-emerald-300", reconnecting: "text-amber-300", ended: "text-muted" }[conn];
-  return <span className={color}>● {conn}</span>;
+  return (
+    <span className={color} title={conn}>
+      ● <span className="sr-only sm:not-sr-only">{conn}</span>
+    </span>
+  );
 }

@@ -333,7 +333,7 @@ export const EventItem = memo(function EventItem({ ev, hideResultText = false }:
       const tone = { denied: "text-red-300", flagged: "text-amber-300" }[str(p.decision)] ?? "text-muted";
       return (
         <Row ev={ev} tag="egress" tagClass={tone}>
-          <span className={`font-mono text-xs break-all ${tone}`}>
+          <span className={`font-mono text-xs break-words ${tone}`}>
             {str(p.decision)} {str(p.method)} {str(p.host)}
             {str(p.path)} {p.reason ? `(${egressReason(p.reason)})` : ""}
           </span>

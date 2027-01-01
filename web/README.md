@@ -1,16 +1,22 @@
 # Terrarium web UI
 
-Next.js (App Router, TypeScript) console for Terrarium sessions. It is a backend-for-frontend over
+Next.js (App Router, TypeScript) console for Terrarium runs. It is a backend-for-frontend over
 the HTTP API in `docs/contracts/api.md`: the browser talks only to this app; server components,
 server actions and the SSE proxy route call the API with the user's token, which lives in an
 encrypted (`jose`, A256GCM), httpOnly, SameSite=Lax cookie. Login is by user name (`POST /login`,
 localhost only); the browser gets the token only from `/api/token` when the user clicks a copy action.
 
-`/` is the runs list (stats tiles, search, filters, sort, pagination; all view state in the query
-string) and refreshes every 3 s via `router.refresh()`. `?session=<id>` opens a session in a
-right-side drawer. Sessions are created through the API only; the UI can send follow-ups, stop the
-running turn and delete a session. `/sessions` and `/sessions/<id>` redirect to `/` and
-`/?session=<id>`.
+- `/` lists all users' runs with a status filter and paging, and refreshes every 3 s. The view state is
+  in the query string; `?run=<id>` opens a run in a right-side drawer. The owner can cancel it there.
+- The drawer follows the run's events through `/api/runs/<id>/events`. After a dropped connection it
+  resumes from the last event id. The final message, branches, pull requests and blocked requests are
+  read from these events (`lib/events.ts`), because the run itself does not contain them.
+- `/new` starts a run. Each form sends one `Idempotency-Key`, also when it is submitted again, so a double
+  click or a retry does not start a second run.
+- `/examples` has scripts that use the API directly.
+
+Everything that comes from a run is untrusted and rendered as text. Links go only to github.com and are
+built from the repository, branch and pull request number.
 
 ## Environment
 
@@ -24,10 +30,9 @@ running turn and delete a session. `/sessions` and `/sessions/<id>` redirect to 
 ## Development against the mock API
 
 The mock (`mock/server.mjs`, no dependencies) implements the API contract in memory, including SSE,
-and simulates the session lifecycle with Claude- and Codex-shaped events and an egress denial.
-Log in with any user name; `dev` has seeded sessions, `mallory` is a second user (read-only on dev's sessions). Cap: 3 active sessions.
-It starts with 64 finished sessions (some failed, some with unpriced models) and 3 live ones that
-fill the cap, one of them with a slow, long-running turn.
+and simulates runs with Claude- and Codex-shaped events and a blocked request. Log in with any user
+name; `dev` and `mallory` have 70 finished runs and 2 live ones. A prompt with the word `slow` makes a
+longer run, one with `fail` a failed run.
 
 ```sh
 npm install
@@ -35,7 +40,8 @@ npm run mock                                   # API mock on :8081
 TERRARIUM_API_URL=http://127.0.0.1:8081 npm run dev   # UI on :3000
 ```
 
-`MOCK_PORT` and `MOCK_STEP_MS` (delay between simulated events) tune the mock.
+`MOCK_PORT` and `MOCK_STEP_MS` (delay between simulated events) tune the mock. `MOCK_DROP_AFTER=4` cuts
+every event stream after 4 events, to test resuming.
 
 ## Checks
 

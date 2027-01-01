@@ -46,7 +46,7 @@ export function UserMenu({ user }: { user: string }) {
         >
           {user.slice(0, 2)}
         </span>
-        <span className="font-mono text-xs text-fg">{user}</span>
+        <span className="max-w-14 truncate font-mono text-xs text-fg sm:max-w-none">{user}</span>
         <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden className="text-muted">
           <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
         </svg>
