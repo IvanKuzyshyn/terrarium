@@ -41,6 +41,38 @@ func TestLoadRequiresDefaultPreset(t *testing.T) {
 	g.Expect(err).To(HaveOccurred(), "expected error without default preset")
 }
 
+func TestLoadRejectsUnknownKeys(t *testing.T) {
+	for key, content := range map[string]string{
+		"netwrok": "presets:\n  default: {}\n  explore:\n    netwrok: { allow: [] }\n",
+		"alow":    "presets:\n  default: {}\n  explore:\n    network: { alow: [] }\n",
+		"default": "default: {}\npresets:\n  default: {}\n",
+	} {
+		t.Run(key, func(t *testing.T) {
+			g := NewWithT(t)
+			p := filepath.Join(t.TempDir(), "p.yaml")
+			g.Expect(os.WriteFile(p, []byte(content), 0o600)).To(Succeed())
+			_, err := Load(p)
+			g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring("field "+key+" not found"))))
+		})
+	}
+}
+
+func TestLoadRejectsEmptyFile(t *testing.T) {
+	g := NewWithT(t)
+	p := filepath.Join(t.TempDir(), "p.yaml")
+	g.Expect(os.WriteFile(p, nil, 0o600)).To(Succeed())
+	_, err := Load(p)
+	g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring(`preset "default" is required`))))
+}
+
+func TestLoadRejectsMultipleDocuments(t *testing.T) {
+	g := NewWithT(t)
+	p := filepath.Join(t.TempDir(), "p.yaml")
+	g.Expect(os.WriteFile(p, []byte("presets:\n  default: {}\n---\npresets:\n  explore: {}\n"), 0o600)).To(Succeed())
+	_, err := Load(p)
+	g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring("one YAML document"))))
+}
+
 func TestResolveLifecycle(t *testing.T) {
 	g := NewWithT(t)
 	c, err := Load(filepath.Join("..", "..", "config", "presets.yaml"))
