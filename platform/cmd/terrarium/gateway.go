@@ -35,6 +35,7 @@ func runGateway(ctx context.Context) error {
 		AnthropicKeyFile: cfg.AnthropicKeyFile,
 		OpenAIKeyFile:    cfg.OpenAIKeyFile,
 		GitHubTokenFile:  cfg.GitHubTokenFile,
+		GitHubRepos:      cfg.GitHubRepos,
 	}
 	servers := []*http.Server{
 		{Addr: cfg.Addr, Handler: gw.Handler(), ReadHeaderTimeout: 10 * time.Second},

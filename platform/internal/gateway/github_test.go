@@ -22,12 +22,16 @@ const realGitHubToken = "gho_real-github-token-SECRET"
 
 type githubCall struct {
 	method, path, query, auth, body string
+	header                          http.Header
 }
 
 type githubEnv struct {
 	*env
-	mu    sync.Mutex
-	calls []githubCall
+	upstream *httptest.Server
+	// answer replaces the default answer of GitHub. Set it before the first request.
+	answer func(w http.ResponseWriter)
+	mu     sync.Mutex
+	calls  []githubCall
 }
 
 // newGitHubEnv wires a gateway to a fake github.com/api.github.com that records requests.
@@ -38,12 +42,17 @@ func newGitHubEnv(t *testing.T, token string) *githubEnv {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		ge.mu.Lock()
-		ge.calls = append(ge.calls, githubCall{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), string(b)})
+		ge.calls = append(ge.calls, githubCall{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), string(b), r.Header})
 		ge.mu.Unlock()
+		if ge.answer != nil {
+			ge.answer(w)
+			return
+		}
 		w.Header().Set("Content-Type", "application/x-git-result")
 		fmt.Fprint(w, "upstream ok")
 	}))
 	t.Cleanup(upstream.Close)
+	ge.upstream = upstream
 
 	st := newFakeStore()
 	e := &env{t: t, st: st}
@@ -56,6 +65,7 @@ func newGitHubEnv(t *testing.T, token string) *githubEnv {
 	e.gw = &Gateway{
 		Store:            st,
 		GitHubTokenFile:  tokenFile,
+		GitHubRepos:      run.Repos{"octo/hello"},
 		GitHubBaseURL:    upstream.URL,
 		GitHubAPIBaseURL: upstream.URL + "/api",
 	}
@@ -94,6 +104,10 @@ var (
 func pushBody(ref, old, newOID string) string {
 	return pktLine("shallow "+strings.Repeat("c", 40)+"\n") +
 		pktLine(old+" "+newOID+" "+ref+"\x00report-status side-band-64k\n") + "0000" + "PACK-binary-data"
+}
+
+func newPRBody(head string) string {
+	return `{"title":"t","head":"` + head + `","base":"main","draft":true}`
 }
 
 func gitBasic(token string) string {
@@ -163,8 +177,6 @@ func TestGitHubDenials(t *testing.T) {
 		{"push tag", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/tags/v1", none, newer), 403},
 		{"update tag", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/tags/v1", existing, newer), 403},
 		{"malformed push", "POST", "/github/octo/hello.git/git-receive-pack", basic(secret), "zzzz", 400},
-		{"pr from a fork", "POST", "/github/api/repos/octo/hello/pulls", basic(secret), `{"head":"attacker:main","base":"main"}`, 403},
-		{"pr without head", "POST", "/github/api/repos/octo/hello/pulls", basic(secret), `{"base":"main"}`, 403},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -213,7 +225,7 @@ func TestGitHubPullRequest(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
 	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
-	body := `{"title":"t","head":"` + run.BranchPrefix(id.String()) + `fix","base":"main"}`
+	body := newPRBody(run.BranchPrefix(id.String()) + "fix")
 
 	r := ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), body)
 	g.Expect(r.status).To(Equal(http.StatusOK), "pr: %s", r.body)
@@ -237,26 +249,222 @@ func TestGitHubWithoutToken(t *testing.T) {
 	r = ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret),
 		pushBody("refs/heads/"+run.BranchPrefix(id.String())+"x", none, newer))
 	g.Expect(r.status).To(Equal(http.StatusServiceUnavailable), "push without token")
-	r = ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), `{"head":"`+run.BranchPrefix(id.String())+`x"}`)
+	r = ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), newPRBody(run.BranchPrefix(id.String())+"x"))
 	g.Expect(r.status).To(Equal(http.StatusServiceUnavailable), "pr without token")
+	r = ge.do("GET", "/github/check/pulls/12", basic(secret), "")
+	g.Expect(r.status).To(Equal(http.StatusUnprocessableEntity), "check without token")
 }
 
-func TestGitHubPushUpdatesExistingBranches(t *testing.T) {
+// The operator's list is enforced again here: it can have changed since the run was created.
+func TestGitHubRepositoryAllowlist(t *testing.T) {
+	for name, repos := range map[string]run.Repos{"empty": nil, "other": {"octo/other", "octo/hello2"}} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			ge := newGitHubEnv(t, realGitHubToken)
+			ge.gw.GitHubRepos = repos
+			secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+			branch := run.BranchPrefix(id.String()) + "x"
+			for _, r := range []resp{
+				ge.do("GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(secret), ""),
+				ge.do("POST", "/github/octo/hello.git/git-upload-pack", basic(secret), "0000"),
+				ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/heads/"+branch, none, newer)),
+				ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), newPRBody(branch)),
+				ge.do("GET", "/github/check/pulls/12", basic(secret), ""),
+			} {
+				g.Expect(r.status).To(Equal(http.StatusForbidden))
+				g.Expect(r.body).To(ContainSubstring("repository not allowed"))
+			}
+			g.Expect(ge.taken()).To(BeEmpty(), "requests reached GitHub")
+			g.Expect(ge.st.eventsFor(id)).To(HaveEach(HaveKeyWithValue("reason", "repository")))
+		})
+	}
+}
+
+// Every way to publish something else than a draft PR from the run's own branch.
+func TestGitHubRefusesOtherChanges(t *testing.T) {
+	g := NewWithT(t)
+	ge := newGitHubEnv(t, realGitHubToken)
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	own := run.BranchPrefix(id.String()) + "fix"
+	const api = "/github/api/repos/octo/hello"
+
+	for _, route := range []string{
+		"PUT " + api + "/pulls/12/merge",
+		"PATCH " + api + "/pulls/12", // base, state, title
+		"GET " + api + "/pulls/12",
+		"POST " + api + "/pulls/12",
+		"POST " + api + "/pulls/12/reviews",
+		"POST " + api + "/pulls/12/reviews/1/events",
+		"POST " + api + "/pulls/12/comments",
+		"POST " + api + "/pulls/12/requested_reviewers",
+		"PUT " + api + "/pulls/12/update-branch",
+		"POST " + api + "/pulls/12/ready_for_review",
+		"POST " + api + "/issues/12/comments",
+		"POST " + api + "/merges",
+		"POST " + api + "/merge-upstream",
+		"POST " + api + "/git/refs",
+		"PATCH " + api + "/git/refs/heads/main",
+		"PUT " + api + "/contents/README.md",
+		"POST " + api + "/branches/main/rename",
+		"DELETE " + api + "/branches/main/protection",
+		"POST " + api + "/actions/workflows/1/dispatches",
+		"POST " + api + "/dispatches",
+		"POST " + api + "/forks",
+		"PATCH " + api,
+		"POST " + api + "/pulls/",
+		"POST " + api + "/pulls?_method=PATCH",
+		"POST " + api + "/../../../graphql",
+		"POST " + api + "/%2e%2e/hello/pulls",
+		"PUT " + api + "/pulls",
+		"POST /github/api/graphql", // mark as ready, enable auto-merge
+		"POST /github/graphql",
+		"POST /github/api/user/repos",
+		"POST /github/octo/hello.git/info/lfs/objects/batch",
+		"POST /github/check/pulls/12",
+		"GET /github/check/pulls/12/merge",
+		"GET /github/check/pulls/0",
+		"GET /github/check/pulls/12?x=1",
+	} {
+		t.Run(route, func(t *testing.T) {
+			method, path, _ := strings.Cut(route, " ")
+			r := ge.do(method, path, basic(secret), newPRBody(own))
+			NewWithT(t).Expect(r.status).To(Equal(http.StatusForbidden), r.body)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"not a draft":      `{"title":"t","head":"` + own + `","base":"main","draft":false}`,
+		"draft missing":    `{"title":"t","head":"` + own + `","base":"main"}`,
+		"draft twice":      `{"title":"t","head":"` + own + `","base":"main","draft":false,"draft":true}`,
+		"draft in capital": `{"title":"t","head":"` + own + `","base":"main","draft":false,"Draft":true}`,
+		"draft as text":    `{"title":"t","head":"` + own + `","base":"main","draft":"true"}`,
+		"head twice":       `{"title":"t","head":"main","head":"` + own + `","base":"main","draft":true}`,
+		"head missing":     `{"title":"t","base":"main","draft":true}`,
+		"head of a fork":   `{"title":"t","head":"attacker:` + own + `","base":"main","draft":true}`,
+		"head_repo":        `{"title":"t","head":"` + own + `","head_repo":"octo/fork","base":"main","draft":true}`,
+		"another branch":   newPRBody("feature"),
+		"another run":      newPRBody(run.BranchPrefix(uuid.NewString()) + "fix"),
+		"an issue":         `{"issue":3,"head":"` + own + `","base":"main","draft":true}`,
+		"after the object": newPRBody(own) + `{"draft":false}`,
+		"not JSON":         "draft=true&head=" + own,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := ge.do("POST", api+"/pulls", basic(secret), body)
+			NewWithT(t).Expect(r.status).To(Equal(http.StatusForbidden), r.body)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"update main":            pushBody("refs/heads/main", existing, newer),
+		"update a feature":       pushBody("refs/heads/feature", existing, newer),
+		"update another run's":   pushBody("refs/heads/"+run.BranchPrefix(uuid.NewString())+"x", existing, newer),
+		"prefix without the end": pushBody("refs/heads/terrarium/"+id.String()+"-x", none, newer),
+		"own branch, then main": pktLine(none+" "+newer+" refs/heads/"+own+"\x00report-status\n") +
+			pktLine(existing+" "+newer+" refs/heads/main\n") + "0000PACK",
+		"a pull request's ref": pushBody("refs/pull/12/head", existing, newer),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), body)
+			NewWithT(t).Expect(r.status).To(Equal(http.StatusForbidden), r.body)
+		})
+	}
+	r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pktLine("push-cert\x00report-status\n")+"0000")
+	g.Expect(r.status).To(Equal(http.StatusBadRequest), "commands in a signed push are not read, so it is refused")
+
+	g.Expect(ge.taken()).To(BeEmpty(), "requests reached GitHub")
+	g.Expect(ge.st.eventsFor(id)).To(HaveEach(HaveKeyWithValue("decision", "denied")))
+}
+
+func TestGitHubPushUpdatesOwnBranch(t *testing.T) {
+	g := NewWithT(t)
+	ge := newGitHubEnv(t, realGitHubToken)
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody("refs/heads/"+run.BranchPrefix(id.String())+"x", existing, newer))
+	g.Expect(r.status).To(Equal(http.StatusOK), r.body)
+}
+
+func TestGitHubDropsOtherHeaders(t *testing.T) {
+	g := NewWithT(t)
+	ge := newGitHubEnv(t, realGitHubToken)
+	secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+	r := ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), newPRBody(run.BranchPrefix(id.String())+"x"),
+		"X-HTTP-Method-Override", "PATCH", "Cookie", "user_session=x", "X-GitHub-OTP", "1", "Accept", "application/vnd.github+json")
+	g.Expect(r.status).To(Equal(http.StatusOK), r.body)
+	r = ge.do("GET", "/github/octo/hello.git/info/refs?service=git-upload-pack", basic(secret), "", "Git-Protocol", "version=2")
+	g.Expect(r.status).To(Equal(http.StatusOK), r.body)
+	calls := ge.taken()
+	g.Expect(calls[0].header).To(And(Not(HaveKey("X-Http-Method-Override")), Not(HaveKey("Cookie")), Not(HaveKey("X-Github-Otp"))))
+	g.Expect(calls[0].header.Get("Accept")).To(Equal("application/vnd.github+json"))
+	g.Expect(calls[1].header.Get("Git-Protocol")).To(Equal("version=2"))
+}
+
+func TestGitHubCheckPullRequest(t *testing.T) {
+	pr := func(state string, draft bool, repo, ref string) string {
+		return fmt.Sprintf(`{"number":12,"state":%q,"draft":%t,"head":{"ref":%q,"sha":"abc123","repo":%s}}`, state, draft, ref, repo)
+	}
+	const here = `{"full_name":"Octo/hello"}`
+	for name, c := range map[string]struct {
+		status int
+		header string
+		body   func(own string) string
+		want   int
+		says   string
+	}{
+		"good":             {200, "", func(own string) string { return pr("open", true, here, own) }, 200, `{"commit":"abc123"}`},
+		"closed or merged": {200, "", func(own string) string { return pr("closed", true, here, own) }, 422, "not open"},
+		"ready for review": {200, "", func(own string) string { return pr("open", false, here, own) }, 422, "not a draft"},
+		"fork":             {200, "", func(own string) string { return pr("open", true, `{"full_name":"attacker/hello"}`, own) }, 422, "not in octo/hello"},
+		"deleted fork":     {200, "", func(own string) string { return pr("open", true, "null", own) }, 422, "not in octo/hello"},
+		"another branch":   {200, "", func(string) string { return pr("open", true, here, "feature") }, 422, "not from a branch of this run"},
+		"another run":      {200, "", func(string) string { return pr("open", true, here, run.BranchPrefix(uuid.NewString())+"x") }, 422, "not from a branch of this run"},
+		"missing":          {404, "", nil, 422, "does not exist"},
+		"renamed":          {301, "", nil, 503, "GitHub answered 301"},
+		"bad token":        {401, "", nil, 503, "GitHub answered 401"},
+		"no permission":    {403, "", nil, 503, "GitHub answered 403"},
+		"rate limit":       {403, "X-Ratelimit-Remaining: 0", nil, 503, "rate limit"},
+		"secondary limit":  {403, "Retry-After: 60", nil, 503, "rate limit"},
+		"too many":         {429, "", nil, 503, "rate limit"},
+		"down":             {502, "", nil, 503, "GitHub answered 502"},
+		"cut off":          {200, "", func(string) string { return `{"state":"open"` }, 503, "not readable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			ge := newGitHubEnv(t, realGitHubToken)
+			secret, id := ge.addRun(run.StatusRunning, "octo/hello")
+			ge.answer = func(w http.ResponseWriter) {
+				if k, v, ok := strings.Cut(c.header, ": "); ok {
+					w.Header().Set(k, v)
+				}
+				w.Header().Set("Location", "/elsewhere") // must not be followed
+				w.WriteHeader(c.status)
+				if c.body != nil {
+					fmt.Fprint(w, c.body(run.BranchPrefix(id.String())+"fix"))
+				}
+			}
+			r := ge.do("GET", "/github/check/pulls/12", basic(secret), "")
+			g.Expect(r.status).To(Equal(c.want), r.body)
+			g.Expect(r.body).To(ContainSubstring(c.says))
+			assertNoSecrets(t, r, realGitHubToken)
+			calls := ge.taken()
+			g.Expect(calls).To(HaveLen(1))
+			g.Expect(calls[0].method + " " + calls[0].path).To(Equal("GET /api/repos/octo/hello/pulls/12"))
+			g.Expect(calls[0].auth).To(Equal("Bearer " + realGitHubToken))
+		})
+	}
+}
+
+func TestGitHubCheckPullRequestUnreachable(t *testing.T) {
 	g := NewWithT(t)
 	ge := newGitHubEnv(t, realGitHubToken)
 	secret, _ := ge.addRun(run.StatusRunning, "octo/hello")
-	for _, ref := range []string{"refs/heads/add-feature", "refs/heads/main"} {
-		r := ge.do("POST", "/github/octo/hello.git/git-receive-pack", basic(secret), pushBody(ref, existing, newer))
-		g.Expect(r.status).To(Equal(http.StatusOK), "update %s: %s", ref, r.body)
-	}
-	// A PR may come from any branch of the repository.
-	r := ge.do("POST", "/github/api/repos/octo/hello/pulls", basic(secret), `{"head":"add-feature","base":"main"}`)
-	g.Expect(r.status).To(Equal(http.StatusOK), "pr from existing branch: %s", r.body)
-	g.Expect(ge.taken()).To(HaveLen(3), "requests reached GitHub")
+	ge.upstream.Close()
+	r := ge.do("GET", "/github/check/pulls/12", basic(secret), "")
+	g.Expect(r.status).To(Equal(http.StatusServiceUnavailable))
+	g.Expect(r.body).To(ContainSubstring("GitHub is unreachable"))
 }
 
 func TestPushAllowedSHA256(t *testing.T) {
 	zero256 := strings.Repeat("0", 64)
-	msg := pushAllowed(pushCommand{zero256, strings.Repeat("b", 64), "refs/heads/feature"}, "terrarium/s/")
-	NewWithT(t).Expect(msg).NotTo(BeEmpty(), "SHA-256 zero id not treated as a new branch")
+	msg := pushAllowed(pushCommand{strings.Repeat("b", 64), zero256, "refs/heads/terrarium/s/x"}, "terrarium/s/")
+	NewWithT(t).Expect(msg).NotTo(BeEmpty(), "SHA-256 zero id not treated as a delete")
 }

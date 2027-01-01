@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,10 +13,13 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"terrarium/internal/credentials"
+	"terrarium/internal/pullrequest"
 	"terrarium/internal/run"
 	"terrarium/internal/store"
 )
@@ -29,8 +32,16 @@ const (
 
 const (
 	maxPRBody       = 1 << 20
+	maxPRResponse   = 5 << 20
 	maxPushCommands = 1 << 20
 )
+
+// githubTimeout bounds the gateway's own requests to GitHub.
+const githubTimeout = 15 * time.Second
+
+// githubHeaders are the sandbox's headers that reach GitHub: what git needs, and nothing that could
+// change what a request means, such as X-HTTP-Method-Override.
+var githubHeaders = []string{"Accept", "Accept-Encoding", "Content-Encoding", "Content-Type", "Git-Protocol", "User-Agent"}
 
 type githubKind int
 
@@ -39,17 +50,19 @@ const (
 	githubPushRefs
 	githubPush
 	githubPR
+	githubCheckPR
 )
 
 type githubReq struct {
 	kind     githubKind
 	upstream *url.URL
+	number   int // githubCheckPR
 }
 
 type githubCtxKey struct{}
 
-// serveGitHub handles /github/: git smart HTTP for the run's repository and PR creation on
-// it. The sandbox authenticates with Basic terrarium:<secret>; the gateway's GitHub token is
+// serveGitHub handles /github/: git smart HTTP for the run's repository, and creating and checking
+// draft PRs on it. The sandbox authenticates with Basic terrarium:<secret>; the gateway's GitHub token is
 // attached only after the repository, branch and run checks pass.
 func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -75,6 +88,11 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "run not live")
 		return
 	}
+	if s.Repo != "" && !g.GitHubRepos.Allows(s.Repo) {
+		g.denyGitHub(ctx, s, r, "repository")
+		writeError(w, http.StatusForbidden, "repository not allowed by this deployment")
+		return
+	}
 	gr, ok := g.matchGitHub(r, s.Repo)
 	if !ok {
 		g.denyGitHub(ctx, s, r, "route")
@@ -82,6 +100,11 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, hasToken := g.github.get()
+	if gr.kind == githubCheckPR && !hasToken {
+		// Not 503: waiting does not help.
+		writeError(w, http.StatusUnprocessableEntity, "this deployment has no GitHub token")
+		return
+	}
 	if gr.kind != githubFetch && !hasToken {
 		writeError(w, http.StatusServiceUnavailable, "github credential unavailable")
 		return
@@ -117,25 +140,31 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "read request body")
 			return
 		}
-		var pr struct {
-			Head string `json:"head"`
-		}
-		// "owner:branch" names a branch in another repository (a fork); only this one is allowed.
-		if json.Unmarshal(body, &pr) != nil || pr.Head == "" || strings.Contains(pr.Head, ":") {
-			g.denyGitHub(ctx, s, r, "pr head "+truncate(pr.Head))
-			writeError(w, http.StatusForbidden, "pull request head must be a branch of this repository")
+		pr, err := parseNewPR(body, prefix)
+		if err != nil {
+			g.denyGitHub(ctx, s, r, truncate("pull request: "+err.Error()))
+			writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
+		// Encoded again, so GitHub cannot read anything else than what was checked.
+		if body, err = json.Marshal(pr); err != nil {
+			writeError(w, http.StatusInternalServerError, "encode pull request")
+			return
+		}
+		r.Header.Set("Content-Type", "application/json")
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		g.allowGitHub(ctx, s, r, map[string]any{"head": pr.Head})
+	case githubCheckPR:
+		g.checkPR(w, r, s, gr)
+		return
 	}
 	slog.Info("github forward", "run", s.ID, "method", r.Method, "path", r.URL.Path)
 	g.githubProxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, githubCtxKey{}, gr)))
 }
 
-// matchGitHub allows git fetch and push of exactly the run's repository and PR creation on
-// it. GitHub names are case-insensitive.
+// matchGitHub allows git fetch and push of exactly the run's repository, and creating and checking PRs
+// on it. GitHub names are case-insensitive.
 func (g *Gateway) matchGitHub(r *http.Request, repo string) (githubReq, bool) {
 	if repo == "" || r.URL.RawPath != "" {
 		return githubReq{}, false
@@ -143,9 +172,16 @@ func (g *Gateway) matchGitHub(r *http.Request, repo string) (githubReq, bool) {
 	p := strings.TrimPrefix(r.URL.Path, "/github/")
 	if rest, ok := strings.CutPrefix(p, "api/repos/"); ok {
 		if r.Method == http.MethodPost && strings.EqualFold(rest, repo+"/pulls") && r.URL.RawQuery == "" {
-			return githubReq{githubPR, g.githubURL(g.githubAPIBase, "/repos/"+repo+"/pulls", "")}, true
+			return githubReq{kind: githubPR, upstream: g.githubURL(g.githubAPIBase, "/repos/"+repo+"/pulls", "")}, true
 		}
 		return githubReq{}, false
+	}
+	if number, ok := strings.CutPrefix(p, "check/pulls/"); ok {
+		n, err := strconv.Atoi(number)
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || err != nil || n < 1 {
+			return githubReq{}, false
+		}
+		return githubReq{githubCheckPR, g.githubURL(g.githubAPIBase, fmt.Sprintf("/repos/%s/pulls/%d", repo, n), ""), n}, true
 	}
 	var name, op string
 	for _, suffix := range []string{"/info/refs", "/git-upload-pack", "/git-receive-pack"} {
@@ -168,11 +204,11 @@ func (g *Gateway) matchGitHub(r *http.Request, repo string) (githubReq, bool) {
 		if svc == "git-receive-pack" {
 			kind = githubPushRefs
 		}
-		return githubReq{kind, g.githubURL(g.githubBase, upstreamPath, "service="+svc)}, true
+		return githubReq{kind: kind, upstream: g.githubURL(g.githubBase, upstreamPath, "service="+svc)}, true
 	case op == "/git-upload-pack" && r.Method == http.MethodPost && r.URL.RawQuery == "":
-		return githubReq{githubFetch, g.githubURL(g.githubBase, upstreamPath, "")}, true
+		return githubReq{kind: githubFetch, upstream: g.githubURL(g.githubBase, upstreamPath, "")}, true
 	case op == "/git-receive-pack" && r.Method == http.MethodPost && r.URL.RawQuery == "":
-		return githubReq{githubPush, g.githubURL(g.githubBase, upstreamPath, "")}, true
+		return githubReq{kind: githubPush, upstream: g.githubURL(g.githubBase, upstreamPath, "")}, true
 	}
 	return githubReq{}, false
 }
@@ -190,10 +226,8 @@ type pushCommand struct{ oldOID, newOID, ref string }
 // not exist on one side of the update.
 func zero(oid string) bool { return oid != "" && strings.Trim(oid, "0") == "" }
 
-// pushAllowed returns why a ref update is refused, or "". Branches that already exist may be
-// updated; new ones must use the run's prefix; deletes and non-branch refs are refused.
-// GitHub applies an update only if oldOID matches the branch, so a non-zero oldOID cannot create
-// a branch.
+// pushAllowed returns why a ref update is refused, or "". A run may create and update branches under its
+// own prefix only, so it cannot change what another person or run works on, the default branch included.
 func pushAllowed(c pushCommand, prefix string) string {
 	branch, ok := strings.CutPrefix(c.ref, "refs/heads/")
 	switch {
@@ -201,10 +235,111 @@ func pushAllowed(c pushCommand, prefix string) string {
 		return "only branches can be pushed"
 	case zero(c.newOID):
 		return "deleting branches is not allowed"
-	case zero(c.oldOID) && !strings.HasPrefix(branch, prefix):
-		return "new branches must be named " + prefix + "<name>"
+	case !strings.HasPrefix(branch, prefix):
+		return "only branches starting with " + prefix + " can be pushed"
 	}
 	return ""
+}
+
+// newPR has every field of a PR creation that is allowed. GitHub knows more, among them head_repo, which
+// takes the branch from a fork, and issue, which turns an existing issue into the PR.
+type newPR struct {
+	Title string `json:"title"`
+	Body  string `json:"body,omitempty"`
+	Head  string `json:"head"`
+	Base  string `json:"base"`
+	Draft bool   `json:"draft"`
+}
+
+func parseNewPR(body []byte, prefix string) (newPR, error) {
+	var pr newPR
+	// This package matches names exactly and refuses duplicates, as opposed to encoding/json.
+	if err := json.Unmarshal(body, &pr, json.RejectUnknownMembers(true)); err != nil {
+		return pr, fmt.Errorf("the pull request may only have title, body, head, base and draft: %.300s", err)
+	}
+	// "owner:branch" would name a branch of a fork.
+	if !strings.HasPrefix(pr.Head, prefix) || strings.Contains(pr.Head, ":") {
+		return pr, errors.New("the pull request's head must be a branch starting with " + prefix)
+	}
+	if !pr.Draft {
+		return pr, errors.New("only draft pull requests are allowed: set draft to true")
+	}
+	return pr, nil
+}
+
+// checkPR answers whether a PR can be the result of the run: 200, 422 with the reason why not, or 503 if
+// GitHub gives no answer now.
+func (g *Gateway) checkPR(w http.ResponseWriter, r *http.Request, s store.GatewayRun, gr githubReq) {
+	pr, status, err := g.fetchPR(r.Context(), gr)
+	if err != nil {
+		slog.Warn("pull request check", "run", s.ID, "number", gr.number, "err", err)
+		writeError(w, status, err.Error())
+		return
+	}
+	if problem := pr.problem(s.Repo, run.BranchPrefix(s.ID.String())); problem != "" {
+		slog.Info("pull request refused", "run", s.ID, "number", gr.number, "problem", problem)
+		writeError(w, http.StatusUnprocessableEntity, problem)
+		return
+	}
+	writeJSON(w, http.StatusOK, pullrequest.Checked{Commit: pr.Head.SHA})
+}
+
+type githubPRState struct {
+	State string `json:"state"`
+	Draft bool   `json:"draft"`
+	Head  struct {
+		Ref  string   `json:"ref"`
+		SHA  string   `json:"sha"`
+		Repo struct { // null if the fork was deleted
+			FullName string `json:"full_name"`
+		} `json:"repo"`
+	} `json:"head"`
+}
+
+func (p githubPRState) problem(repo, prefix string) string {
+	switch {
+	case p.State != "open":
+		return "it is not open"
+	case !p.Draft:
+		return "it is not a draft"
+	case !strings.EqualFold(p.Head.Repo.FullName, repo):
+		return "its branch is not in " + repo
+	case !strings.HasPrefix(p.Head.Ref, prefix):
+		return "it is not from a branch of this run (" + prefix + "...)"
+	}
+	return ""
+}
+
+// fetchPR returns the status to answer with if it fails.
+func (g *Gateway) fetchPR(ctx context.Context, gr githubReq) (githubPRState, int, error) {
+	var pr githubPRState
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, githubCtxKey{}, gr), githubTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gr.upstream.String(), nil)
+	if err != nil {
+		return pr, http.StatusInternalServerError, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	// Not an http.Client: it would follow a redirect to where a renamed repository is now, which may not
+	// be on the allowlist.
+	resp, err := githubTransport{g}.RoundTrip(req)
+	if err != nil {
+		slog.Error("github request", "err", err)
+		return pr, http.StatusServiceUnavailable, errors.New("GitHub is unreachable")
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return pr, http.StatusUnprocessableEntity, errors.New("it does not exist in this run's repository")
+	case resp.StatusCode == http.StatusTooManyRequests, resp.Header.Get("Retry-After") != "", resp.Header.Get("X-Ratelimit-Remaining") == "0" && resp.StatusCode != http.StatusOK:
+		return pr, http.StatusServiceUnavailable, errors.New("GitHub's rate limit is reached")
+	case resp.StatusCode != http.StatusOK:
+		return pr, http.StatusServiceUnavailable, fmt.Errorf("GitHub answered %d", resp.StatusCode)
+	}
+	if err := json.UnmarshalRead(io.LimitReader(resp.Body, maxPRResponse), &pr); err != nil {
+		return pr, http.StatusServiceUnavailable, errors.New("GitHub's answer is not readable")
+	}
+	return pr, 0, nil
 }
 
 // readPushCommands reads the receive-pack command list (pkt-lines up to the first flush) and
@@ -283,8 +418,11 @@ func (g *Gateway) newGitHubProxy() *httputil.ReverseProxy {
 			gr := pr.In.Context().Value(githubCtxKey{}).(githubReq)
 			pr.Out.URL = gr.upstream
 			pr.Out.Host = ""
-			pr.Out.Header.Del("Authorization")
-			pr.Out.Header.Del("Cookie")
+			for name := range pr.Out.Header {
+				if !slices.Contains(githubHeaders, name) {
+					pr.Out.Header.Del(name)
+				}
+			}
 		},
 		Transport:     githubTransport{g},
 		FlushInterval: -1,
@@ -299,7 +437,7 @@ type githubTransport struct{ g *Gateway }
 func (t githubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	gr := req.Context().Value(githubCtxKey{}).(githubReq)
 	if token, ok := t.g.github.get(); ok {
-		if gr.kind == githubPR {
+		if gr.kind == githubPR || gr.kind == githubCheckPR {
 			req.Header.Set("Authorization", "Bearer "+token)
 		} else {
 			req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
