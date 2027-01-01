@@ -50,7 +50,8 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Target | Reachable? | Why |
 |---|---|---|
 | Internet (arbitrary host) | No | `terrarium-sandbox` is an `internal` Docker network: no route, no external DNS. Only the gateway is reachable |
-| Allowlisted hosts (package registries) | Yes, port 443 only | CONNECT proxy with per-run allowlist from the frozen spec |
+| Allowlisted hosts (package registries) | Yes, port 443 only | CONNECT proxy with per-run allowlist from the frozen spec. The TLS server name must be the same host |
+| Other sites on the CDN of an allowlisted host | On Cloudflare no, on Fastly some | §3.3, [Allowed hosts on shared CDNs](#allowed-hosts-on-shared-cdns) |
 | GitHub | The run's repository only, if the operator lists it: fetch, create and update branches named `terrarium/<run-id>/*` and, in a follow-up, the one branch of the earlier run; open draft PRs from them | Gateway `/github/` route; GitHub is not on the CONNECT allowlist |
 | Real API keys | No | The sandbox holds placeholders derived from a per-run secret; the gateway swaps them |
 | Inference paid by the deployment's API keys | Yes, until the run ends or reaches its cost limit or token budget | The placeholder is a capability for the gateway; it works only while the run is `running` |
@@ -124,11 +125,38 @@ flags naive payloads; it is not a boundary.
 | Access through the shared GitHub token | Repository list of the operator (`TERRARIUM_GITHUB_REPOS`), empty by default, checked when a run is created and on every request | Demonstrated (tests + live). **Residual risk.** Every user can have agents read and change every listed repository, whatever access they have on GitHub, and can read the runs of others. GitHub shows the token's owner as the author |
 | CI of the repository | The token must not have the *Workflows* permission, so GitHub refuses pushes that change workflows | **Residual risk.** Terrarium does not check the token's permissions. Existing workflows for pushes and pull requests run the agent's code, with whatever secrets they have |
 | Pushed content on the run's branches / PR | Visible to everyone who can read the repository; never merged automatically | **Residual risk.** A prompt-injected agent can publish workspace data to a branch or PR body |
+| Another site behind the address of an allowed host, by its TLS server name | The gateway reads the server name and refuses any other than the allowed host, none, and connections without TLS | Demonstrated (gateway and isolation tests, and live from a sandbox) |
+| Another site behind the address of an allowed host, by the `Host` header inside TLS | The gateway cannot see it; only the CDN can refuse it | **Residual risk.** Cloudflare refuses it, Fastly does not always: see below |
+| Allowed name that resolves to an internal address | The gateway connects to public addresses only | Demonstrated (gateway tests) |
 | Allowed hosts: `npm publish` | Allowlist by host only today | **Residual risk.** Design: package registries through a read-only mirror |
 | The model API itself (data in prompts) | Cannot be closed; inference is the product | Residual, documented. Data reaching the vendor is what the engineer already accepts by using the agent |
 | Server-side tools of the model APIs (web search or fetch, remote MCP servers) | The gateway forwards only requests whose tools all run in the sandbox | Demonstrated (gateway tests) |
 | Images and documents given to the model by URL | The vendor fetches them; the gateway does not check for them | **Residual risk.** An agent that calls the gateway directly can have the vendor contact a host outside the egress allowlist |
 | Covert channels via request timing / sizes to allowed hosts | – | Out of scope |
+
+#### Allowed hosts on shared CDNs
+
+`registry.npmjs.org` is on Cloudflare; `pypi.org`, `files.pythonhosted.org` and `deb.debian.org` are on Fastly. Such an
+address serves many customers' sites. Measured on 2027-01-01 with `GET` requests for public front pages:
+
+| Request to the address of an allowed host | Cloudflare | Fastly |
+|---|---|---|
+| Server name of another site | Served `example.org`. Now refused by the gateway | Served `www.python.org`. Now refused by the gateway |
+| Right server name, `Host` of another site | `403` for all 6 sites tried | **Served** `www.python.org` and `www.fastly.com`, also through `deb.debian.org`, whose owner is another. `421` for 8 sites that these addresses do not serve under their own server name either, as far as tried |
+| Right server name, another one in the second ClientHello, which the server can ask for | Ignored | Handshake fails |
+| Encrypted Client Hello for another site, with the allowed host as the readable name | Handshake fails | Does not decrypt it |
+
+So with a Fastly host on the allowlist, and two are in the default preset, an agent can still reach some other
+Fastly sites and send data there. Whether an attacker can get a site of their own onto these addresses was not tested;
+assume it. Closing this takes a registry mirror, or a gateway that decrypts TLS, which Terrarium does not do.
+
+Encrypted Client Hello (ECH) is not refused. Browsers send a meaningless ECH extension (GREASE) to every site, made so that
+nobody on the path can tell it from a real one, and the gateway cannot either. It checks the readable name, which for
+real ECH is that of the CDN, such as `cloudflare-ech.com`, so normal use of ECH is refused. A client that puts the
+allowed host there instead passes the gateway, and then only the CDN can refuse it, as Cloudflare does.
+
+None of this concerns what an allowed host itself accepts. A package published to npm or PyPI with a token that the
+attacker supplies is an upload to the right host.
 
 ### 3.4 Untrusted dependencies and insecure agent-written code
 
@@ -183,7 +211,7 @@ uid 1000.
 2. Sandboxes share one network; isolation between them relies on the sandboxd token.
 3. With `TERRARIUM_SANDBOX_RUNTIME=unsafe-runc`, the only option on Docker Desktop, sandboxes share the
    kernel of the host or of Docker's VM.
-4. Allowlisted hosts can receive exfiltrated data.
+4. Allowlisted hosts can receive exfiltrated data, and so can some other sites on the same CDN (§3.3).
 5. All engineers share one API key per vendor; a gateway compromise exposes both keys.
 6. No TLS between components on the local machine; the web UI is plain HTTP on localhost.
 7. The per-run home volume has no disk quota (Docker Desktop volumes do not support size
