@@ -95,7 +95,8 @@ export function Examples({ api }: { api: string }) {
                   className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-xs ${h === harness ? "bg-panel text-fg" : "text-muted hover:text-fg"}`}
                 >
                   <HarnessIcon harness={h} size={16} />
-                  {HARNESS_LABELS[h]}
+                  {/* Narrow screens have room for the icon only; it carries the label for screen readers. */}
+                  <span className="hidden sm:inline">{HARNESS_LABELS[h]}</span>
                 </button>
               ))}
             </div>
