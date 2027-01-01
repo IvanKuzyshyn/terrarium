@@ -283,16 +283,22 @@ func testProxy(t *testing.T, b *box, st *store.Store) {
 		g.Expect(curl(url)).To(Equal("403 000"), url)
 	}
 	g.Expect(curl(fmt.Sprintf("http://%s:%d/", metadataAddr, hostPort))).To(Equal("000 403"), "plain HTTP through the proxy")
+	// The allowed host's CDN also serves the denied one, which is then chosen by the name in the TLS handshake.
+	toAllowed := "::" + allowedHost + ":443"
+	g.Expect(curl("--connect-to", toAllowed, "https://"+deniedHost)).To(Equal("200 000"), "other server name")
+	g.Expect(curl("--connect-to", toAllowed, "-k", "https://192.0.2.1")).To(Equal("200 000"), "no server name")
+	g.Expect(curl("--connect-to", toAllowed, "--proxytunnel", "http://"+allowedHost)).To(Equal("200 000"), "no TLS")
 
 	events, err := st.RunEvents(t.Context(), b.id, 0, store.EventEgress, 100)
 	g.Expect(err).NotTo(HaveOccurred())
 	var decisions []string
 	for _, e := range events {
-		var p struct{ Decision, Host string }
+		var p struct{ Decision, Host, Reason string }
 		g.Expect(json.Unmarshal(e.Payload, &p)).To(Succeed())
-		decisions = append(decisions, p.Decision+" "+p.Host)
+		decisions = append(decisions, strings.TrimSpace(p.Decision+" "+p.Host+" "+p.Reason))
 	}
-	g.Expect(decisions).To(ContainElements("allowed "+allowedHost+":443", "denied "+deniedHost+":443"))
+	g.Expect(decisions).To(ContainElements("allowed "+allowedHost+":443", "denied "+deniedHost+":443 host",
+		"denied "+allowedHost+":443 server_name", "denied "+allowedHost+":443 no_server_name", "denied "+allowedHost+":443 not_tls"))
 }
 
 // testHistory reads the history of a clone that lacks the contents of old files. They come through the gateway,

@@ -130,7 +130,7 @@ func (g *Gateway) init() {
 			g.Transport = http.DefaultTransport.(*http.Transport).Clone()
 		}
 		if g.Dial == nil {
-			g.Dial = (&net.Dialer{}).DialContext
+			g.Dial = dialPublic
 		}
 		g.providers = map[string]*provider{
 			run.HarnessClaude: {"Anthropic", mustParseURL(g.AnthropicBaseURL), &fileToken{path: g.AnthropicKeyFile}, anthropicAuth},
