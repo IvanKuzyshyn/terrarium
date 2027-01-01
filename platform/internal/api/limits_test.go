@@ -20,9 +20,8 @@ func (e env) spend(t *testing.T, id uuid.UUID, usd float64) {
 	}
 }
 
-// The tests in this file are not parallel: the login throttling tests depend on real time, and every environment
-// hashes a password.
 func TestDailyLimit(t *testing.T) {
+	t.Parallel()
 	g := NewWithT(t)
 	e := newEnv(t, 10*time.Millisecond)
 	before := e.question(t, alice)
@@ -70,6 +69,7 @@ func TestDailyLimit(t *testing.T) {
 // The same request several times at once, just when another run reaches the limit: whoever was told that the run was
 // accepted must get the same answer again.
 func TestDailyLimitRacingRetries(t *testing.T) {
+	t.Parallel()
 	g := NewWithT(t)
 	e := newEnv(t, 10*time.Millisecond)
 	other := e.createRun(t, alice, "other")
@@ -91,6 +91,7 @@ func TestDailyLimitRacingRetries(t *testing.T) {
 }
 
 func TestQueueIsShown(t *testing.T) {
+	t.Parallel()
 	g := NewWithT(t)
 	e := newEnv(t, 10*time.Millisecond)
 	first := e.createRun(t, alice, "first")
