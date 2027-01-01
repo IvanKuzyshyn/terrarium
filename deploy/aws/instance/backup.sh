@@ -21,7 +21,7 @@ file="$(mktemp /var/tmp/backup.XXXXXX)"
 # `fast` writes at most 128 MB at once (shared_buffers); the default would spread that over minutes.
 "${postgres[@]}" pg_basebackup -U terrarium -D - --checkpoint=fast --format=tar --wal-method=fetch --gzip > "$file"
 # The last file that Postgres sends. tar also checks the compressed data up to its end.
-tar -tzf "$file" ./global/pg_control > /dev/null
+tar -tzf "$file" global/pg_control > /dev/null
 aws s3 cp --only-show-errors "$file" "s3://$TERRARIUM_BACKUP_BUCKET/postgres.tar.gz"
 echo "$night" > "$last"
 echo "Backed up $(stat -c %s "$file") bytes"
