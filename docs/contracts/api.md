@@ -5,8 +5,8 @@ Base URL: `http://127.0.0.1:8080`. JSON in and out. Machine-readable spec: `GET 
 REST route or response shape differs from the spec, so update it with every API change. Errors: `{"error": "<message>"}` with a 4xx/5xx
 status.
 
-**Auth:** every endpoint except `/healthz` and `/login` requires `Authorization: Bearer <token>`,
-the user's token from `POST /login`. Missing or unknown token → `401`. Every user can list and read
+**Auth:** every endpoint except `/healthz` and `/login/{provider}` requires `Authorization: Bearer <token>`
+with an API token or a session token, see [Authentication](#authentication). Missing or unknown token → `401`. Every user can list and read
 every run; only its owner (the user who created it) can cancel it, anyone else → `403`.
 
 The same operations are available as MCP tools: [mcp.md](mcp.md).
@@ -16,8 +16,13 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | Method | Path | Body | Success |
 |---|---|---|---|
 | `GET` | `/healthz` | – | `200 {"ok":true}` |
-| `POST` | `/login` | `{"name":"alice"}` | `200 {"name","token","created"}`. Creates the user on first use; the same name always gets the same token. Name: lowercased, 1–39 of `a-z 0-9 . _ -`, starting with a letter or digit (`400` otherwise). No password: answered only when the addressed host (`X-Forwarded-Host` from the web UI, else `Host`) is in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`, which includes `127.0.0.1` and `::1`), else `403` |
-| `GET` | `/whoami` | – | `200 {"name":"alice"}` |
+| `POST` | `/login/{provider}` | for `password`: `{"name":"alice","password":"...","previous_token":"..."?}` | `200 {"name","token","expires_at"}`, a session token |
+| `POST` | `/logout` | – | `204`. Session token only |
+| `POST` | `/password` | `{"current_password":"...","new_password":"..."}` | `204`; `403` if the current one is wrong. Session token only |
+| `GET` | `/tokens` | – | `200 {"tokens":[{"id","name","created_at","last_used_at"?,"expires_at"?}]}`, your own, newest first. Session token only |
+| `POST` | `/tokens` | `{"name":"laptop","expires_in_hours":24?}` | `201`, the same fields and `token`, which is not shown again. Session token only |
+| `DELETE` | `/tokens/{id}` | – | `204`; `404` if you have no such token. Session token only |
+| `GET` | `/whoami` | – | `200 {"name":"alice","admin":false}` |
 | `GET` | `/presets` | – | `200 {"presets":[{"name":"default"},{"name":"explore"}]}` |
 | `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
 | `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` and `result` |
@@ -29,6 +34,38 @@ Validation: `name` required, 1–120 characters after trimming, not unique (runs
 only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (GitHub repository, cloned into
 `/home/agent/work`) and on the operator's list `TERRARIUM_GITHUB_REPOS`, else `400` with the allowed ones;
 an empty list allows none. Unknown query values → `400`.
+
+## Authentication
+
+There is no sign-up. Whoever runs the deployment manages users with `mise run users`, which writes to the
+database; no endpoint creates users. A user name is 1–39 of `a-z 0-9 . _ -`, starting with a letter or digit,
+and is not case-sensitive at login. A password has at least 15 characters.
+
+| | Session token `trs_...` | API token `trm_...` |
+|---|---|---|
+| From | `POST /login/{provider}` | `POST /tokens`, or **Account** in the web UI |
+| Works until | 7 days, logout, a password change or reset, or the user is disabled | It is revoked or expires, or the user is disabled |
+| Can | Everything | Everything but log out, change the password and manage tokens (`403`), so a leaked one cannot create others |
+
+Both are random, and only their sha256 is stored. Disabling a user deletes their API tokens; enabling the
+user brings neither kind back. A request still open when its token stops working, such as an event
+stream, is closed within 10 seconds.
+
+**Login.** Refused logins get the same `401` whether the password is wrong or the user is unknown, disabled
+or without a password, and take as long. Login is served only when the addressed host (`X-Forwarded-Host` from
+the web UI, else `Host`) is in `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`, which includes
+`127.0.0.1` and `::1`), and never to a page of another origin, else `403`.
+
+**Repeated failures.** After 5 failures for a user name, each further attempt has to wait: 1 second, then twice
+as long each time, up to a minute. Earlier attempts get `429` with `Retry-After`, and the password is not checked.
+Fifteen minutes without an attempt, or a success, reset the count. Attempts with `previous_token`, any session
+token of that user from the last 90 days, ended or not, are counted by that token instead, so failures of
+strangers do not stop a browser that has logged in before. The counts are in memory. `429` also means that too
+many logins are waiting to be checked.
+
+**Providers.** A way to log in implements `Provider` (`platform/internal/auth`): it turns the body of
+`POST /login/{provider}` into a user. Sessions, tokens and disabling are the same for all. `password` is the only
+one; OpenID Connect is planned.
 
 ## Runs
 

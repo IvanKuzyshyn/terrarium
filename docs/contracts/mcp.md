@@ -5,8 +5,8 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
 
 - Endpoint: `POST http://127.0.0.1:8080/mcp`, Streamable HTTP, stateless (no `Mcp-Session-Id`), JSON
   responses. Same process and port as the HTTP API.
-- Auth: `Authorization: Bearer <user token>` from `POST /login`; missing or unknown → `401`. Runs started
-  over MCP belong to that user.
+- Auth: `Authorization: Bearer <API token>`; missing or unknown → `401`. Create one per client in the web UI,
+  under **Account**, so that each can be revoked. Runs started over MCP belong to the token's user.
 - Requests from the sandbox network → `403`, as for the HTTP API. Request bodies are limited to 200 KB.
 - The tools call the same functions as the HTTP handlers, so validation, limits, idempotency and ownership
   are the same: everyone can read every run, only its owner can cancel it. Caller mistakes come back as
@@ -40,7 +40,7 @@ Agent output is untrusted. The tool descriptions say so, but a client can still 
 ## Client setup
 
 ```bash
-export TERRARIUM_TOKEN="$(curl -s http://127.0.0.1:8080/login -d '{"name":"<your name>"}' | jq -r .token)"
+export TERRARIUM_TOKEN=trm_...   # from Account in the web UI, which also shows the first command below
 claude mcp add --transport http --scope user terrarium http://127.0.0.1:8080/mcp \
   --header "Authorization: Bearer $TERRARIUM_TOKEN"
 codex mcp add terrarium --url http://127.0.0.1:8080/mcp --bearer-token-env-var TERRARIUM_TOKEN

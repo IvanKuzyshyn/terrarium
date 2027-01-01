@@ -163,16 +163,45 @@ This builds the images, applies migrations and starts Postgres, Temporal, the sn
 server, the gateway, the worker and the web UI. `mise run down` stops everything and keeps the data; `mise tasks` lists
 the other commands.
 
-- Web UI: http://127.0.0.1:3000. Start, watch and cancel runs. Log in with a user name; a new name
-  creates the user. The user menu (top right) copies your API token.
+The first time, create an admin. This prints the password once:
+
+```bash
+mise run users add --admin alice
+```
+
+- Web UI: http://127.0.0.1:3000. Start, watch and cancel runs. **Account**, in the user menu (top right), has
+  your password and your API tokens.
 - API: http://127.0.0.1:8080 (`Authorization: Bearer <token>`), see `docs/contracts/api.md`.
   Interactive docs: http://127.0.0.1:8080/docs (also **API** in the web UI's top bar); spec at
-  `/openapi.yaml`. A token is also returned by
-  `curl -s -XPOST localhost:8080/login -d '{"name":"alice"}'`.
+  `/openapi.yaml`. MCP clients: `docs/contracts/mcp.md`.
 - Temporal UI: http://127.0.0.1:8233; its API is on `127.0.0.1:7233`. Neither has a login. A
   run's workflow has the run's id.
-- Login has no password, so it only works on `localhost` (`TERRARIUM_LOGIN_ALLOWED_HOSTS`, a
-  comma-separated list for the server). Never publish the ports on a public interface.
+- Never publish the ports on a public interface: there is no HTTPS, so passwords and tokens would be
+  readable on the way.
+
+### Users
+
+There is no sign-up and no default password. Whoever can use Docker on the machine manages the users:
+
+```bash
+mise run users add bob              # prints the password once
+mise run users reset-password bob   # the same, and ends bob's web sessions
+mise run users disable bob          # ends bob's web sessions and deletes bob's API tokens
+mise run users enable bob
+mise run users list
+```
+
+If an account may be compromised, disable it, enable it and reset the password: a reset alone leaves API
+tokens working. For now an admin can do no more than other users.
+
+**Upgrading from a version without passwords:** `mise run up` ends every login and API token from before. Nobody
+can log in until you run `mise run users add <name>` for them, with `--admin` for yourself; `up` lists the
+names. They keep their runs. Then create new API tokens for your MCP clients and scripts.
+
+**Another host name.** Login works only on `localhost` and the loopback addresses. To reach the web UI by another
+name, for example over a private network, add it to the comma-separated `TERRARIUM_LOGIN_ALLOWED_HOSTS`. The
+list keeps a malicious website that points its own name at 127.0.0.1 (DNS rebinding) from trying
+passwords through your browser.
 
 Temporal keeps its state in two databases, `temporal` and `temporal_visibility`, on the same
 Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
@@ -189,7 +218,7 @@ deployments: each deletes the snapshots it does not know.
 ## Try it
 
 ```bash
-TOKEN=$(curl -s -XPOST localhost:8080/login -d '{"name":"alice"}' | jq -r .token)
+TOKEN=trm_...   # create one in the web UI, under Account
 RUN=$(curl -s -XPOST localhost:8080/runs -H "Authorization: Bearer $TOKEN" -d '{
   "name": "first run", "harness": "claude-code", "repo": "octocat/Hello-World",
   "prompt": "What is in this repository?"}' | jq -r .id)
