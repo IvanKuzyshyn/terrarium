@@ -53,7 +53,7 @@ variable "settings" {
 }
 
 variable "deletion_protection" {
-  description = "Set to false, and apply, before `terraform destroy`. Until then AWS refuses to delete the instance and a bucket with snapshots."
+  description = "Set to false, and apply, before `terraform destroy`. Until then AWS refuses to delete the instance and buckets that are not empty. The data volume has a protection of its own."
   type        = bool
   default     = true
 }
@@ -64,4 +64,12 @@ output "instance_id" {
 
 output "region" {
   value = var.region
+}
+
+output "backup_bucket" {
+  value = aws_s3_bucket.backups.bucket
+}
+
+output "data_volume_id" {
+  value = aws_ebs_volume.data.id
 }

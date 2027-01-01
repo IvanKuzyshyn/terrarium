@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up Terrarium's databases to S3
+# Waits while the stack starts.
+After=terrarium.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/terrarium
+EnvironmentFile=/run/terrarium/settings
+PrivateTmp=yes
+# A backup that hangs must fail, to be seen and repeated.
+TimeoutStartSec=2h
+ExecStart=/opt/terrarium/deploy/aws/instance/backup.sh

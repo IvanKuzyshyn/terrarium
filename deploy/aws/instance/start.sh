@@ -18,12 +18,15 @@ if [ "$(git rev-parse HEAD)" != "$TERRARIUM_REVISION" ]; then
   exec deploy/aws/instance/start.sh
 fi
 
-systemctl link "$PWD/deploy/aws/instance/terrarium-credentials.service"
-systemctl enable "$PWD/deploy/aws/instance/terrarium-credentials.timer"
+deploy/aws/instance/data-volume.sh
+
+systemctl link "$PWD"/deploy/aws/instance/terrarium-{credentials,backup}.service
+systemctl enable "$PWD"/deploy/aws/instance/terrarium-{credentials,backup}.timer
+ln -sf "$PWD/deploy/aws/instance/login.sh" /etc/profile.d/terrarium.sh
 systemctl daemon-reload
 mkdir -p /run/terrarium
 printf '%s\n' "$settings" > /run/terrarium/settings
-systemctl start terrarium-credentials.service terrarium-credentials.timer
+systemctl start terrarium-credentials.service terrarium-credentials.timer terrarium-backup.timer
 
 # The hop limit already keeps the instance's credentials from containers. This also closes the rest of the
 # metadata service to them, whatever the limit is.

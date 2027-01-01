@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up Terrarium's databases to S3 once a night
+
+[Timer]
+# backup.sh decides whether a backup is due. Not one time with Persistent=: that counts a backup as done which
+# failed or was interrupted by a shutdown.
+OnCalendar=*:0/15
+
+[Install]
+WantedBy=timers.target
