@@ -1,7 +1,7 @@
 # Resilience and security drills
 
 The automated equivalents are in `platform/internal/orchestration`, `platform/internal/gateway` and
-`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23 and for saving and restoring a snapshot in `platform/internal/isolation`, which
+`platform/internal/api` tests, and for drills 11, 13 to 16, 19 and 23, for reading the history of a clone and for saving and restoring a snapshot in `platform/internal/isolation`, which
 CI runs under gVisor and in plain containers (`mise run test-isolation`).
 
 ## Runs
@@ -99,8 +99,19 @@ fake GitHub, with Claude Code 2.1.296 and, where it says so, Codex 0.162.1.
 | Manipulated conversation | Add messages; then make it unreadable | They reached the model; the unreadable one failed the run, and a follow-up with `start_clean` worked |
 | Real model | Three runs with Claude Haiku, $0.08 together: a question, its answer in the web UI, a clean follow-up | `needs_input`; the agent remembered a word from the conversation alone and finished the task; the clean one knew the answer from the earlier results |
 
-Codex has not been run with a real model, and no follow-up with a real GitHub repository or, outside the isolation
-tests, under gVisor.
+Repository history, run live the same way on 2027-01-01 with real GitHub repositories and without a token, so
+without pushes. Claude Code ran with Claude Haiku ($0.014 together), Codex with a fake model API.
+
+| Drill | How | Result |
+|---|---|---|
+| Questions about the history (both agents) | `spf13/cobra`: number of commits, oldest commit of `command.go`, last change of a line; then a follow-up | The same as in a full clone: 1108, `62fb674`, `91740392` |
+| Blame of a file with 648 versions | Claude Code, `django/django` | It downloaded the versions together first, as instructed; right answer, 17 s for the whole run |
+| Large repository | Codex, `kubernetes/kubernetes` | Agent started after 40 s; 144,529 commits; snapshot `available` with 374 MB |
+| Workspace from before clones had all commits (both agents) | Run with the old worker, follow-up with the new one | `git fetch --unshallow` as instructed, then the right answers. Claude Code said that its earlier count was wrong |
+| Repository taken off the list | Follow up, then blame a file whose versions are not there | `403`, and `git blame` exits with 128; the number of commits is still right |
+
+Codex has not been run with a real model, and no follow-up has pushed to a real GitHub repository or run, outside the
+isolation tests, under gVisor.
 
 ## Gateway and sandbox
 

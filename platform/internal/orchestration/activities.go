@@ -166,8 +166,10 @@ func (a *Activities) waitHealthy(ctx context.Context, c SandboxAPI, timeout time
 
 func (a *Activities) clone(ctx context.Context, c SandboxAPI, repo string) error {
 	code, stderr, err := a.command(ctx, c, sandboxclient.CommandRequest{
-		ID:   cloneCommand,
-		Argv: []string{"git", "clone", "--depth", "1", "https://github.com/" + repo + ".git", harness.WorkDir},
+		ID: cloneCommand,
+		// All commits, but of the files only the current versions: all versions of a large repository would take
+		// minutes and exceed the limits of a snapshot. git downloads others when a command needs them.
+		Argv: []string{"git", "clone", "--filter=blob:none", "https://github.com/" + repo + ".git", harness.WorkDir},
 		Cwd:  harness.Home,
 	}, cloneTimeout)
 	if err == nil && code != 0 {

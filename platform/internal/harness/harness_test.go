@@ -80,6 +80,9 @@ func TestFollowUpGuide(t *testing.T) {
 		g.Expect(text).To(And(ContainSubstring(says), ContainSubstring(EarlierRunsPath), ContainSubstring(run.ResultFormat)))
 	}
 	g := NewWithT(t)
+	for inherited, old := range map[string]bool{run.InheritedConversation: true, run.InheritedWorkspace: true, run.InheritedResult: false} {
+		g.Expect(strings.Contains(guide("octo/hello", run.FollowUp{Inherited: inherited}), "git fetch --unshallow")).To(Equal(old), inherited)
+	}
 	text := guide("octo/hello", run.FollowUp{Inherited: run.InheritedResult, Branch: "terrarium/before/fix"})
 	g.Expect(text).To(And(ContainSubstring("git fetch origin terrarium/before/fix"), ContainSubstring("To continue the work on terrarium/before/fix"),
 		ContainSubstring("a new branch named terrarium/sid/<short-slug>. Pushes to any other branch than these are rejected")))
@@ -134,7 +137,7 @@ func TestSetupFilesPublishGuide(t *testing.T) {
 			files := SetupFiles("sid", run.Spec{Harness: harness, Repo: "octo/hello"}, gw, nil)
 			g.Expect(files).NotTo(BeEmpty())
 			g.Expect(files[0].Path).To(Equal(path))
-			g.Expect(string(files[0].Data)).To(ContainSubstring("terrarium/sid/"))
+			g.Expect(string(files[0].Data)).To(And(ContainSubstring("terrarium/sid/"), ContainSubstring("# Repository history"), Not(ContainSubstring("--unshallow"))))
 			files = SetupFiles("sid", run.Spec{Harness: harness}, gw, nil)
 			guide := string(files[0].Data)
 			g.Expect(files[0].Path).To(Equal(path), "without a repo")

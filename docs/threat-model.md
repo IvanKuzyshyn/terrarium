@@ -192,7 +192,9 @@ uid 1000.
 9. All users share one GitHub token. The gateway narrows each run to one repository and branch prefix, but a
    gateway compromise exposes the token with all its repositories. A classic token or a `gh` login's token
    still works if it was stored earlier, and reaches far more. Planned: a GitHub App.
-10. A run can use up the token's GitHub rate limit, which then delays the pull request checks of other runs.
+10. A run can use up the token's GitHub rate limit, which then delays the pull request checks of other runs. Git
+    requests are not limited by the gateway either: `git blame` on a file with hundreds of versions makes hundreds,
+    unless the agent downloads the versions together as instructed, and GitHub may throttle the token for it.
 11. Passwords are the only factor, and without HTTPS they are readable on any network in between. Ports are
     published on 127.0.0.1 only. Cookies do not depend on the port, so another service on the same host name
     receives the encrypted ones and could use them.

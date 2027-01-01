@@ -274,8 +274,8 @@ mise run test-isolation
 
 This attacks real sandboxes of the running stack, under gVisor and in plain containers: container
 hardening, connections to the host, the cloud metadata address, the stack's services and the internet, the
-egress proxy, the `sandboxd` token, the process limit, and saving and restoring a snapshot. Nothing is skipped, so it fails where gVisor is
-missing (Docker Desktop). It takes about a minute. Meanwhile the worker is stopped, so runs wait, and the host
+egress proxy, the `sandboxd` token, the process limit, a clone with its history, and saving and restoring a snapshot. Nothing is skipped, so it fails where gVisor is
+missing (Docker Desktop) or `octocat/Hello-World` is not in `TERRARIUM_GITHUB_REPOS`. It takes about a minute. Meanwhile the worker is stopped, so runs wait, and the host
 listens on ports 18080 and 18081. Its own runs stay in the list as `isolation test`. CI runs it on every pull
 request.
 

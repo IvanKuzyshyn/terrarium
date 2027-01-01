@@ -45,6 +45,9 @@ const (
 	// A port of this container that deploy/isolation.yaml publishes on all of the host's addresses.
 	publishedPort = 18081
 
+	// Must be in the stack's TERRARIUM_GITHUB_REPOS.
+	repo = "octocat/Hello-World"
+
 	allowedHost = "registry.npmjs.org"
 	deniedHost  = "example.com"
 )
@@ -123,6 +126,11 @@ func TestIsolation(t *testing.T) {
 			t.Run("dns", func(t *testing.T) { testDNS(t, a) })
 			t.Run("proxy", func(t *testing.T) { testProxy(t, a, st) })
 			t.Run("sandboxd token", func(t *testing.T) { testToken(t, a, b) })
+			t.Run("history", func(t *testing.T) {
+				spec := spec
+				spec.Repo = repo
+				testHistory(t, newBox(t, spec, activities(isolated)))
+			})
 			t.Run("snapshot", func(t *testing.T) { testSnapshot(t, activities(isolated), create(isolated), b) })
 			// Last, because it may take the sandbox down.
 			t.Run("process limit", func(t *testing.T) { testProcessLimit(t, a, b, spec.Resources.PIDs) })
@@ -277,6 +285,31 @@ func testProxy(t *testing.T, b *box, st *store.Store) {
 		decisions = append(decisions, p.Decision+" "+p.Host)
 	}
 	g.Expect(decisions).To(ContainElements("allowed "+allowedHost+":443", "denied "+deniedHost+":443"))
+}
+
+// testHistory reads the history of a clone that lacks the contents of old files. They come through the gateway,
+// one by one when a command needs them, or together with the command in the agent's instructions.
+func testHistory(t *testing.T, b *box) {
+	g := NewWithT(t)
+	git := func(args ...string) []string { return append([]string{"git", "-C", harness.WorkDir}, args...) }
+	// Without the rewritten URL git cannot reach the gateway and has only what was downloaded before.
+	offline := func(args ...string) []string { return append([]string{"env", "GIT_CONFIG_COUNT=0"}, git(args...)...) }
+	fails := func(argv []string) {
+		_, _, code := b.try(t, argv...)
+		g.Expect(code).NotTo(BeZero(), "control: %q needs a download", argv)
+	}
+	g.Expect(b.run(t, offline("rev-list", "--count", "HEAD")...)).To(Equal("3\n"))
+
+	show := []string{"show", "origin/test:CONTRIBUTING.md"}
+	fails(offline(show...))
+	b.run(t, git(show...)...)
+	b.run(t, offline(show...)...)
+
+	blame := offline("blame", "-s", "README")
+	fails(blame)
+	b.run(t, "sh", "-euc", `cd "$0"
+		eval "$(sed -n '/git rev-list --objects/,/--stdin origin/p' ~/.claude/CLAUDE.md | sed 's/<path>/README/')"`, harness.WorkDir)
+	g.Expect(b.run(t, blame...)).To(Equal("76294131 1) Hello World!\n"))
 }
 
 func testToken(t *testing.T, a, b *box) {

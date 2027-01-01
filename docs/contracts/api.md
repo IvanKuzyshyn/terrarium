@@ -284,6 +284,15 @@ What is in an archive: [sandboxd.md](sandboxd.md#snapshots).
 hooks, project settings and scripts can run commands as soon as you use `git`, an editor or an agent there.
 Unpack it in an empty directory inside a container or VM. It can also contain secrets that were in the workspace.
 
+For a run with a repository, the archive has all commits but not the contents of all old file versions
+([sandboxd.md](sandboxd.md#how-the-worker-runs-it)). git downloads those from GitHub when needed, with the credentials of
+whoever runs it. Without access to the repository or to the network:
+
+- **Works:** the files as the agent left them, `git status`, `git log`, counting commits, new commits, and
+  `git show` and `git format-patch` for the agent's own commits.
+- **Fails with `could not fetch ... from promisor remote`:** `git blame`, `git diff` and `git switch` to older commits,
+  unless the run had downloaded those versions. Pushing to another, empty repository fails too.
+
 | Case | Answer |
 |---|---|
 | Neither owner nor admin | `403` |
