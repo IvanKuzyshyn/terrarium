@@ -1,8 +1,8 @@
 # Gateway contract (v0)
 
-`terrarium gateway` holds the only real credentials. Sandboxes reach it at `gateway:8080`
+`terrarium gateway` holds the only real credentials: the Anthropic and OpenAI API keys and the
+GitHub token. Sandboxes reach it at `gateway:8080`
 (inference) and `gateway:3128` (CONNECT proxy) on the internal `terrarium-sandbox` network.
-Validated by spikes S1 and S2 (results: `docs/plan/local-prototype-plan.md` §5.2–5.3).
 
 ## Session resolution
 
@@ -10,9 +10,7 @@ Every request carries the per-session secret in one of these forms (`platform/in
 
 | Where | Form | Extract with |
 |---|---|---|
-| Claude inference | `Authorization: Bearer sk-ant-oat01-terrarium-<secret>` | `credentials.SecretFromBearer` |
-| Codex inference | `Authorization: Bearer <unsigned JWT with terrarium_secret claim>` | `credentials.SecretFromBearer` |
-| Codex refresh | form/JSON field `refresh_token=terrarium-refresh-<secret>` | `credentials.SecretFromCodexRefreshToken` |
+| Inference, both harnesses | `Authorization: Bearer terrarium-<secret>` | `credentials.SecretFromBearer` |
 | CONNECT | `Proxy-Authorization: Basic base64("terrarium:<secret>")` | – |
 | GitHub (`/github/`) | `Authorization: Basic base64("terrarium:<secret>")` | – |
 
@@ -20,39 +18,54 @@ Then `store.GatewaySessionBySecretHash(credentials.Hash(secret))`. Unknown → `
 Inference requires `session.Live(status)`; CONNECT and `/github/` require
 `session.EgressAllowed(status)` (the repository is cloned while provisioning).
 The route's harness must match the session's harness. Never log secrets, bearer values or real
-tokens; log header names only.
+keys; log header names only.
+
+Claude Code gets the placeholder in `ANTHROPIC_AUTH_TOKEN`, which it sends as a bearer token, and
+the gateway's address in `ANTHROPIC_BASE_URL`. Codex (experimental) gets it in `OPENAI_API_KEY`,
+which a custom provider in `config.toml` names as its `env_key`.
 
 ## Listener `:8080`
 
 | Route | Harness | Upstream | Notes |
 |---|---|---|---|
 | `GET /healthz` | – | – | `200 {"ok":true}` |
-| `POST /anthropic/v1/messages` | claude-code | `https://api.anthropic.com/v1/messages` | Keep query string. Replace `Authorization` with the real Max token. Forward `anthropic-beta` unchanged. Drop `X-Api-Key` |
+| `POST /anthropic/v1/messages` | claude-code | `https://api.anthropic.com/v1/messages` | Keep query string. Set `X-Api-Key` to the real key. Forward `anthropic-beta` unchanged |
 | `POST /anthropic/v1/messages/count_tokens` | claude-code | same host | same |
-| `POST /openai/responses` | codex | `https://chatgpt.com/backend-api/codex/responses` | Replace `Authorization` and `ChatGPT-Account-ID` with the real values |
-| `GET /openai/models` | codex | `https://chatgpt.com/backend-api/codex/models` | same |
-| `POST /oauth/token` | codex | none | Answer with placeholder tokens for the same session: `{"id_token","access_token","refresh_token"}` taken from `credentials.CodexAuthJSON(secret, now)` |
+| `POST /openai/responses` | codex | `https://api.openai.com/v1/responses` | Set `Authorization` to the real key |
 | anything else | – | – | `403`, egress event `denied` |
 
 Match routes exactly on method + path; reject any request whose `URL.RawPath` is non-empty.
 Stream responses (`FlushInterval: -1`).
 
-**Real credentials:**
-- Claude: token string in `TERRARIUM_CLAUDE_TOKEN_FILE` (trim whitespace).
-- Codex: `auth.json` in `TERRARIUM_CODEX_AUTH_FILE`, a login dedicated to the gateway. The gateway
-  is its **only** refresher: when the access token's `exp` is < 1 h away, or upstream returns
-  `401`, refresh single-flight against `https://auth.openai.com/oauth/token` exactly as Codex does
-  (check the Codex source for client id and body), write the rotated tokens back atomically
-  (temp file + rename, mode 0600), retry the request once.
-- Missing credential for a harness → `503` for that harness's routes; the other harness still works.
+Headers that authenticate a request or choose the account it is billed to are never forwarded from
+the sandbox: `Authorization`, `X-Api-Key`, `Cookie`, `OpenAI-Organization`, `OpenAI-Project`,
+`ChatGPT-Account-ID` and `X-OpenAI-Actor-Authorization`.
+
+**Real credentials:** one key per provider, read from a file (trimmed) that `mise run up` fills from
+the macOS keychain through a compose secret.
+
+| Provider | File | Keychain item |
+|---|---|---|
+| Anthropic | `TERRARIUM_ANTHROPIC_API_KEY_FILE` | `terrarium-anthropic-api-key` |
+| OpenAI (optional) | `TERRARIUM_OPENAI_API_KEY_FILE` | `terrarium-openai-api-key` |
+
+- No key for a provider → `400` `{"error":"<provider> API key is not configured: ..."}` on its
+  routes. The gateway starts without any key, and the other provider still works.
+- Upstream `401` → `400` `{"error":"<provider> rejected the configured API key: ..."}`. The upstream
+  body is dropped because OpenAI's quotes part of the key.
+- Both are `400` because the harnesses retry `503` for up to minutes before showing the message.
 
 **Token budget:** before forwarding inference, if `TokensUsed >= TokenBudget` → `429`
 `{"error":"session token budget exhausted"}` and egress event `denied` reason `budget`. While
 streaming the response through, parse usage and call `store.AddTokensUsed` once per response:
 - Claude SSE: `message_start.message.usage` (`input_tokens` + `cache_creation_input_tokens`) and
   the final `message_delta.usage.output_tokens`; non-streaming JSON: top-level `usage`.
-- Codex SSE: `response.completed` → `response.usage` (`input_tokens` − `input_tokens_details.cached_tokens` + `output_tokens`).
-Count = uncached input + cache writes + output. Usage parsing must never block or alter the stream.
+- Codex SSE: the `response.usage` of the final event (`response.completed`, `.incomplete` or
+  `.failed`); non-streaming JSON: top-level `usage`. `input_tokens` includes
+  `input_tokens_details.cached_tokens` and `.cache_write_tokens`, so both are subtracted from it.
+Count = uncached input + cache writes + output. The same numbers and `pricing.yaml` give the cost
+estimate. Not counted: server-side tools billed per call, and what a vendor bills for a response the
+client abandons (for Claude the output, for Codex everything). Usage parsing must never block or alter the stream.
 
 **Injection guard:** on priced routes (`/anthropic/v1/messages`, `/openai/responses`), when
 `spec.guard` is `monitor` or `block`, scan the tool output that is new in this request: Claude's

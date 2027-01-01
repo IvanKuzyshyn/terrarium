@@ -1,5 +1,8 @@
 # Terrarium: local prototype plan
 
+> Kept as history. `docs/decisions/0001-run-first-platform.md` supersedes it. The subscription logins
+> described here (D2, §5.2, §5.3) have been replaced by API keys: see `docs/contracts/gateway.md`.
+
 This plan targets engineer-driven remote sessions with Claude Code and Codex on subscription auth,
 on one machine.
 
@@ -17,7 +20,7 @@ pipeline, Pi.
 |---|---|---|
 | D1 | Docker Compose runs the local stack | The cloud setup is described in docs, not applied |
 | D2 | Subscriptions only: Claude Max and ChatGPT Plus. No API keys | Spend is quota, not dollars. Credential handling differs per vendor (§5) |
-| D3 | Gateway swaps placeholder credentials for real ones, for both harnesses | No real credential in any sandbox. Claude side carries a terms risk (§5.4). Both swaps need a spike (§9, S1/S2) |
+| D3 | Gateway swaps placeholder credentials for real ones, for both harnesses | No real credential in any sandbox. Both swaps need a spike (§9, S1/S2) |
 | D4 | Postgres-backed reconcile loop instead of Temporal | Must keep a clean migration seam to Temporal (§4.4) |
 | D5 | HTTP API is the control surface; MCP later wraps the same service layer | API handlers stay thin |
 | D6 | Each turn is one harness process that resumes the harness session | Uniform across harnesses; idle sessions cost nothing; no mid-turn steering yet |
@@ -322,19 +325,6 @@ host keychain or password manager at `mise run up`.
 - **Spike S2 result (2026-10-10): works.** Forged JWTs accepted, two-turn resume on the Plus login,
   real token absent from sandbox env, filesystem and logs. (Spike code since removed.)
 
-### 5.4 Terms risk (documented, not hidden)
-
-- Anthropic's terms say developers may not "collect, store, or intermediate Claude.ai credentials
-  or session tokens". A gateway that holds and injects the Max token is close to that line, even
-  for the token owner's own sessions. The prototype runs only the subscription owner's sessions,
-  and the design doc states that a multi-engineer deployment needs either per-engineer
-  subscriptions with each engineer's own token, or API/enterprise billing.
-- OpenAI's terms forbid sharing an account; they don't address a token-injecting proxy, and
-  OpenAI recommends API keys for automation.
-- Fallback if a spike fails or the risk is unacceptable: token in the sandbox behind the same
-  CONNECT allowlist (Claude), one Codex session at a time with `auth.json` in the sandbox (Codex).
-  The threat model covers what that exposes.
-
 ### 5.5 Egress
 
 - `sandbox-net` is a Compose network with `internal: true`: no route out.
@@ -446,7 +436,6 @@ budget, deny); integration tests with `testcontainers-go` for the Docker provide
 
 1. **IaC for the real setup:** deferred (D8). It has to come back before any
    cloud deployment.
-2. **Spike outcomes:** both swaps work (S1, S2); the §5.4 fallback is only needed if the terms
-   risk is judged unacceptable.
+2. **Spike outcomes:** both swaps work (S1, S2).
 3. **Repo access for private repos and PR output** (GitHub App with per-repo token through the
    gateway) is design-only until the core slice works.

@@ -10,8 +10,8 @@ Its purpose is to make the essential building blocks and their trade-offs concre
   and allowed external services.
 - **Sandbox lifecycle management:** provision and monitor sessions, recover from failures, enforce
   timeouts, and clean up resources.
-- **Multi-harness support:** run Claude Code and Codex through a shared platform with harness-specific
-  adapters.
+- **Multi-harness support:** run Claude Code and Codex (experimental) through a shared platform with
+  harness-specific adapters.
 - **Session orchestration and interaction:** coordinate agent runs and follow-up prompts through an
   HTTP API, MCP, and a web UI.
 
@@ -26,10 +26,10 @@ The research behind this project was influenced by
 ## Architecture
 
 A single-machine prototype of an internal platform for remote coding-agent sessions. An engineer
-starts Claude Code or Codex sessions in isolated, disposable Docker sandboxes, then monitors them,
-sends follow-up prompts, attaches to the live stream and stops them, over an HTTP API, MCP or a
-web UI. Sessions run on your own Claude or ChatGPT subscription (one of the two is enough), and
-the real credentials never enter a sandbox.
+starts Claude Code or Codex (experimental) sessions in isolated, disposable Docker sandboxes, then
+monitors them, sends follow-up prompts, attaches to the live stream and stops them, over an HTTP API,
+MCP or a web UI. Sessions are billed to your own API key, and the real credentials never enter a
+sandbox.
 
 - Plan and architecture: `docs/plan/local-prototype-plan.md`
 - Threat model (demonstrated vs design-only controls): `docs/threat-model.md`
@@ -42,7 +42,7 @@ flowchart LR
     API --> PG[(Postgres)]
     API -->|Docker API| SB[sandboxes on internal network]
     WK[worker] --> T[Temporal] --> PG
-    SB -->|placeholders| GW[gateway: real tokens, CONNECT allowlist]
+    SB -->|placeholders| GW[gateway: real keys, CONNECT allowlist]
     GW --> V[Anthropic / OpenAI / allowlisted hosts]
 ```
 
@@ -54,23 +54,25 @@ flowchart LR
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/), running
 - [mise](https://mise.jdx.dev) (`brew install mise`)
 
-Then, in the repository, let mise install the pinned tools: Go, Node, jq, yq, and Claude Code and
-Codex at the same versions as the sandbox image:
+Then, in the repository, let mise install the pinned tools (Go, Node, jq and yq):
 
 ```bash
 mise trust && mise install
 ```
 
-**Accounts.** Terrarium runs both Claude Code and Codex, but one of them is enough; configure only
-what you have. GitHub is optional.
+**Credentials.** An Anthropic API key is enough; the rest is optional.
 
-| Account | Enables | Without it |
+| Credential | Enables | Without it |
 |---|---|---|
-| Claude subscription (Max) | Sessions with `"harness": "claude-code"` | Those sessions fail; Codex sessions still work |
-| ChatGPT subscription (Plus or higher) | Sessions with `"harness": "codex"` | Those sessions fail; Claude Code sessions still work |
+| [Anthropic API key](https://platform.claude.com/settings/keys) | Sessions with `"harness": "claude-code"` | Those sessions fail with an error naming the missing key |
+| [OpenAI API key](https://platform.openai.com/api-keys), optional | Sessions with `"harness": "codex"` | Same, for Codex sessions |
 | GitHub (`gh` logged in, or a fine-grained token), optional | Agents pushing branches and opening PRs on your behalf; private repositories | Public repositories still clone; pushes and PRs are refused |
 
-`mise run credentials` (next step) lets you pick just the accounts you have.
+Every request is billed to these keys and there is no limit in dollars yet, so set a monthly spend
+limit in the vendor's console.
+
+**Codex is experimental.** It is covered by tests against a fake OpenAI API, but has not been run with
+a real key.
 
 ## Setup (once)
 
@@ -78,8 +80,8 @@ what you have. GitHub is optional.
 mise run credentials
 ```
 
-Pick the accounts you have, then follow each login. The Claude and GitHub tokens go to the macOS
-keychain; the Codex login goes to `~/.terrarium/codex`, separate from your own `~/.codex`.
+Pick what you have and paste each key. They go to the macOS keychain, and from there only to the
+gateway. After changing one, run `mise run up` again.
 
 ## Run
 
@@ -113,7 +115,7 @@ The web UI's **Examples** page has ten ready-to-run scenarios: exploring a repos
 tests, a follow-up conversation, forbidden egress, the prompt-injection tripwire, looking for
 credentials, other repositories being off limits, a locked-down preset, an agent reporting failure
 and opening a draft PR. Each one is a single paste for bash or zsh that starts a session, waits for
-the agent and prints the result. Pick Claude Code or Codex, depending on the subscription you have.
+the agent and prints the result. Pick Claude Code or Codex, depending on the API key you have.
 
 ## Use it from another agent (MCP)
 
@@ -129,8 +131,8 @@ mise run test
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
 UI. The Go suite covers the state machine and supervisor (crash and reattach, stop, TTL, idle
-timeout, lost sandbox, orphan cleanup, advisory lock), the gateway (token swap, route allowlist,
-budget, usage accounting, Codex refresh, CONNECT allowlist, GitHub repository and branch checks),
+timeout, lost sandbox, orphan cleanup, advisory lock), the gateway (key swap, route allowlist,
+budget, usage accounting, CONNECT allowlist, GitHub repository and branch checks),
 sandboxd and the API (auth, ownership, limits, SSE).
 
 ## What was built vs reused
