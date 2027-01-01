@@ -30,11 +30,11 @@ func runGateway(ctx context.Context) error {
 		slog.Warn("pricing table unavailable; costs will be marked incomplete", "err", err)
 	}
 	gw := &gateway.Gateway{
-		Store:           st,
-		Pricing:         prices,
-		ClaudeTokenFile: cfg.ClaudeTokenFile,
-		CodexAuthFile:   cfg.CodexAuthFile,
-		GitHubTokenFile: cfg.GitHubTokenFile,
+		Store:            st,
+		Pricing:          prices,
+		AnthropicKeyFile: cfg.AnthropicKeyFile,
+		OpenAIKeyFile:    cfg.OpenAIKeyFile,
+		GitHubTokenFile:  cfg.GitHubTokenFile,
 	}
 	servers := []*http.Server{
 		{Addr: cfg.Addr, Handler: gw.Handler(), ReadHeaderTimeout: 10 * time.Second},

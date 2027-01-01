@@ -2,8 +2,7 @@
 # commands below. Not managed by mise: Docker Desktop and the macOS keychain (credentials).
 
 [env]
-# Harness versions: installed on the host for the logins (below) and baked into the sandbox
-# image (image-agent), so both always match.
+# Harness versions baked into the sandbox image (image-agent).
 CLAUDE_CODE_VERSION = "2.1.296"
 CODEX_VERSION = "0.162.1"
 
@@ -12,10 +11,6 @@ go = "1.27"   # same minor as the golang:1.27 build images
 node = "24"   # same major as the node:24 images
 jq = "1.8.2"
 yq = "4.54.1" # mikefarah/yq, same as the sandbox image
-# mise installs npm packages without running their install scripts; Claude Code's script puts the
-# native binary in place, so it runs here.
-"npm:@anthropic-ai/claude-code" = { version = "{{ env.CLAUDE_CODE_VERSION }}", postinstall = 'node "$MISE_TOOL_INSTALL_PATH/node_modules/@anthropic-ai/claude-code/install.cjs"' }
-"npm:@openai/codex" = "{{ env.CODEX_VERSION }}"
 
 # ---- Run the stack -------------------------------------------------------------------------
 
@@ -25,7 +20,7 @@ depends = ["image-agent"]
 run = '''
 set -eu
 compose="docker compose -f deploy/compose.yaml"
-mkdir -p ~/.terrarium/codex
+mkdir -p ~/.terrarium
 test -f ~/.terrarium/session.key || (umask 077 && openssl rand -hex 32 > ~/.terrarium/session.key)
 test -f ~/.terrarium/web.secret || (umask 077 && openssl rand -hex 32 > ~/.terrarium/web.secret)
 $compose up -d --wait postgres
@@ -34,7 +29,9 @@ $compose stop server
 $compose run --rm --build migrate
 $compose run --rm temporal-schema
 # Real credentials go from the keychain into the gateway's compose secrets only.
-TERRARIUM_CLAUDE_OAUTH_TOKEN="$(security find-generic-password -a "$USER" -s terrarium-claude-oauth -w 2>/dev/null || true)" \
+# A missing item leaves its secret empty: the stack starts and the gateway says what is missing.
+TERRARIUM_ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s terrarium-anthropic-api-key -w 2>/dev/null || true)" \
+TERRARIUM_OPENAI_API_KEY="$(security find-generic-password -a "$USER" -s terrarium-openai-api-key -w 2>/dev/null || true)" \
 TERRARIUM_GITHUB_TOKEN="$(security find-generic-password -a "$USER" -s terrarium-github -w 2>/dev/null || true)" \
 TERRARIUM_GIT_USER_NAME="$(git config --global user.name || true)" \
 TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
@@ -74,17 +71,9 @@ run = "make -C platform image-agent"
 # ---- Credentials ---------------------------------------------------------------------------
 
 [tasks.credentials]
-description = "Set up Claude, Codex and GitHub credentials (interactive)"
+description = "Store the Anthropic, OpenAI and GitHub credentials in the keychain (interactive)"
 dir = "platform"
 run = "go run ./cmd/credentials"
-
-[tasks.codex-login]
-description = "Log in to ChatGPT for the gateway's own Codex credential (separate from ~/.codex)"
-run = '''
-mkdir -p ~/.terrarium/codex
-printf 'cli_auth_credentials_store = "file"\n' > ~/.terrarium/codex/config.toml
-CODEX_HOME=~/.terrarium/codex codex login --device-auth
-'''
 
 # ---- Checks --------------------------------------------------------------------------------
 

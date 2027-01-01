@@ -82,9 +82,24 @@ func TestTurnArgv(t *testing.T) {
 func TestContainerEnvHasNoRealSecrets(t *testing.T) {
 	g := NewWithT(t)
 	env := ContainerEnv("sid", session.Spec{Harness: session.HarnessClaude}, Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}, strings.Repeat("a", 64))
-	g.Expect(env["CLAUDE_CODE_OAUTH_TOKEN"]).To(HavePrefix("sk-ant-oat01-terrarium-"))
+	g.Expect(env["ANTHROPIC_AUTH_TOKEN"]).To(HavePrefix("terrarium-"))
 	g.Expect(env).To(HaveKeyWithValue("NO_PROXY", "gateway"))
-	g.Expect(env).NotTo(HaveKey("ANTHROPIC_API_KEY"), "ANTHROPIC_API_KEY must not be set; it takes precedence over the OAuth token")
+	g.Expect(env).NotTo(HaveKey("OPENAI_API_KEY"), "placeholder for the other harness")
+}
+
+func TestCodexUsesAPIKeyPlaceholder(t *testing.T) {
+	g := NewWithT(t)
+	gw := Gateway{URL: "http://gateway:8080", ProxyHost: "gateway:3128"}
+	spec := session.Spec{Harness: session.HarnessCodex}
+	g.Expect(ContainerEnv("sid", spec, gw, strings.Repeat("a", 64))["OPENAI_API_KEY"]).To(HavePrefix("terrarium-"))
+	files := SetupFiles("sid", spec, gw)
+	g.Expect(files).To(HaveLen(2), "only AGENTS.md and config.toml; no auth.json")
+	g.Expect(files[1].Path).To(Equal(Home + "/.codex/config.toml"))
+	g.Expect(string(files[1].Data)).To(And(
+		ContainSubstring(`base_url = "http://gateway:8080/openai"`),
+		ContainSubstring(`env_key = "OPENAI_API_KEY"`),
+		Not(ContainSubstring("requires_openai_auth")),
+	))
 }
 
 func TestContainerEnvRoutesGitHubThroughGateway(t *testing.T) {
@@ -107,11 +122,11 @@ func TestSetupFilesPublishGuide(t *testing.T) {
 	for harness, path := range map[string]string{session.HarnessClaude: Home + "/.claude/CLAUDE.md", session.HarnessCodex: Home + "/.codex/AGENTS.md"} {
 		t.Run(harness, func(t *testing.T) {
 			g := NewWithT(t)
-			files := SetupFiles("sid", session.Spec{Harness: harness, Repo: "octo/hello"}, gw, strings.Repeat("a", 64), "")
+			files := SetupFiles("sid", session.Spec{Harness: harness, Repo: "octo/hello"}, gw)
 			g.Expect(files).NotTo(BeEmpty())
 			g.Expect(files[0].Path).To(Equal(path))
 			g.Expect(string(files[0].Data)).To(ContainSubstring("terrarium/sid/"))
-			files = SetupFiles("sid", session.Spec{Harness: harness}, gw, strings.Repeat("a", 64), "")
+			files = SetupFiles("sid", session.Spec{Harness: harness}, gw)
 			guide := string(files[0].Data)
 			g.Expect(files[0].Path).To(Equal(path), "without a repo")
 			g.Expect(guide).To(ContainSubstring(OutcomeMarker), "without a repo")

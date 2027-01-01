@@ -1,6 +1,4 @@
-// Package pricing estimates the API-equivalent cost of one model response from list prices
-// (config/pricing.yaml). Subscription runs are not billed per token; the estimate is for comparing
-// subscription and API economics.
+// Package pricing estimates the cost of one model response from list prices (config/pricing.yaml).
 package pricing
 
 import (
