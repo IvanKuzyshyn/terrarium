@@ -100,7 +100,7 @@ func TestFollowUpResumesTheConversation(t *testing.T) {
 func TestFollowUpFallsBack(t *testing.T) {
 	t.Parallel()
 	key := func(e env, id uuid.UUID) string {
-		return snapshotKey(id, testutil.MustRun(t, e.st, id).Snapshot.SHA256)
+		return SnapshotKey(id, testutil.MustRun(t, e.st, id).Snapshot.SHA256)
 	}
 	exec := func(e env, sql string, id uuid.UUID) error {
 		_, err := e.st.Pool().Exec(t.Context(), sql, id)

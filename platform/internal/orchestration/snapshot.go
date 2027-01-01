@@ -41,9 +41,9 @@ type Bucket interface {
 	Keys(ctx context.Context, prefix string) iter.Seq2[string, error]
 }
 
-// snapshotKey contains the checksum, so an attempt that was given up but still runs cannot replace the
+// SnapshotKey contains the checksum, so an attempt that was given up but still runs cannot replace the
 // snapshot that another one has recorded.
-func snapshotKey(id uuid.UUID, sha256 []byte) string {
+func SnapshotKey(id uuid.UUID, sha256 []byte) string {
 	return snapshotPrefix + id.String() + "/" + hex.EncodeToString(sha256) + ".tar.gz"
 }
 
@@ -100,7 +100,7 @@ func (a *Activities) SaveSnapshot(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	checksum := sum.Sum(nil)
-	if err := a.Snapshots.Put(ctx, snapshotKey(id, checksum), file, checksum); err != nil {
+	if err := a.Snapshots.Put(ctx, SnapshotKey(id, checksum), file, checksum); err != nil {
 		return fmt.Errorf("storing the snapshot: %w", err)
 	}
 	expires := time.Now().Add(snapshotRetention)
@@ -139,7 +139,7 @@ func (a *Activities) RestoreSnapshot(ctx context.Context, from, to uuid.UUID) er
 	}
 	defer release()
 
-	object, err := a.Snapshots.Get(ctx, snapshotKey(from, r.Snapshot.SHA256))
+	object, err := a.Snapshots.Get(ctx, SnapshotKey(from, r.Snapshot.SHA256))
 	if errors.Is(err, fs.ErrNotExist) {
 		return unusable("the snapshot is no longer in the storage")
 	}

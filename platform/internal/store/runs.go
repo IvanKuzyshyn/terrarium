@@ -133,6 +133,13 @@ func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
 		if err != nil {
 			return err
 		}
+		if n.FollowUpOf != nil {
+			// Not always the owner of that run.
+			err = appendRunEvent(ctx, tx, *n.FollowUpOf, EventSystem, map[string]string{"message": "continued by " + n.Owner + " in run " + r.ID.String()})
+			if err != nil {
+				return err
+			}
+		}
 		return appendRunEvent(ctx, tx, r.ID, EventLifecycle, map[string]string{"status": r.Status, "message": "run created"})
 	})
 	if errors.Is(err, ErrNotFound) {

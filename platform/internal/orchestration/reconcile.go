@@ -151,7 +151,7 @@ func (r *Reconciler) sweepSnapshot(ctx context.Context, key string) error {
 	case store.SnapshotPending:
 		return nil
 	case store.SnapshotAvailable:
-		if key == snapshotKey(id, rn.Snapshot.SHA256) {
+		if key == SnapshotKey(id, rn.Snapshot.SHA256) {
 			return nil
 		}
 	}

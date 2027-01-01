@@ -181,3 +181,16 @@ Run live on 2027-01-01 on Docker Desktop with the `mise` tasks, a separate Compo
 | A4 | Password changed in the web UI | With a second session and an API token open | Both sessions ended, the token works |
 | A5 | Claude Code as MCP client | `claude mcp add` with a created token, `claude mcp list`, then disable the user | Connected, then `401` |
 | A6 | Parallel logins | 40 clients, made-up names | The server stays at 208 MiB; most get `429` |
+
+## Authorization and snapshot downloads
+
+Run live on 2027-01-01 on Docker Desktop with a separate Compose project without a worker. Two ended runs of `alice`
+with a snapshot of 60 MB were put in the database and the storage by a script.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| Z1 | Download in the web UI | As `alice`, as the admin `root` and as `bob` | Both files have the recorded checksum. `bob` has no button, and the address answers `403` |
+| Z2 | Damaged snapshot | One bit changed in the storage, then a download in the browser and with `curl` | The browser cancels the download and saves nothing, `curl` ends with error 18. The run's events say why |
+| Z3 | What the server's key can do | Read, write and delete through `storage-read`; each key at the other service | Reading works. Writing and deleting get `AccessDenied`, the other key `SignatureDoesNotMatch` |
+| Z4 | Storage down | Stop `storage-read`, then download | `503` at once; the rest of the server works |
+| Z5 | Admin acts on a run of `alice` | Follow up and cancel in the web UI | The follow-up belongs to `root`; the events say `continued by root` and `cancelled by root` |

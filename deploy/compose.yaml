@@ -47,6 +47,11 @@ services:
       TERRARIUM_LOGIN_ALLOWED_HOSTS: ${TERRARIUM_LOGIN_ALLOWED_HOSTS:-localhost}
       # GitHub repositories runs may use (comma-separated owner/name). Empty: none.
       TERRARIUM_GITHUB_REPOS: &github-repos ${TERRARIUM_GITHUB_REPOS:-}
+      TERRARIUM_SNAPSHOT_BUCKET: &snapshot-bucket ${TERRARIUM_SNAPSHOT_BUCKET:-terrarium-snapshots}
+      TERRARIUM_SNAPSHOT_REGION: &snapshot-region ${TERRARIUM_SNAPSHOT_REGION:-us-east-1}
+      # The same variable as the worker's, but by default the read-only service.
+      TERRARIUM_SNAPSHOT_ENDPOINT: ${TERRARIUM_SNAPSHOT_ENDPOINT-http://storage-read:7070}
+    secrets: [storage_read_key]
     ports: ["127.0.0.1:8080:8080"]
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
@@ -136,7 +141,7 @@ services:
 
   # VersityGW: an S3 API for a directory. Keeps the runs' snapshots. Must never join the sandbox network.
   storage:
-    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    image: &storage-image versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
     restart: unless-stopped
     entrypoint:
       - sh
@@ -148,15 +153,35 @@ services:
         mkdir -p "/data/$$BUCKET"
         exec versitygw --quiet --port :7070 --health /healthz posix /data
     environment:
-      BUCKET: &snapshot-bucket ${TERRARIUM_SNAPSHOT_BUCKET:-terrarium-snapshots}
+      BUCKET: *snapshot-bucket
       ROOT_ACCESS_KEY_ID: terrarium
-      VGW_REGION: &snapshot-region ${TERRARIUM_SNAPSHOT_REGION:-us-east-1}
+      VGW_REGION: *snapshot-region
     secrets: [storage_key]
     volumes: [storage-data:/data]
-    healthcheck:
+    healthcheck: &storage-health
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:7070/healthz"]
       interval: 2s
       retries: 30
+
+  # The same files for the server, which only has to hand them out: another key, and no way to write.
+  storage-read:
+    image: *storage-image
+    restart: unless-stopped
+    entrypoint:
+      - sh
+      - -euc
+      - |
+        ROOT_SECRET_ACCESS_KEY="$$(cat /run/secrets/storage_read_key)"
+        test -n "$$ROOT_SECRET_ACCESS_KEY" || { echo "TERRARIUM_STORAGE_READ_KEY is not set" >&2; exit 1; }
+        export ROOT_SECRET_ACCESS_KEY
+        # Without a lock mode: the locks are for writers, and need a file in /data.
+        exec versitygw --quiet --readonly --port :7070 --health /healthz posix --object-lock-mode none /data
+    environment:
+      ROOT_ACCESS_KEY_ID: terrarium
+      VGW_REGION: *snapshot-region
+    secrets: [storage_read_key]
+    volumes: [storage-data:/data:ro]
+    healthcheck: *storage-health
 
   worker:
     <<: *control-plane
@@ -210,6 +235,9 @@ secrets:
   storage_key:
     # Secret key of `storage`; created once by `mise run up`.
     environment: TERRARIUM_STORAGE_KEY
+  storage_read_key:
+    # Secret key of `storage-read`; created once by `mise run up`.
+    environment: TERRARIUM_STORAGE_READ_KEY
   # `mise run up` fills these from the macOS keychain; they are never written to disk in the repo.
   # Empty: requests for that provider are refused with an error naming the key.
   anthropic_api_key:

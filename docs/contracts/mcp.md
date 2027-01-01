@@ -8,8 +8,8 @@ Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `plat
 - Auth: `Authorization: Bearer <API token>`; missing or unknown → `401`. Create one per client in the web UI,
   under **Account**, so that each can be revoked. Runs started over MCP belong to the token's user.
 - Requests from the sandbox network → `403`, as for the HTTP API. Request bodies are limited to 200 KB.
-- The tools call the same functions as the HTTP handlers, so validation, limits, idempotency and ownership
-  are the same: everyone can read every run, only its owner can cancel it or follow up on it. Caller mistakes come back as
+- The tools call the same functions as the HTTP handlers, so validation, limits, idempotency and
+  [authorization](api.md#authorization) are the same. Snapshots can be downloaded only over HTTP. Caller mistakes come back as
   tool errors (`isError: true`) with the message, internal failures as "internal error".
 - When a client disconnects, its call stops. The run itself goes on.
 
@@ -26,7 +26,7 @@ Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `plat
 | `get_run_events` | `id`, `after`?, `kind`?, `limit`? (1–50, default 20) | `{events[], next_after, has_more}`, oldest first. `payload` is the event's JSON as a string |
 | `cancel_run` | `id` | Result |
 
-A Result is the `Run` of the HTTP API, including the `result` that the agent submitted and the state of its `snapshot`, plus
+A Result is the `Run` of the HTTP API, including the `result` that the agent submitted, the state of its `snapshot` and the caller's `allowed_actions`, plus
 `final_message`, the agent's last message, once the run has ended. If the run did not succeed, that can be
 an intermediate message. A run that ended as `needs_input` asks for something in `result.summary`; answer with `follow_up_run`.
 

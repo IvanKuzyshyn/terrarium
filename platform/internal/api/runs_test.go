@@ -20,6 +20,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"terrarium/internal/api"
+	"terrarium/internal/authz"
 	"terrarium/internal/catalog"
 	"terrarium/internal/run"
 	"terrarium/internal/store"
@@ -107,6 +108,7 @@ func TestCreateRun(t *testing.T) {
 	))
 	code, got = e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
 	g.Expect(code).To(Equal(http.StatusOK), "every user can read every run")
+	body["allowed_actions"] = []any{} // they depend on who asks
 	g.Expect(got).To(Equal(body))
 	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")
 	g.Expect(e.st.SetRunRuntime(t.Context(), uuid.MustParse(body["id"].(string)), "runc")).To(Succeed())
@@ -187,7 +189,7 @@ func TestPresetEditsDoNotAffectExistingRuns(t *testing.T) {
 	g.Expect(os.WriteFile(path, []byte(edited), 0o600)).To(Succeed())
 	cat, err := catalog.Load(path)
 	g.Expect(err).NotTo(HaveOccurred())
-	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Log: testutil.Logger()}).Handler())
+	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, Log: testutil.Logger()}).Handler())
 	t.Cleanup(srv.Close)
 	e.srv = srv
 
@@ -251,7 +253,7 @@ func TestCancelRun(t *testing.T) {
 	}
 	id := e.createRun(t, alice, "queued")
 	code, _ := cancel(id, bob)
-	g.Expect(code).To(Equal(http.StatusForbidden), "only the owner can cancel")
+	g.Expect(code).To(Equal(http.StatusForbidden), "neither the owner nor an admin")
 	for range 2 { // cancelling a finished run is a no-op
 		code, body := cancel(id, alice)
 		g.Expect(code).To(Equal(http.StatusOK), "%v", body)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"terrarium/internal/authz"
 	"terrarium/internal/catalog"
 	"terrarium/internal/run"
 	"terrarium/internal/store"
@@ -54,6 +55,7 @@ type runJSON struct {
 	Snapshot        *snapJSON   `json:"snapshot,omitempty" jsonschema:"what was kept of the run's workspace and transcript; omitted until the run has ended"`
 	FollowUp        *followJSON `json:"follow_up,omitempty" jsonschema:"only if the run continues an earlier one"`
 	FollowUps       []string    `json:"follow_ups,omitempty" jsonschema:"the runs that continue this one, oldest first; omitted in lists"`
+	AllowedActions  []string    `json:"allowed_actions" jsonschema:"what you may do with the run, if its status allows it: cancel, follow_up and download_snapshot (HTTP API and web UI only)"`
 	CreatedAt       time.Time   `json:"created_at"`
 	StartedAt       *time.Time  `json:"started_at,omitempty"`
 	EndedAt         *time.Time  `json:"ended_at,omitempty"`
@@ -74,8 +76,14 @@ type followJSON struct {
 	Reason     string `json:"reason,omitempty" jsonschema:"why it is less than the conversation although start_clean is false"`
 }
 
-// toRunJSON leaves out FollowUps (see oneRun).
-func toRunJSON(r store.Run) runJSON {
+// toRunJSON shows a run to the caller. It leaves out FollowUps (see oneRun).
+func (s *Server) toRunJSON(ctx context.Context, r store.Run) runJSON {
+	allowed := []string{}
+	for _, action := range authz.Actions {
+		if s.Policy.Check(caller(ctx).user, action, r) == nil {
+			allowed = append(allowed, string(action))
+		}
+	}
 	var snapshot *snapJSON
 	if s := r.Snapshot; s.Status != "" {
 		snapshot = &snapJSON{s.Status, s.Reason, s.Bytes, s.ExpiresAt}
@@ -87,12 +95,12 @@ func toRunJSON(r store.Run) runJSON {
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, FollowUp: followUp, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, FollowUp: followUp, AllowedActions: allowed, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 
 func (s *Server) oneRun(ctx context.Context, r store.Run) (runJSON, error) {
-	out := toRunJSON(r)
+	out := s.toRunJSON(ctx, r)
 	ids, err := s.Store.FollowUps(ctx, r.ID)
 	for _, id := range ids {
 		out.FollowUps = append(out.FollowUps, id.String())
@@ -180,8 +188,9 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 
 // continueRun starts a run that goes on where an ended one stopped. The harness and the repository stay the
 // same, because the conversation and the workspace belong to them. The limits are those the preset has now.
+// The new run belongs to who, whoever owns the earlier one.
 func (s *Server) continueRun(ctx context.Context, who, key, rawID string, req followUpRequest) (store.Run, error) {
-	from, err := s.ownRun(ctx, who, rawID, "follow up on")
+	from, err := s.runFor(ctx, rawID, authz.FollowUp)
 	if err != nil {
 		return store.Run{}, err
 	}
@@ -278,7 +287,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	out := make([]runJSON, 0, len(list))
 	for _, rn := range list {
 		rn.Prompt, rn.Result = "", nil // up to 100 KB each
-		out = append(out, toRunJSON(rn))
+		out = append(out, s.toRunJSON(r.Context(), rn))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": out, "total": total})
 }
@@ -293,17 +302,20 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	s.writeRun(w, r, http.StatusOK, rn, err)
 }
 
-// ownRun returns a run that who may change: everyone can read all runs, but only the owner can do more.
-func (s *Server) ownRun(ctx context.Context, who, rawID, what string) (store.Run, error) {
+// runFor returns a run if the caller may do action with it.
+func (s *Server) runFor(ctx context.Context, rawID string, action authz.Action) (store.Run, error) {
 	rn, err := s.findRun(ctx, rawID)
-	if err == nil && rn.Owner != who {
-		err = &clientError{http.StatusForbidden, "only " + rn.Owner + ", who started this run, can " + what + " it"}
+	if err != nil {
+		return rn, err
 	}
-	return rn, err
+	if err := s.Policy.Check(caller(ctx).user, action, rn); err != nil {
+		return store.Run{}, &clientError{http.StatusForbidden, err.Error()}
+	}
+	return rn, nil
 }
 
 func (s *Server) stopRun(ctx context.Context, who, rawID string) (store.Run, error) {
-	rn, err := s.ownRun(ctx, who, rawID, "cancel")
+	rn, err := s.runFor(ctx, rawID, authz.Cancel)
 	if err == nil {
 		rn, err = s.Store.CancelRun(ctx, rn.ID, who)
 	}
