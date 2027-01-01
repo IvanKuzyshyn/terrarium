@@ -49,6 +49,21 @@ chose the agents' commands, except in the last three rows.
 | Real Claude Code, rejected submission | Haiku 5.5, asked to try an extra field first | Refused, corrected and accepted; $0.002 |
 | Real Claude Code, missing information | Haiku 4.5, before the stop hook existed | Asked its question in the reply and submitted nothing, so the run `failed`; $0.049. This is why there is a stop hook; it has not been tried with a real model |
 
+Draft pull requests, run live the same way on 2027-01-01 on Docker Desktop with plain containers, Claude Code,
+a fake model API and a fake GitHub (REST API and git over HTTPS). Real GitHub has not been tried.
+
+| Drill | How | Result |
+|---|---|---|
+| Repository not listed | Create a run with an empty list, then with another repository on it; take the repository off the list during a run | `400` naming the setting and the allowed repositories; the running agent gets `403` for fetch, push, pull request and check |
+| Other changes | Push to `main`, an existing branch, a new branch and a tag, delete a branch; merge, edit, review, GraphQL, create a ref, a pull request that is not a draft or from another branch | All refused; GitHub received only the run's own push and draft pull request |
+| Wrong number, then fixed | Submit `99`, then the right number | The command says that it does not exist; then `succeeded` with the checked commit |
+| Changed after submitting | Mark the pull request as ready while the agent still works | `failed: ... pull request #2: it is not a draft` |
+| Result written without `submit-result` | Pull request from a fork, another branch, closed; a forged `checked_commit` | `failed: agent submitted an invalid result: ...` each time |
+| GitHub down, over its rate limit or not answering while submitting | Back before or soon after the agent has exited | Accepted with a warning, run stays `running`, then `succeeded` with the checked commit |
+| Worker killed while it waits for GitHub | `docker kill`, started again | The next worker checked and stored the result |
+| GitHub stays down | `502` from submission on | `failed: running the agent failed: pull request #12 could not be checked: GitHub answered 502` after 4.5 minutes |
+| Cancelled while GitHub is down | After submitting | `cancelled` after 30 s |
+
 ## Gateway and sandbox
 
 From the earlier session-based version, on 2026-10-10 (Docker Desktop 29.5.3, Claude Code 2.1.296,

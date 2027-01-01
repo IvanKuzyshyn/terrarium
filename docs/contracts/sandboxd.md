@@ -52,9 +52,10 @@ all output (the state is captured after the process's pipes are closed and logs 
 object with `run.ParseResult` and then replaces `/home/agent/.terrarium/result.json` in one step. If
 something is wrong, it exits with status 1, names every problem it found and leaves an earlier result as it is.
 Unknown or repeated fields, invalid UTF-8 and control characters other than line breaks and tabs are refused.
+A pull request is also checked on GitHub through the gateway ([api.md](api.md#pull-requests)).
 
 After the agent has exited, the worker reads the file with `GET /files`, at most 256 KB of it, and applies
-the same check. The command is only a convenience for the agent, which can write the file itself.
+the same checks. The command is only a convenience for the agent, which can write the file itself.
 
 The agent learns about the command in three ways, none of which changes the user's prompt:
 - the format, in `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`;
