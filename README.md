@@ -28,7 +28,7 @@ The research behind this project was influenced by
 A single-machine prototype of an internal platform for remote coding agents. An engineer starts a
 **run**: one prompt for Claude Code or Codex (experimental) in a fresh, disposable Docker sandbox. They
 follow its live stream and can cancel it. The sandbox is removed when the run ends, and
-a snapshot of its workspace is kept for 30 days. Runs are billed to
+a snapshot of its workspace and conversation is kept for 30 days. A **follow-up** continues from there in a new run. Runs are billed to
 your own API key, and the real credentials never enter a sandbox.
 
 - Design: `docs/decisions/0001-run-first-platform.md` (the earlier plan is in `docs/plan/`)
@@ -228,7 +228,9 @@ curl -s localhost:8080/runs/$RUN -H "Authorization: Bearer $TOKEN" | jq
 ```
 
 The agent submits a result: `succeeded`, `failed` or `needs_input`, a summary, and an answer, a report or a
-draft pull request, which is checked on GitHub. A run without one is `failed`. `POST /runs/$RUN/cancel` stops a run. Presets (`platform/config/presets.yaml`) set the limits and the hosts
+draft pull request, which is checked on GitHub. A run without one is `failed`. `POST /runs/$RUN/cancel` stops a run. To answer a
+run that needs input, or to ask for more, follow up on it with `POST /runs/$RUN/follow-up` and a `prompt`: the agent goes on
+in the same conversation, workspace and branch, or with `"start_clean": true` in a clean workspace. Presets (`platform/config/presets.yaml`) set the limits and the hosts
 a sandbox may reach; run `mise run up` after changing them.
 
 ## Tests
@@ -239,7 +241,7 @@ mise run test
 
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
 UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
-orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), the gateway (key swap, route allowlist, budget, usage
+orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), follow-ups (fallbacks, branches, chains), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
 ownership, idempotency, SSE). It needs Postgres but no Temporal server.
 

@@ -7,7 +7,7 @@ status.
 
 **Auth:** every endpoint except `/healthz` and `/login/{provider}` requires `Authorization: Bearer <token>`
 with an API token or a session token, see [Authentication](#authentication). Missing or unknown token → `401`. Every user can list and read
-every run; only its owner (the user who created it) can cancel it, anyone else → `403`.
+every run; only its owner (the user who created it) can cancel it or follow up on it, anyone else → `403`.
 
 The same operations are available as MCP tools: [mcp.md](mcp.md).
 
@@ -28,6 +28,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` and `result` |
 | `GET` | `/runs/{id}` | – | `200 Run` |
 | `POST` | `/runs/{id}/cancel` | – | `200 Run` |
+| `POST` | `/runs/{id}/follow-up` | `{"prompt":"...", "name":"..."?, "model":"..."?, "start_clean":false?}`, optional header `Idempotency-Key` | `202 Run`, the new run; see [Follow-ups](#follow-ups) |
 | `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
 
 Validation: `name` required, 1–120 characters after trimming, not unique (runs are identified by `id`
@@ -83,7 +84,7 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 | Ends as | When |
 |---|---|
 | `succeeded` | The agent submitted a result with this status |
-| `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer by starting a new run |
+| `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer with a [follow-up](#follow-ups) |
 | `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning failed, the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
 | `cancelled` | The owner cancelled it before a result was submitted |
 
@@ -128,6 +129,9 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "runtime": "runsc",
   // See Snapshots. Omitted until the run has ended, and for runs that ended before there were snapshots
   "snapshot": {"status": "available", "size_bytes": 48211, "expires_at": "RFC3339"},
+  // See Follow-ups. Omitted if the run does not continue another one
+  "follow_up": {"of": "uuid", "start_clean": false, "branch": "terrarium/<run id>/...", "inherited": "conversation"},
+  "follow_ups": ["uuid"],          // the runs that continue this one, oldest first; omitted in lists and if none
   "created_at": "RFC3339",
   "started_at": "RFC3339",         // omitted until it starts
   "ended_at": "RFC3339"            // omitted until it ends
@@ -149,7 +153,7 @@ status. A result is a claim: an agent can still report success wrongly.
 | `summary` | Required, at most 1000 characters: what was done, why it failed or what the agent needs |
 | `answer` | The reply to the prompt, at most 10 KB |
 | `report` | A longer document in Markdown, at most 100 KB |
-| `pull_request` | `{"number": 12, "checked_commit": "<sha>"}`, an open draft pull request in the run's `repo` from a branch of the run. The agent submits only `number`; see [Pull requests](#pull-requests) |
+| `pull_request` | `{"number": 12, "checked_commit": "<sha>", "checked_branch": "terrarium/..."}`, an open draft pull request in the run's `repo` from a branch of the run or the one it inherited. The agent submits only `number`; see [Pull requests](#pull-requests) |
 
 `succeeded` comes with exactly one of `answer`, `report` and `pull_request`, the others with at most one.
 Everything in a result is untrusted text: render it without interpreting HTML, and do not turn its links
@@ -183,13 +187,13 @@ second check decides, because the agent cannot influence it. It is made for ever
 | GitHub is down or its rate limit is reached when submitting | The result is accepted, and the agent is told that the check is still to come |
 | The same at the end | The run stays `running` and the worker asks again for about 5 minutes, longer if GitHub does not answer at all. Then `failed: running the agent failed: pull request #12 could not be checked: ...`. The pull request stays on GitHub, but the run never has an unchecked one |
 | Cancelled or timed out while the worker waits for GitHub | The worker tries for another 30 seconds, then `cancelled` or `failed: timed out after 30m0s` |
-| The pull request changes after the run has ended | The run does not change. `checked_commit` is the head commit that was checked. It is missing for runs from before pull requests were checked |
+| The pull request changes after the run has ended | The run does not change. `checked_commit` is the head commit that was checked and `checked_branch` its branch. Each is missing for runs from before it was recorded |
 
 ### Snapshots
 
 When a run has ended, whatever its outcome, the worker archives the workspace and the agent's transcript
 before it removes the sandbox. The run has its final status by then, and a problem with the snapshot never
-changes it. Follow-up runs will start from a snapshot; nothing can open or download one yet.
+changes it. [Follow-ups](#follow-ups) start from a snapshot; nothing can open or download one yet.
 
 | `snapshot.status` | Meaning |
 |---|---|
@@ -207,6 +211,46 @@ changes it. Follow-up runs will start from a snapshot; nothing can open or downl
 | `the run's workflow ended unexpectedly` | Somebody terminated it in Temporal |
 
 What is in an archive: [sandboxd.md](sandboxd.md#snapshots).
+
+### Follow-ups
+
+`POST /runs/{id}/follow-up` continues a run that has ended, whatever its outcome, in a new run. That one has its
+own sandbox, limits, credentials and result, and its `prompt` is only what the user wrote.
+
+- **Fixed:** harness, repository and preset are those of the earlier run, because neither agent can read the
+  other's conversation and the files belong to the repository. The preset's limits are those it has now.
+- **Can change:** `name` and `model`, by default those of the earlier run.
+- **Errors:** `403` for anyone but the owner; `409` if the run has not ended; `400` if the repository is no longer
+  on the operator's list or the preset is gone. `Idempotency-Key` works as for `POST /runs`.
+
+`follow_up.inherited` says what the run started with. It is missing until the sandbox is ready. An event of kind
+`system` says the same.
+
+| `inherited` | The new agent has |
+|---|---|
+| `conversation` | The conversation, in which the new prompt is the next message, and the workspace as the earlier run left it |
+| `workspace` | The workspace, but a new conversation. `reason` says why |
+| `result` | A fresh clone with the earlier branch checked out, or an empty workspace without a repository. `reason` says why, unless `start_clean` asked for it |
+
+Every follow-up also finds the prompts, errors and results of up to 10 runs before it in
+`/home/agent/.terrarium/earlier-runs.json`, and its instructions point to that file.
+
+| Snapshot of the earlier run | Outcome |
+|---|---|
+| `available` | `conversation`, or `workspace` if the conversation is not in it |
+| `pending` | The follow-up stays `queued` until the snapshot is ready, at most 15 minutes, and can be cancelled. None of its run time passes. With `start_clean` it does not wait |
+| `expired`, `missing`, gone from the storage, damaged | `result` with the reason, in a clean workspace |
+| The storage does not answer | Tried again, then `failed: provisioning failed: the earlier run's snapshot cannot be restored now; ...`. It does not fall back, because the files may be back soon |
+
+**Branch.** `follow_up.branch` is where the earlier run published its work: the branch of its checked pull
+request, else the last one it pushed to, else the one it had inherited itself. It is fixed when the follow-up is created.
+The new run may push to it, so the open draft pull request goes on, and submits the same number again. Or it starts a branch
+of its own.
+
+**Chains.** Each follow-up continues the run named in `of`, not the newest one, and the branch is passed on. If
+that run is itself a follow-up whose agent never started, the snapshot and conversation are taken from the run
+before it. A run can have several follow-ups, also at once. They share its branch but not their
+workspaces: the second push is refused by GitHub as not a fast-forward, and that agent has to merge first.
 
 ### Events
 

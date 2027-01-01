@@ -136,8 +136,8 @@ agent reads can carry instructions, and the gateway attaches the token to clones
 | `GET /github/{repo}.git/info/refs?service=git-upload-pack` | `https://github.com/{repo}.git/...` | only the `service` query parameter |
 | `POST /github/{repo}.git/git-upload-pack` | same | – |
 | `GET /github/{repo}.git/info/refs?service=git-receive-pack` | same | GitHub token required |
-| `POST /github/{repo}.git/git-receive-pack` | same | Every ref update creates or updates `refs/heads/terrarium/<run-id>/*`; no other branch, no tags, no deletes, no signed pushes. Encoded bodies `415` |
-| `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON with only `title`, `body`, `head`, `base` and `draft`, each at most once. `head` is a branch of this run, `draft` is `true`. The body is encoded again before it is sent |
+| `POST /github/{repo}.git/git-receive-pack` | same | Every ref update creates or updates `refs/heads/terrarium/<run-id>/*` or the inherited branch; no other branch, no tags, no deletes, no signed pushes. Encoded bodies `415` |
+| `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON with only `title`, `body`, `head`, `base` and `draft`, each at most once. `head` is a branch of this run or the inherited branch, `draft` is `true`. The body is encoded again before it is sent |
 | `GET /github/check/pulls/{number}` | `https://api.github.com/repos/{repo}/pulls/{number}` | GitHub token required; see below |
 | anything else | – | `403`, egress event `denied` |
 
@@ -146,11 +146,17 @@ auto-merge, or use GraphQL. Creating a pull request refuses GitHub's other field
 the branch from a fork and `issue` turns an existing issue into the pull request. Of the sandbox's headers
 only those git needs are forwarded, so `X-HTTP-Method-Override` cannot change what a request does.
 
+**The inherited branch.** A follow-up may also push to the one branch on which the earlier run published its work
+([api.md](api.md#follow-ups)). The name must match exactly. It comes from the run's row in the database, where the server
+put it when the follow-up was created, from the checked pull request or the pushes that the gateway had allowed.
+So it always starts with the prefix of an earlier run of the chain, and nothing a sandbox says later changes it.
+Force pushes cannot be told apart from others here, for this branch as for the run's own.
+
 **Checking a pull request.** The gateway asks GitHub and answers:
 
 | Answer | When |
 |---|---|
-| `200 {"commit":"<head sha>"}` | It is open and a draft, and its head is a `terrarium/<run-id>/` branch in this repository, not in a fork |
+| `200 {"commit":"<head sha>","branch":"terrarium/..."}` | It is open and a draft, and its head is a `terrarium/<run-id>/` branch or the inherited branch in this repository, not in a fork |
 | `422 {"error":"it is not a draft"}` | It is not, it does not exist, or there is no GitHub token |
 | `503 {"error":"GitHub's rate limit is reached"}` | GitHub does not answer within 15 seconds or answers anything but `200` and `404`, redirects included |
 

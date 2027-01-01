@@ -1,7 +1,7 @@
 # MCP contract (v1)
 
 The server offers the run operations of the [HTTP API](api.md) as MCP tools, so another agent (Claude
-Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/internal/api/mcp.go`.
+Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `platform/internal/api/mcp.go`.
 
 - Endpoint: `POST http://127.0.0.1:8080/mcp`, Streamable HTTP, stateless (no `Mcp-Session-Id`), JSON
   responses. Same process and port as the HTTP API.
@@ -9,7 +9,7 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
   under **Account**, so that each can be revoked. Runs started over MCP belong to the token's user.
 - Requests from the sandbox network → `403`, as for the HTTP API. Request bodies are limited to 200 KB.
 - The tools call the same functions as the HTTP handlers, so validation, limits, idempotency and ownership
-  are the same: everyone can read every run, only its owner can cancel it. Caller mistakes come back as
+  are the same: everyone can read every run, only its owner can cancel it or follow up on it. Caller mistakes come back as
   tool errors (`isError: true`) with the message, internal failures as "internal error".
 - When a client disconnects, its call stops. The run itself goes on.
 
@@ -19,6 +19,7 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
 |---|---|---|
 | `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`) |
 | `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`; the error for a `repo` that is not allowed lists those that are), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
+| `follow_up_run` | `id` of a run that has ended, `prompt`, `name`?, `model`?, `start_clean`?, `idempotency_key`? (as `POST /runs/{id}/follow-up`) | Result of the new run |
 | `get_run` | `id` | Result |
 | `list_runs` | `status[]`?, `limit`? (1–50, default 20), `offset`? | `{runs[], total}`, newest first, without `prompt` and `result` |
 | `wait_for_run` | `id`, `timeout_seconds`? (1–50, default 30) | Result, as soon as the run has ended. At the timeout: its current state with `timed_out: true`; call again to go on waiting |
@@ -27,7 +28,7 @@ Code, Codex, Cursor...) can start, follow and cancel runs. Code: `platform/inter
 
 A Result is the `Run` of the HTTP API, including the `result` that the agent submitted and the state of its `snapshot`, plus
 `final_message`, the agent's last message, once the run has ended. If the run did not succeed, that can be
-an intermediate message. A run that ended as `needs_input` asks for something in `result.summary`.
+an intermediate message. A run that ended as `needs_input` asks for something in `result.summary`; answer with `follow_up_run`.
 
 The wait is at most 50 seconds because common MCP clients give up on a call after 60.
 

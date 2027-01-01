@@ -85,7 +85,8 @@ temporary disk space.
 
 For a restore the worker checks the checksum of the whole archive before it sends any of it to the new
 sandbox, whose `sandboxd` unpacks it. All checks are repeated there, and each of the three directories is
-opened with Go's `os.Root`, so that neither a path nor a link leads out of it.
+opened with Go's `os.Root`, so that neither a path nor a link leads out of it. An empty archive empties the three
+directories, which a follow-up uses when a restore has failed halfway.
 
 Every hour the worker deletes the objects that are older than 30 days or that no run refers to, for example
 from a worker that died between the upload and recording it.
@@ -99,7 +100,8 @@ from a worker that died between the upload and recording it.
   `terrarium.instance`, env `SANDBOXD_TOKEN` + harness env.
 - Because `/home/agent` is a fresh volume, sandboxd must create `/home/agent/.sandboxd` and
   `/home/agent/work` at startup.
-- Two command ids are used: `clone` and `agent`. Every attempt starts them by these ids, so a worker
+- Two command ids are used: `clone` and `agent`. Follow-ups also use `transcript`, which looks for the earlier
+  conversation, and `branch`, which checks out the earlier branch. Every attempt starts them by these ids, so a worker
   that takes over attaches to the running process instead of starting a second one. The log offsets are
   stored in Postgres together with the events read up to them.
 - The container is never restarted once the agent has started. If it is gone, the run fails.
