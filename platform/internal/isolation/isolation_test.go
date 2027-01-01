@@ -299,7 +299,7 @@ func testHistory(t *testing.T, b *box) {
 	}
 	g.Expect(b.run(t, offline("rev-list", "--count", "HEAD")...)).To(Equal("3\n"))
 
-	show := []string{"show", "origin/test:README"}
+	show := []string{"show", "origin/test:CONTRIBUTING.md"}
 	fails(offline(show...))
 	b.run(t, git(show...)...)
 	b.run(t, offline(show...)...)
