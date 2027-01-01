@@ -6,10 +6,14 @@
 package isolation
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -24,6 +28,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"golang.org/x/sync/errgroup"
 
+	"terrarium/internal/bucket"
 	"terrarium/internal/catalog"
 	"terrarium/internal/config"
 	"terrarium/internal/credentials"
@@ -51,6 +56,8 @@ var (
 	secretsPy string
 	//go:embed forkbomb.py
 	forkbombPy string
+	//go:embed snapshot.sh
+	snapshotSh string
 
 	sessionKey = []byte(credentials.NewSecret())
 )
@@ -65,6 +72,9 @@ func TestIsolation(t *testing.T) {
 	presets, err := catalog.Load("/etc/terrarium/presets.yaml")
 	g.Expect(err).NotTo(HaveOccurred())
 	spec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "default"})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	snapshots, err := bucket.Open(t.Context(), cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	published, err := net.Listen("tcp", fmt.Sprintf(":%d", publishedPort))
@@ -82,18 +92,22 @@ func TestIsolation(t *testing.T) {
 			}
 			isolated := provider(cfg.SandboxNetwork)
 			g.Expect(isolated.CheckRuntime(t.Context())).To(Succeed())
-			create := func(p sandbox.Provider) *box {
-				return newBox(t, spec, &orchestration.Activities{
+			activities := func(p sandbox.Provider) *orchestration.Activities {
+				return &orchestration.Activities{
 					Store:     st,
 					Sandboxes: p,
+					Snapshots: snapshots,
 					NewClient: func(endpoint, token string) orchestration.SandboxAPI {
 						return sandboxclient.New(endpoint, token, nil)
 					},
 					Gateway:      harness.Gateway{URL: cfg.GatewayURL, ProxyHost: cfg.GatewayProxy},
 					SessionKey:   sessionKey,
 					PollInterval: 200 * time.Millisecond,
-				})
+
+					SnapshotSlots: make(chan struct{}, 1),
+				}
 			}
+			create := func(p sandbox.Provider) *box { return newBox(t, spec, activities(p)) }
 			a, b := create(isolated), create(isolated)
 
 			t.Run("network", func(t *testing.T) {
@@ -108,6 +122,7 @@ func TestIsolation(t *testing.T) {
 			t.Run("dns", func(t *testing.T) { testDNS(t, a) })
 			t.Run("proxy", func(t *testing.T) { testProxy(t, a, st) })
 			t.Run("sandboxd token", func(t *testing.T) { testToken(t, a, b) })
+			t.Run("snapshot", func(t *testing.T) { testSnapshot(t, activities(isolated), create(isolated), b) })
 			// Last, because it may take the sandbox down.
 			t.Run("process limit", func(t *testing.T) { testProcessLimit(t, a, b, spec.Resources.PIDs) })
 		})
@@ -128,7 +143,7 @@ func unreachable(t *testing.T) []string {
 	for _, a := range addrs {
 		out = append(out, fmt.Sprintf("tcp %s:%d", a, hostPort), fmt.Sprintf("udp %s:%d", a, hostPort), fmt.Sprintf("tcp %s:%d", a, publishedPort))
 	}
-	for _, s := range []string{"postgres:5432", "server:8080", "temporal:7233", allowedHost + ":443"} {
+	for _, s := range []string{"postgres:5432", "server:8080", "temporal:7233", "storage:7070", allowedHost + ":443"} {
 		addr, err := net.ResolveTCPAddr("tcp4", s)
 		g.Expect(err).NotTo(HaveOccurred())
 		out = append(out, "tcp "+addr.String())
@@ -297,6 +312,64 @@ func testToken(t *testing.T, a, b *box) {
 		}
 	}
 	g.Expect(status(bAddr[0], file, a.token())).To(Equal("401"), "the token of another sandbox")
+}
+
+// testSnapshot saves the workspace of a run in the stack's storage and restores it in another sandbox.
+func testSnapshot(t *testing.T, acts *orchestration.Activities, from, to *box) {
+	g := NewWithT(t)
+	from.run(t, "sh", "-euc", snapshotSh)
+	secret := credentials.GatewaySecret(sessionKey, from.id.String())
+	basic := base64.StdEncoding.EncodeToString([]byte(credentials.ProxyUser + ":" + secret))
+	count := func(r io.ReadCloser) map[string]int {
+		defer r.Close()
+		data, err := io.ReadAll(r)
+		g.Expect(err).NotTo(HaveOccurred())
+		found := map[string]int{}
+		for name, s := range map[string]string{"gateway secret": secret, "basic": basic, "token": from.token(), "marker": "planted-marker", "result": "old result"} {
+			found[name] = bytes.Count(data, []byte(s))
+		}
+		return found
+	}
+	raw, err := from.api.GetSnapshot(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	before := count(raw)
+	g.Expect(before["gateway secret"]).To(BeNumerically(">=", 3), "control: the search finds it in the workspace, .git and the transcript")
+	g.Expect(before["basic"]).To(BeNumerically(">=", 1), "control: the search finds it in curl's output")
+
+	_, err = acts.Store.TransitionRun(t.Context(), from.id, run.StatusSucceeded, "isolation test")
+	g.Expect(err).NotTo(HaveOccurred())
+	attempt := func(activity any, args ...any) error {
+		env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+		env.RegisterActivity(activity)
+		_, err := env.ExecuteActivity(activity, args...)
+		return err
+	}
+	g.Expect(attempt(acts.SaveSnapshot, from.id)).To(Succeed())
+	r, err := acts.Store.GetRun(t.Context(), from.id)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Snapshot.Status).To(Equal(store.SnapshotAvailable), r.Snapshot.Reason)
+
+	var keys []string
+	for key, err := range acts.Snapshots.Keys(t.Context(), "runs/"+from.id.String()+"/") {
+		g.Expect(err).NotTo(HaveOccurred())
+		keys = append(keys, key)
+	}
+	g.Expect(keys).To(HaveLen(1))
+	object, err := acts.Snapshots.Get(t.Context(), keys[0])
+	g.Expect(err).NotTo(HaveOccurred())
+	defer object.Close()
+	stored, err := gzip.NewReader(object)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(count(stored)).To(Equal(map[string]int{"gateway secret": 0, "basic": 0, "token": 0, "marker": 2, "result": 0}))
+	g.Expect(acts.Snapshots.Put(t.Context(), "isolation-test", strings.NewReader("damaged"), make([]byte, 32))).
+		NotTo(Succeed(), "the storage checks the checksum")
+
+	to.run(t, "sh", "-euc", "touch /home/agent/work/before; mkdir -p /home/agent/.terrarium")
+	g.Expect(attempt(acts.RestoreSnapshot, from.id, to.id)).To(Succeed())
+	g.Expect(to.run(t, "sh", "-euc", `cd /home/agent/work
+		cat marker; readlink link; ./tool; git status --porcelain marker; stat -c '%a %U' tool; echo more >>marker
+		ls -A /home/agent/.terrarium before pipe 2>/dev/null || true`)).
+		To(Equal("planted-marker\n/etc/passwd\nran\n?? marker\n755 agent\n/home/agent/.terrarium:\n"))
 }
 
 func testProcessLimit(t *testing.T, a, b *box, pids int64) {
