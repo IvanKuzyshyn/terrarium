@@ -101,6 +101,18 @@ type Worker struct {
 	UserDailyLimit USD `env:"TERRARIUM_USER_DAILY_LIMIT_USD" envDefault:"10"`
 }
 
+type Webhook struct {
+	DatabaseURL string `env:"DATABASE_URL,required"`
+	Addr        string `env:"TERRARIUM_WEBHOOK_ADDR" envDefault:":8080"`
+	Files
+	// Same list as the server's.
+	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
+	// host:port of the Temporal frontend.
+	TemporalAddress string `env:"TERRARIUM_TEMPORAL_ADDRESS" envDefault:"temporal:7233"`
+	// File with a line name=value for each secret that trigger files name.
+	TriggerSecretsFile string `env:"TERRARIUM_TRIGGER_SECRETS_FILE" envDefault:"/run/secrets/trigger_secrets"`
+}
+
 type Migrate struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
 }

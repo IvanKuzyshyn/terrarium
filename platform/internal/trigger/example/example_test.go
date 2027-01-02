@@ -185,7 +185,27 @@ func TestUnknownSendersAreNotLogged(t *testing.T) {
 	g.Expect(err).To(MatchError(trigger.ErrTooLarge))
 	g.Expect(e.logged(t)).To(BeEmpty())
 	g.Expect(*e.started).To(BeEmpty())
-	g.Expect(e.log.String()).To(And(ContainSubstring("secret is not set"), ContainSubstring("trigger=no-secret secret=missing"), Not(ContainSubstring(secret))))
+	g.Expect(e.log.String()).To(BeEmpty(), "strangers could fill the disk")
+}
+
+func TestProblems(t *testing.T) {
+	g := NewWithT(t)
+	e := newEnv(t, map[string]string{
+		"no-secret":  strings.Replace(file, "secret: ci", "secret: missing", 1),
+		"other-repo": strings.Replace(file, "octo/hello", "octo/other", 1),
+		"weak":       strings.Replace(file, "secret: ci", "secret: weak", 1),
+	})
+	e.Secrets["weak"] = "hunter2"
+	g.Expect(e.Problems()).To(Equal([]string{
+		`trigger no-secret refuses all requests: its secret "missing" is not set`,
+		"trigger other-repo starts no runs: its repository octo/other is not in TERRARIUM_GITHUB_REPOS",
+		`trigger weak refuses all requests: its secret "weak" is shorter than 32 characters`,
+	}))
+	weak := request(event("e"), hex.EncodeToString(sign([]byte(event("e")), "hunter2")))
+	_, err := e.Receive(t.Context(), "weak", weak)
+	g.Expect(err).To(MatchError(trigger.ErrUnauthenticated))
+	e.Sources = nil
+	g.Expect(e.Problems()).To(BeEmpty(), "triggers of other processes")
 }
 
 // An event is data, whatever is in it: it reaches the agent in a file with a fixed name, and nothing else of the run
