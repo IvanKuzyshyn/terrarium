@@ -146,7 +146,7 @@ address serves many customers' sites. Measured on 2027-01-01 with `GET` requests
 | Right server name, another one in the second ClientHello, which the server can ask for | Ignored | Handshake fails |
 | Encrypted Client Hello for another site, with the allowed host as the readable name | Handshake fails | Does not decrypt it |
 
-So with a Fastly host on the allowlist, and two are in the default preset, an agent can still reach some other
+So with a Fastly host on the allowlist, and two are in the default sandbox's policy, an agent can still reach some other
 Fastly sites and send data there. Whether an attacker can get a site of their own onto these addresses was not tested;
 assume it. Closing this takes a registry mirror, or a gateway that decrypts TLS, which Terrarium does not do.
 
@@ -163,6 +163,7 @@ attacker supplies is an upload to the right host.
 | Risk | Control | Status |
 |---|---|---|
 | `npm install` / `pip install` runs attacker code | It runs inside the same sandbox boundary: non-root, no capabilities, read-only root, no host mounts, egress allowlist | Demonstrated (isolation tests, from inside the sandbox) |
+| Setup commands run code of the repository or its dependencies | The operator writes the commands, but `npm ci` and the like run foreign code. They have the same user, boundary, network policy and placeholders as the agent, and JSON in their output is stored as text, not as an event of the agent | Demonstrated (tests + live, `docs/drills.md`) |
 | Typosquatted or malicious package | Design: internal registry mirror with allowlisted packages, lockfile-only installs | Design |
 | Container escape via kernel bug | gVisor by default: the sandbox talks to its userspace kernel, not to the host's. The worker refuses to start if Docker's `runsc` is missing or does not identify itself as gVisor. Plain containers need `TERRARIUM_SANDBOX_RUNTIME=unsafe-runc`, which only the operator can set; each run records its runtime and the web UI marks unsafe ones. On macOS the stack runs in a VM that sees no files of the Mac | Demonstrated (live, `docs/drills.md`). Residual: gVisor is not a hardware boundary, an escape into the macOS VM reaches services on the Mac's 127.0.0.1, and with the unsafe setting the kernel is shared. Design: Kata/Firecracker microVM per sandbox in the real setup |
 | A sandbox sends a hostile archive | The worker unpacks nothing. It refuses absolute and `..` paths, hard links, devices and everything outside the three directories, and looks at the claimed size before reading, so a sparse file or millions of entries end it at once. Limits: 1 GiB, 250,000 entries | Demonstrated (tests; sparse file and many files also live) |
@@ -175,7 +176,7 @@ attacker supplies is an upload to the right host.
 | A follow-up is made to push to a branch of someone else | The branch is read from the database, from pushes that the gateway had allowed and the pull request the platform checked, must have the prefix of a run, and is fixed when the follow-up is created | Demonstrated (tests; live: a push to another name with the same beginning was refused) |
 | Agent-written code with vulnerabilities or backdoors | The gateway refuses merging, approving, marking a PR as ready and pushes to other branches; agents have no push credentials | Demonstrated (tests + live). Recommended on GitHub: branch protection with required review and CI. Design: SAST on agent PRs |
 | A web page exploits the agent's browser | Chromium runs with `--no-sandbox`, so the page then has what any code in the sandbox has: the agent's files and placeholders, and the hosts on the allowlist. The sandbox is the boundary | Demonstrated (isolation tests: a browser test passes with all restrictions in place). Residual: with the unsafe setting only the shared kernel is left |
-| Fork bomb | Forks fail at the preset's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (isolation tests and live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
+| Fork bomb | Forks fail at the sandbox's `pids`, by cgroup limit in plain containers and by per-user limit under gVisor. `sandboxd` reserves its threads at startup, so it survives | Demonstrated (isolation tests and live, `docs/drills.md`). Residual: the agent itself may abort, which fails the run, and under gVisor running out of memory ends the whole sandbox |
 
 ### 3.5 Runaway spend
 

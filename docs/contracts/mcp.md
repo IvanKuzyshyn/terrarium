@@ -17,8 +17,8 @@ Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `plat
 
 | Tool | Input | Output |
 |---|---|---|
-| `list_options` | – | `harnesses[]` (`name`, `experimental`); `presets[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`); `spending` (`used_usd`, `limit_usd`, `resets_at`), what is left of the caller's [daily limit](api.md#daily-limit) |
-| `start_run` | `name`, `harness`, `prompt`, `repo`?, `preset`?, `model`? (as `POST /runs`; the error for a `repo` that is not allowed lists those that are), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
+| `list_options` | – | `harnesses[]` (`name`, `experimental`); `sandboxes[]` (`name`, `cost_limit_usd`, `time_limit_seconds`, `token_budget`, `max_agent_steps`, `allowed_hosts`); `spending` (`used_usd`, `limit_usd`, `resets_at`), what is left of the caller's [daily limit](api.md#daily-limit) |
+| `start_run` | `name`, `harness`, `prompt`, `repo`?, `sandbox`?, `model`? (as `POST /runs`; the error for a `repo` that is not allowed lists those that are), `idempotency_key`? (as the `Idempotency-Key` header; both share the same keys) | Result |
 | `follow_up_run` | `id` of a run that has ended, `prompt`, `name`?, `model`?, `start_clean`?, `idempotency_key`? (as `POST /runs/{id}/follow-up`) | Result of the new run |
 | `get_run` | `id` | Result |
 | `list_runs` | `status[]`?, `limit`? (1–50, default 20), `offset`? | `{runs[], total}`, newest first, without `prompt` and `result` |

@@ -23,8 +23,8 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `POST` | `/tokens` | `{"name":"laptop","expires_in_hours":24?}` | `201`, the same fields and `token`, which is not shown again. Session token only |
 | `DELETE` | `/tokens/{id}` | – | `204`; `404` if you have no such token. Session token only |
 | `GET` | `/whoami` | – | `200 {"name":"alice","admin":false,"spending":{"used_usd":3.2,"limit_usd":10,"resets_at":"RFC3339"}}`; see [Daily limit](#daily-limit) |
-| `GET` | `/presets` | – | `200 {"presets":[{"name":"browser"},{"name":"default"},{"name":"explore"}]}` |
-| `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "preset":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
+| `GET` | `/sandboxes` | – | `200 {"sandboxes":[{"name":"browser"},{"name":"default"},{"name":"explore"}]}` |
+| `POST` | `/runs` | `{"name":"...", "harness":"claude-code"\|"codex", "prompt":"...", "repo":"owner/name"?, "sandbox":"default"?, "model":"..."?}`, optional header `Idempotency-Key` | `202 Run`; see [Runs](#runs) |
 | `GET` | `/runs` | query `status` (comma-separated), `limit` (1–200, default 50), `offset` | `200 {"runs":[Run], "total": <matching count>}`, newest first, without `prompt` and `result` |
 | `GET` | `/runs/{id}` | – | `200 Run` |
 | `POST` | `/runs/{id}/cancel` | – | `200 Run` |
@@ -87,8 +87,9 @@ every action. Viewing is not part of it. `OwnerOrAdmin` is the only implementati
 ## Runs
 
 A run is one request with at most one outcome: a fresh sandbox, one agent process, and the sandbox is
-always removed at the end. The preset is resolved once, at creation, so later preset edits do not
-affect the run. Its default limits are $2 and 30 minutes (`limits` in `platform/config/presets.yaml`).
+always removed at the end. The settings come from the
+[sandbox file](../operations.md#sandboxes-and-network-policies) that `sandbox` names. They are read once, at creation, so later edits do
+not affect the run. The shipped limits are $2 and 30 minutes.
 A Temporal workflow with the run's id executes it (`platform/internal/orchestration`).
 
 | Status | Can become |
@@ -101,14 +102,14 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 |---|---|
 | `succeeded` | The agent submitted a result with this status |
 | `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer with a [follow-up](#follow-ups) |
-| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning failed, the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, the [daily limit](#daily-limit) was reached before it could start, or the run took longer than the preset's `ttl_seconds`, counted from `started_at` and including provisioning (`timed out after 30m0s`) |
+| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning or a setup command failed (`setup command 2 of 3 exited 1: <last error line>`), the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, the [daily limit](#daily-limit) was reached before it could start, or the run took longer than the sandbox's `ttl_seconds`, counted from `started_at` and including provisioning and setup commands (`timed out after 30m0s`) |
 | `cancelled` | The owner or an admin cancelled it before a result was submitted |
 
 **Starting.** `POST /runs` also answers `202` when Temporal is down. The run stays `queued`, and the
 worker starts it within about 30 seconds after Temporal is back.
 
 **Idempotency.** With an `Idempotency-Key` header (1–255 printable ASCII characters, no spaces), a
-retry returns the run the first request created, in its current state, even if the preset has changed
+retry returns the run the first request created, in its current state, even if the sandbox file has changed
 since. The same key with a different body → `409`. Keys are per user and do not expire.
 
 **Cancel.** A queued run becomes `cancelled` at once. A running run gets `cancel_requested: true`;
@@ -126,7 +127,7 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "status": "queued|running|succeeded|failed|needs_input|cancelled",
   "cancel_requested": false,       // true once a running run was asked to stop
   "harness": "claude-code|codex",
-  "preset": "default",
+  "sandbox": "default",            // name of the sandbox file
   "repo": "owner/name",            // omitted if none
   "model": "...",                  // omitted if harness default
   "prompt": "...",                 // omitted in lists
@@ -202,7 +203,7 @@ The runs that a user starts on one day may cost $10 (`TERRARIUM_USER_DAILY_LIMIT
 requests in flight when a run reaches its limit or is stopped: at most 4 per run, usually cents ([gateway.md](gateway.md)). In
 theory these 4 cost $42 per run with Claude Opus 5.6, so two such runs at once make it $96. A user who keeps cancelling runs
 with requests in flight can add up to that much for each, until the gateway has charged them. If the host changes the
-limits, the bound is the daily limit plus the largest cost limit of a preset. Around midnight, the runs of both days are
+limits, the bound is the daily limit plus the largest cost limit of a sandbox. Around midnight, the runs of both days are
 billed close together.
 
 ### Results
@@ -308,11 +309,12 @@ Each download is recorded as an event of kind `system` before anything is sent, 
 `POST /runs/{id}/follow-up` continues a run that has ended, whatever its outcome, in a new run. That one has its
 own sandbox, limits, credentials and result, and its `prompt` is only what the user wrote.
 
-- **Fixed:** harness, repository and preset are those of the earlier run, because neither agent can read the
-  other's conversation and the files belong to the repository. The preset's limits are those it has now.
+- **Fixed:** harness, repository and sandbox are those of the earlier run, because neither agent can read the
+  other's conversation and the files belong to the repository. The settings are those that the sandbox file has now, setup
+  commands included: they run again, after the workspace was restored.
 - **Can change:** `name` and `model`, by default those of the earlier run.
 - **Errors:** `403` for anyone but the owner and admins; `409` if the run has not ended; `400` if the repository is no longer
-  on the operator's list or the preset is gone; `429` if the [daily limit](#daily-limit) of whoever follows up is reached. `Idempotency-Key` works as for `POST /runs`.
+  on the operator's list or the sandbox file is gone; `429` if the [daily limit](#daily-limit) of whoever follows up is reached. `Idempotency-Key` works as for `POST /runs`.
 
 `follow_up.inherited` says what the run started with. It is missing until the sandbox is ready. An event of kind
 `system` says the same.
@@ -351,7 +353,7 @@ workspaces: the second push is refused by GitHub as not a fast-forward, and that
 | `harness` | `{"harness":"claude-code"\|"codex","event":<one raw JSON line from the harness>}`. Claude: stream-json (`system/init`, `assistant`, `user` tool results, `result`). Codex: `--json` (`thread.started`, `turn.started`, `item.started`/`item.completed` with `item.type` = `agent_message`/`command_execution`/`file_change`/..., `turn.completed`, `turn.failed`, `error`) |
 | `stderr` | `{"line":"..."}` |
 | `egress` | `{"decision":"allowed"\|"denied"\|"flagged","via":"connect"\|"inference"\|"github","host":"...","method":"...","path":"...","reason":"..."}` |
-| `system` | `{"message":"..."}` |
+| `system` | `{"message":"..."}`. Setup commands: each is announced as `setup command 1 of 2: <command>`, and its output follows, standard output as `system` and standard error as `stderr` |
 
 NUL characters and broken Unicode in an agent's output are replaced with U+FFFD.
 

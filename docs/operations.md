@@ -147,15 +147,104 @@ passwords through your browser.
 |---|---|---|
 | `TERRARIUM_MAX_RUNS` | 2 | Runs at work at once, of all users. Others wait in a queue and start in order. Each may use 4 GB of memory |
 | `TERRARIUM_USER_DAILY_LIMIT_USD` | 10 | What the runs that a user starts on one day (UTC) may cost. Then the user cannot start more until midnight UTC, and the user's queued runs fail |
-| `limits` in `platform/config/presets.yaml` | $2, 30 minutes | Each run |
+| `limits` in a [sandbox file](#sandboxes-and-network-policies) | $2, 30 minutes | Each run |
 
 Admins have the same daily limit. It can be exceeded by one run's cost limit and a few requests; the
 [contract](contracts/api.md#daily-limit) has the worst case.
 
-Presets (`platform/config/presets.yaml`) set the limits and the hosts a sandbox may reach. Run `mise run up` after
-changing them.
+## Sandboxes and network policies
 
-With `"preset": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
+A run names the sandbox it works in. There is one YAML file per sandbox and per network policy, and its name without
+`.yaml` is the name to use. These are shipped, in `platform/config`:
+
+| Sandbox | For | Hosts |
+|---|---|---|
+| `default` | Most tasks | The npm and PyPI registries (policy `package-registries`) |
+| `explore` | Reading a public repository; lower limits | None |
+| `browser` | Tests in a headless browser | The registries and `deb.debian.org` (policy `browser`) |
+
+### Your own
+
+Put your files in `~/.terrarium/config`, not in the checkout, so that upgrades leave them alone. For example,
+`~/.terrarium/config/sandboxes/tools.yaml`:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/sandbox.json
+image: terrarium-agent:local
+resources: { cpus: 2, memory_mb: 4096, pids: 400 }
+network_policy: npm-and-docs
+guard: monitor
+limits: { max_agent_steps: 50, token_budget: 2000000, cost_usd: 2, ttl_seconds: 1800 }
+setup:
+  - npm install --prefix ~/tools prettier
+  - test ! -f package-lock.json || npm ci
+```
+
+and `~/.terrarium/config/network-policies/npm-and-docs.yaml`:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/network-policy.json
+allow: [registry.npmjs.org, docs.npmjs.com]
+```
+
+Then check them, and restart to use them:
+
+```bash
+mise run config-check
+mise run up
+```
+
+`up` copies the files into the image that the server, worker and gateway share. If one is wrong, it stops before it touches the
+running stack.
+
+- **Same name as a shipped file:** yours replaces it as a whole. Later changes to the shipped one do not reach you, and a
+  replaced policy also applies to the shipped sandboxes that use it. `config-check` lists which files are in force.
+- **Runs keep the settings they were created with**, queued ones too. A follow-up is a new run: it uses the files as they are
+  then, and is refused if the sandbox is gone.
+- **Another directory**, such as a git repository of yours: set `TERRARIUM_CUSTOM_CONFIG_DIR` to its absolute path.
+- **No secrets.** The files end up in the image, and setup commands in the events of every run.
+- **In CI**, with Go and without Docker, from `platform/` of a checkout:
+  `go run ./cmd/terrarium config check config /path/to/your/files`.
+
+### Fields
+
+All fields are required, except where it says optional. Unknown keys are errors.
+
+| Sandbox | |
+|---|---|
+| `image` | Docker image. It needs all that `terrarium-agent:local` has, so build yours from that one |
+| `resources` | `cpus`, `memory_mb` and `pids`. `pids` counts threads too. Under gVisor each process costs about 4 MB of memory, and running out of it ends the sandbox |
+| `limits` | `max_agent_steps` (Claude Code only), `token_budget`, `cost_usd`, `ttl_seconds` |
+| `guard` | What happens when tool output looks like a prompt injection: `off`, `monitor` (only recorded) or `block` (the model request is refused) |
+| `network_policy` | Optional. Without one, the sandbox reaches only the model API and the run's repository, through the gateway |
+| `setup` | Optional. Commands that prepare the sandbox, see below |
+| `instructions` | Optional. Added to the system prompt, for Claude Code only |
+
+The runtime is not among them: `TERRARIUM_SANDBOX_RUNTIME` sets it for the whole deployment, so that no single file can weaken the
+isolation.
+
+A network policy has one field, `allow`: host names that can be reached on port 443. Write them in full and in lower case,
+without port, scheme, wildcard or IP address. A name does not include its subdomains. Leave out `github.com`: git and pull
+requests go through the gateway, which allows only the run's repository.
+
+### Setup commands
+
+They run in the sandbox before the agent, one after the other, each with `bash` in the working directory `/home/agent/work`, where
+the repository is.
+
+- **They can do what the agent can:** the same user, network policy and placeholder credentials. Only `/home/agent` and `/tmp` are
+  writable. Variables and `cd` do not carry over to the next command or the agent.
+- **Their output is in the run's events.** If a command fails, the run fails with its number, its exit code and its last error
+  line. A command with several lines or a pipe fails as soon as one part does (`bash -e -o pipefail`).
+- **They count toward the run's time limit.** The agent's spending limits are not affected.
+- **They run again in every follow-up**, because only the workspace is restored and not what was installed elsewhere. They then find
+  the workspace as the earlier run left it, so write them so that they can be repeated.
+- **If a run is cancelled or times out meanwhile**, it ends at once, and the command ends with the sandbox. A worker that restarts
+  goes on with the running command and does not start it again.
+
+### A headless browser
+
+With `"sandbox": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
 downloads the browser first, which takes up to a minute; see
 [A headless browser](contracts/sandboxd.md#a-headless-browser).
 
@@ -183,6 +272,18 @@ Temporal keeps its state in two databases, `temporal` and `temporal_visibility`,
 Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
 another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
 allowed to create databases.
+
+## Upgrading from a version with presets
+
+Presets are called sandboxes now, and `platform/config/presets.yaml` is gone.
+
+- **If you changed `presets.yaml`**, save a copy and undo the change before `git pull`, or git refuses. Then make a [file of your
+  own](#your-own) for each preset you changed or added. There are no common defaults anymore: each file is complete. `network.allow`
+  becomes a network policy, and `max_agent_steps` must be more than 0.
+- **API and MCP clients:** `preset` is now `sandbox`, in requests and answers, and `GET /presets` is `GET /sandboxes`. Requests with
+  `preset` get `400`. Shipped names and settings are the same.
+- **Existing runs** keep their settings, and active ones go on. Follow-ups need a sandbox file with the name of the old preset.
+- `TERRARIUM_PRESETS_FILE` no longer has an effect.
 
 ## Upgrading from a version without passwords
 

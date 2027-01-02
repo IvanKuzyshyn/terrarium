@@ -79,6 +79,8 @@ first: it starts the existing VM.
   injection, pull requests and more.
 - **Let agents open draft pull requests:** [GitHub](docs/operations.md#github).
 - **Add users, or change limits:** [Users](docs/operations.md#users) and [Limits](docs/operations.md#limits).
+- **Define your own sandboxes**, with setup commands, limits and allowed hosts: [Sandboxes and network
+  policies](docs/operations.md#sandboxes-and-network-policies).
 - **Use it from Claude Code, Codex or another MCP client:** [Client setup](docs/contracts/mcp.md#client-setup).
 - **API docs to try out in the browser:** http://127.0.0.1:8080/docs, or **API** in the web UI.
 

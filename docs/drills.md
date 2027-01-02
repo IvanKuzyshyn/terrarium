@@ -214,6 +214,24 @@ with a snapshot of 60 MB were put in the database and the storage by a script.
 | Z4 | Storage down | Stop `storage-read`, then download | `503` at once; the rest of the server works |
 | Z5 | Admin acts on a run of `alice` | Follow up and cancel in the web UI | The follow-up belongs to `root`; the events say `continued by root` and `cancelled by root` |
 
+## Sandbox files and setup commands
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code 2.1.296 and a fake model API, in a separate Compose
+project with a copy of the `up` task. Under gVisor, CI runs a setup command in the isolation tests.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| F1 | Shipped sandboxes | `curl` to `registry.npmjs.org`, `deb.debian.org` and `example.com` in each | `default` reached only the first, `browser` the first two, `explore` none |
+| F2 | Own sandbox | Two setup commands that install a file, call an allowed and a refused host and print JSON like the agent's | The agent found the file. Commands, output and both network decisions are in the events; the JSON is text |
+| F3 | Mistakes in own files | `runtime: runc` in a sandbox, `Example.com` in a policy, then `up` | `up` failed naming both files, lines and fields; the old stack went on |
+| F4 | Setup command fails | `false \| cat` in the second of three | `failed: setup command 2 of 3 exited 1`; the third did not run. After fixing the file, a follow-up `succeeded` in a clean workspace |
+| F5 | Time limit | `sleep 1000` with `ttl_seconds: 15` | `failed: timed out after 15s`, after 15 s |
+| F6 | Cancel during setup | Cancel a 40 s command after 8 s | `cancelled` in under 1 s; the output until then is kept; container and volume removed after the snapshot |
+| F7 | Worker killed during setup | `docker kill` after 10 s of a 40 s command, started again after 4 s, then `docker restart` | The command ran once; all 40 lines stored once; the run `succeeded` |
+| F8 | Files changed during runs | Change limits, commands and policies and run `up` while one run was in its setup and one agent worked | Both finished with the old settings: 40 lines instead of 3, and a host that the new policy refuses. New runs and a follow-up used the new ones |
+| F9 | Follow-up | Continue F2 | It had the conversation and the workspace; the setup commands ran again after the restore |
+| F10 | Upgrade | The version with presets with an ended run and a working agent, then `up` with this version | The agent's run `succeeded`; both runs show their sandbox; a follow-up on the ended one went on with its conversation |
+
 ## Queue and daily limit
 
 Run live on 2027-01-01 on Docker Desktop with plain containers, in a separate Compose project. A script that prints one Claude
