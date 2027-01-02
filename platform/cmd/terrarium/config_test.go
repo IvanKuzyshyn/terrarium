@@ -66,7 +66,7 @@ func TestConfigTriggerSecrets(t *testing.T) {
 
 func TestTriggerSecrets(t *testing.T) {
 	g := NewWithT(t)
-	g.Expect(triggerSecrets("ci=whsec_a+b/c==\nalerts=x\n\n")).To(And(HaveKeyWithValue("ci", "whsec_a+b/c=="), HaveKeyWithValue("alerts", "x")))
+	g.Expect(triggerSecrets("ci=a+b/c==\nalerts=x\n\n")).To(And(HaveKeyWithValue("ci", "a+b/c=="), HaveKeyWithValue("alerts", "x")))
 }
 
 // Without a trigger for it the listener does not even need its secret or the database.
