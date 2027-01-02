@@ -32,7 +32,7 @@ type Outcome struct {
 
 func failed(reason string) Outcome { return Outcome{run.StatusFailed, reason} }
 
-// RunWorkflow executes one run: it provisions a sandbox, runs the agent once, records the outcome,
+// RunWorkflow executes one run: it provisions a sandbox, runs its setup commands and the agent once, records the outcome,
 // keeps a snapshot of the workspace and always removes the sandbox. Cancelling the workflow cancels the run.
 func RunWorkflow(ctx workflow.Context, id uuid.UUID) error {
 	// Recording the outcome and cleaning up must also happen after a cancellation, and are retried
@@ -95,6 +95,23 @@ func execute(ctx, always workflow.Context, id uuid.UUID, timeout time.Duration) 
 	}
 	if err != nil {
 		return failed("provisioning failed: " + message(err))
+	}
+
+	// Workflows that were already past this point when the worker learned about setup commands have none.
+	if workflow.GetVersion(ctx, "setup", workflow.DefaultVersion, 1) == 1 {
+		setup := workflow.WithActivityOptions(stop, workflow.ActivityOptions{
+			StartToCloseTimeout: timeout + time.Minute,
+			HeartbeatTimeout:    heartbeatTimeout,
+			// As for the agent below.
+			RetryPolicy: &temporal.RetryPolicy{MaximumInterval: 10 * time.Second, MaximumAttempts: 30},
+		})
+		err := workflow.ExecuteActivity(setup, a.Setup, id).Get(always, nil)
+		if stop.Err() != nil {
+			return stopped()
+		}
+		if err != nil {
+			return failed(message(err))
+		}
 	}
 
 	// Not cancelled with the run: it has to collect what the agent prints until it exits.

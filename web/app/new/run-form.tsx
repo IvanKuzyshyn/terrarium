@@ -8,7 +8,7 @@ import { HARNESSES } from "@/lib/types";
 
 const CONTROL = "w-full rounded-md border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-accent";
 
-export function RunForm({ presets }: { presets: string[] }) {
+export function RunForm({ sandboxes }: { sandboxes: string[] }) {
   const { submit, error, pending } = useStart(startRun);
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">
@@ -28,10 +28,10 @@ export function RunForm({ presets }: { presets: string[] }) {
             ))}
           </select>
         </Field>
-        <Field label="Preset" hint="Sets the limits and the hosts the sandbox may reach.">
-          <select name="preset" defaultValue="default" className={CONTROL}>
-            {presets.map((p) => (
-              <option key={p}>{p}</option>
+        <Field label="Sandbox" hint="Sets the limits, the tools and the hosts the agent may reach.">
+          <select name="sandbox" defaultValue="default" className={CONTROL}>
+            {sandboxes.map((s) => (
+              <option key={s}>{s}</option>
             ))}
           </select>
         </Field>

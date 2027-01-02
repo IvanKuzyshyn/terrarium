@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=../../../docs/schemas/sandbox.json
+image: terrarium-agent:local
+# pids counts threads too, about 70 of them sandboxd's. Under gVisor each process costs about 4 MB
+# of memory_mb, and running out of memory kills the whole sandbox, so raise the two together.
+resources: { cpus: 2, memory_mb: 4096, pids: 400 }
+network_policy: package-registries
+# Regex only, so it catches naive payloads; repos that discuss prompt injection will trip it, which is
+# why this only records.
+guard: monitor
+limits:
+  max_agent_steps: 50
+  token_budget: 2000000
+  cost_usd: 2 # estimated from pricing.yaml
+  ttl_seconds: 1800

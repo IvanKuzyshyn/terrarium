@@ -80,7 +80,7 @@ func (s *Server) restRoutes() []route {
 		{"POST /tokens", false, sessionOnly(s.createToken)},
 		{"DELETE /tokens/{id}", false, sessionOnly(s.deleteToken)},
 		{"GET /whoami", false, s.whoami},
-		{"GET /presets", false, s.presets},
+		{"GET /sandboxes", false, s.sandboxes},
 		{"POST /runs", false, s.postRun},
 		{"GET /runs", false, s.listRuns},
 		{"GET /runs/{id}", false, s.getRun},
@@ -140,12 +140,12 @@ func (s *Server) spending(ctx context.Context, who string) (spendingJSON, error)
 	return spendingJSON{spent.UsedUSD, spent.LimitUSD, spent.ResetsAt.UTC()}, err
 }
 
-func (s *Server) presets(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) sandboxes(w http.ResponseWriter, _ *http.Request) {
 	out := []map[string]string{}
 	for _, n := range s.Catalog.Names() {
 		out = append(out, map[string]string{"name": n})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"presets": out})
+	writeJSON(w, http.StatusOK, map[string]any{"sandboxes": out})
 }
 
 // clientError is a request the caller must fix; status is what the REST API answers with.

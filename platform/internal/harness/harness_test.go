@@ -49,7 +49,7 @@ func TestArgv(t *testing.T) {
 	g.Expect(argv[len(argv)-2:]).To(Equal([]string{"--", "-rf /"}), "claude argv")
 	g.Expect(argv).To(ContainElements("--append-system-prompt", resultReminder), "claude argv")
 	spec.Instructions = "Be brief."
-	g.Expect(Argv(spec, "hi", "")).To(ContainElement("Be brief.\n\n"+resultReminder), "the preset's instructions are kept")
+	g.Expect(Argv(spec, "hi", "")).To(ContainElement("Be brief.\n\n"+resultReminder), "the sandbox's instructions are kept")
 	spec.Harness = run.HarnessCodex
 	want := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--", "-rf /"}
 	g.Expect(Argv(spec, "-rf /", "")).To(Equal(want), "codex argv")

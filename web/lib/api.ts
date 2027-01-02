@@ -74,7 +74,7 @@ export const deleteToken = (id: string) => api<void>(`/tokens/${encodeURICompone
 export const listRuns = (search: string) => api<RunList>(`/runs?${search}`);
 export const getRun = (id: string) => api<Run>(`/runs/${encodeURIComponent(id)}`);
 export const getSpending = async () => (await api<{ spending: Spending }>("/whoami")).spending;
-export const listPresets = async () => (await api<{ presets: { name: string }[] }>("/presets")).presets.map((p) => p.name);
+export const listSandboxes = async () => (await api<{ sandboxes: { name: string }[] }>("/sandboxes")).sandboxes.map((s) => s.name);
 
 export const createRun = (body: CreateRun, idempotencyKey: string) =>
   api<Run>("/runs", { method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(body) });

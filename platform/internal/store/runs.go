@@ -50,8 +50,16 @@ type Run struct {
 	Snapshot Snapshot
 	// FollowUp is nil unless the run continues an earlier one.
 	FollowUp *run.FollowUp
+	// Setup says which setup command was started last and how much of its output is already stored as events.
+	Setup SetupProgress
 	// Output says how much of the agent's output is already stored as events.
 	Output Offsets
+}
+
+// SetupProgress is the number of the setup command that was started last, from 1, and the offsets in its output.
+type SetupProgress struct {
+	Command int
+	Offsets
 }
 
 // Offsets are byte positions in the agent's output streams.
@@ -80,6 +88,7 @@ type RunEvent struct {
 
 const runCols = `id, owner, name, prompt, spec, status, cancel_requested_at, coalesce(error,''), result, created_at, started_at, ended_at,
 	tokens_used, cost_usd::float8, cost_complete, coalesce(runtime,''), stdout_offset, stderr_offset,
+	setup_command, setup_stdout_offset, setup_stderr_offset,
 	coalesce(snapshot_status,''), coalesce(snapshot_reason,''), coalesce(snapshot_bytes,0), snapshot_sha256, snapshot_expires_at,
 	follow_up_of, start_clean, coalesce(branch,''), coalesce(inherited,''), coalesce(inherited_reason,'')`
 
@@ -94,6 +103,7 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 	err := row.Scan(append([]any{&r.ID, &r.Owner, &r.Name, &r.Prompt, &spec, &r.Status, &r.CancelRequestedAt, &r.Error, &r.Result,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
 		&r.TokensUsed, &r.CostUSD, &r.CostComplete, &r.Runtime, &r.Output.Stdout, &r.Output.Stderr,
+		&r.Setup.Command, &r.Setup.Stdout, &r.Setup.Stderr,
 		&r.Snapshot.Status, &r.Snapshot.Reason, &r.Snapshot.Bytes, &r.Snapshot.SHA256, &r.Snapshot.ExpiresAt,
 		&of, &f.StartClean, &f.Branch, &f.Inherited, &f.Reason}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -283,11 +293,23 @@ type NewEvent struct {
 // the new offsets, so a collector that takes over neither loses nor repeats output. It fails if the
 // run has ended or another collector has already moved the offsets.
 func (s *Store) AppendRunOutput(ctx context.Context, id uuid.UUID, from, to Offsets, events []NewEvent) error {
+	return s.appendOutput(ctx, id, events, `
+		UPDATE runs SET stdout_offset = $5, stderr_offset = $6
+		WHERE id = $1 AND status = $2 AND stdout_offset = $3 AND stderr_offset = $4`,
+		from.Stdout, from.Stderr, to.Stdout, to.Stderr)
+}
+
+// AppendSetupOutput does the same for the output of the setup commands.
+func (s *Store) AppendSetupOutput(ctx context.Context, id uuid.UUID, from, to SetupProgress, events []NewEvent) error {
+	return s.appendOutput(ctx, id, events, `
+		UPDATE runs SET setup_command = $6, setup_stdout_offset = $7, setup_stderr_offset = $8
+		WHERE id = $1 AND status = $2 AND setup_command = $3 AND setup_stdout_offset = $4 AND setup_stderr_offset = $5`,
+		from.Command, from.Stdout, from.Stderr, to.Command, to.Stdout, to.Stderr)
+}
+
+func (s *Store) appendOutput(ctx context.Context, id uuid.UUID, events []NewEvent, move string, offsets ...any) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE runs SET stdout_offset = $4, stderr_offset = $5
-			WHERE id = $1 AND stdout_offset = $2 AND stderr_offset = $3 AND status = $6`,
-			id, from.Stdout, from.Stderr, to.Stdout, to.Stderr, run.StatusRunning)
+		tag, err := tx.Exec(ctx, move, append([]any{id, run.StatusRunning}, offsets...)...)
 		if err != nil {
 			return err
 		}

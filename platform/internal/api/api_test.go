@@ -80,10 +80,12 @@ func (f *fakeWorkflows) take() []string {
 	return calls
 }
 
+var configDir = filepath.Join("..", "..", "config")
+
 func newEnv(t *testing.T, eventPoll time.Duration) env {
 	t.Helper()
 	st := testutil.NewStore(t)
-	cat, err := catalog.Load(filepath.Join("..", "..", "config", "presets.yaml"))
+	cat, err := catalog.Load(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,9 +181,9 @@ func TestAuth(t *testing.T) {
 	g.Expect(body).To(HaveKeyWithValue("name", "alice"), "whoami")
 	code, _ = e.do(t, http.MethodGet, "/healthz", "", nil)
 	g.Expect(code).To(Equal(http.StatusOK), "healthz without auth")
-	code, body = e.do(t, http.MethodGet, "/presets", alice, nil)
+	code, body = e.do(t, http.MethodGet, "/sandboxes", alice, nil)
 	g.Expect(code).To(Equal(http.StatusOK))
-	g.Expect(body["presets"]).To(ContainElement(HaveKeyWithValue("name", "default")))
+	g.Expect(body["sandboxes"]).To(ContainElement(HaveKeyWithValue("name", "default")))
 	for path, item := range specDoc.Paths.Map() {
 		for method, op := range item.Operations() {
 			if op.Security == nil { // else it is public

@@ -3,107 +3,169 @@ package catalog
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
+
+	"terrarium/internal/run"
 )
 
-func TestResolveMergesPresetOverDefaults(t *testing.T) {
-	g := NewWithT(t)
-	c, err := Load(filepath.Join("..", "..", "config", "presets.yaml"))
-	g.Expect(err).NotTo(HaveOccurred())
-	spec, err := c.Resolve(Request{Harness: "codex", Preset: "explore", Repo: "octo/hello"})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(spec.Limits.TokenBudget).To(Equal(int64(500000)), "preset limits not applied")
-	g.Expect(spec.Limits.MaxAgentSteps).To(Equal(30), "preset limits not applied")
-	g.Expect(spec.Limits.TTLSeconds).To(Equal(1800), "default time limit")
-	g.Expect(spec.Limits.CostUSD).To(Equal(2.0), "default cost limit")
-	g.Expect(spec.Image).To(Equal("terrarium-agent:local"), "defaults not applied")
-	g.Expect(spec.Network.Allow).NotTo(BeNil(), "preset allowlist should replace defaults")
-	g.Expect(spec.Network.Allow).To(BeEmpty(), "preset allowlist should replace defaults")
-	g.Expect(spec.CatalogDigest).NotTo(BeEmpty(), "missing digest")
+const shipped = "../../config"
+
+const valid = `image: agent:1
+setup: [make tools]
+network_policy: registry
+resources: { cpus: 0.5, memory_mb: 512, pids: 200 }
+guard: block
+limits: { max_agent_steps: 3, token_budget: 4, cost_usd: 0.5, ttl_seconds: 6 }
+instructions: Be brief.
+`
+
+// write creates a configuration directory with the files, in addition to a valid sandbox and policy.
+func write(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	all := map[string]string{"sandboxes/default.yaml": valid, "network-policies/registry.yaml": "allow: [registry.example]\n"}
+	for name, content := range files {
+		all[name] = content
+	}
+	for name, content := range all {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
-func TestResolveRejectsUnknown(t *testing.T) {
+// The effective settings of the presets that these files replaced.
+func TestShippedSandboxesKeepTheirSettings(t *testing.T) {
 	g := NewWithT(t)
-	c, err := Load(filepath.Join("..", "..", "config", "presets.yaml"))
+	c, err := Load(shipped)
 	g.Expect(err).NotTo(HaveOccurred())
-	_, err = c.Resolve(Request{Harness: "gpt-shell"})
-	g.Expect(err).To(HaveOccurred(), "unknown harness accepted")
-	_, err = c.Resolve(Request{Harness: "codex", Preset: "nope"})
-	g.Expect(err).To(HaveOccurred(), "unknown preset accepted")
-}
+	g.Expect(c.Names()).To(Equal([]string{"browser", "default", "explore"}))
 
-func TestLoadRequiresDefaultPreset(t *testing.T) {
-	g := NewWithT(t)
-	p := filepath.Join(t.TempDir(), "p.yaml")
-	g.Expect(os.WriteFile(p, []byte("presets:\n  other: {}\n"), 0o600)).To(Succeed())
-	_, err := Load(p)
-	g.Expect(err).To(HaveOccurred(), "expected error without default preset")
-}
-
-func TestLoadRejectsUnknownKeys(t *testing.T) {
-	for key, content := range map[string]string{
-		"netwrok": "presets:\n  default: {}\n  explore:\n    netwrok: { allow: [] }\n",
-		"alow":    "presets:\n  default: {}\n  explore:\n    network: { alow: [] }\n",
-		"default": "default: {}\npresets:\n  default: {}\n",
-	} {
-		t.Run(key, func(t *testing.T) {
-			g := NewWithT(t)
-			p := filepath.Join(t.TempDir(), "p.yaml")
-			g.Expect(os.WriteFile(p, []byte(content), 0o600)).To(Succeed())
-			_, err := Load(p)
-			g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring("field "+key+" not found"))))
-		})
+	spec := func(name string) run.Spec {
+		return run.Spec{
+			Harness: "claude-code", Sandbox: name, Image: "terrarium-agent:local", Setup: []string{}, Guard: "monitor",
+			Resources: run.Resources{CPUs: 2, MemoryMB: 4096, PIDs: 400},
+			Network:   run.Network{Allow: []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org"}},
+			Limits:    run.Limits{MaxAgentSteps: 50, TokenBudget: 2_000_000, CostUSD: 2, TTLSeconds: 1800},
+		}
+	}
+	explore, browser := spec("explore"), spec("browser")
+	explore.Network.Allow = []string{}
+	explore.Limits.MaxAgentSteps, explore.Limits.TokenBudget = 30, 500_000
+	browser.Network.Allow = append(browser.Network.Allow, "deb.debian.org")
+	browser.Instructions = "If you need a web browser, run install-browser, which takes about a minute and prints how to use it."
+	for _, want := range []run.Spec{spec("default"), explore, browser} {
+		got, err := c.Resolve(Request{Harness: "claude-code", Sandbox: want.Sandbox})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(got.CatalogDigest).NotTo(BeEmpty())
+		got.CatalogDigest = ""
+		g.Expect(got).To(Equal(want))
 	}
 }
 
-func TestLoadRejectsEmptyFile(t *testing.T) {
+func TestResolve(t *testing.T) {
 	g := NewWithT(t)
-	p := filepath.Join(t.TempDir(), "p.yaml")
-	g.Expect(os.WriteFile(p, nil, 0o600)).To(Succeed())
-	_, err := Load(p)
-	g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring(`preset "default" is required`))))
-}
-
-func TestLoadRejectsMultipleDocuments(t *testing.T) {
-	g := NewWithT(t)
-	p := filepath.Join(t.TempDir(), "p.yaml")
-	g.Expect(os.WriteFile(p, []byte("presets:\n  default: {}\n---\npresets:\n  explore: {}\n"), 0o600)).To(Succeed())
-	_, err := Load(p)
-	g.Expect(err).To(MatchError(And(ContainSubstring(p), ContainSubstring("one YAML document"))))
-}
-
-func TestResolveGuard(t *testing.T) {
-	g := NewWithT(t)
-	c, err := Load(filepath.Join("..", "..", "config", "presets.yaml"))
+	c, err := Load(write(t, nil))
 	g.Expect(err).NotTo(HaveOccurred())
+	spec, err := c.Resolve(Request{Harness: "codex", Repo: "octo/hello", Model: "m"})
+	g.Expect(err).NotTo(HaveOccurred())
+	spec.CatalogDigest = ""
+	g.Expect(spec).To(Equal(run.Spec{
+		Harness: "codex", Sandbox: "default", Image: "agent:1", Repo: "octo/hello", Model: "m", Setup: []string{"make tools"},
+		Instructions: "Be brief.", Resources: run.Resources{CPUs: 0.5, MemoryMB: 512, PIDs: 200},
+		Network: run.Network{Allow: []string{"registry.example"}},
+		Limits:  run.Limits{MaxAgentSteps: 3, TokenBudget: 4, CostUSD: 0.5, TTLSeconds: 6}, Guard: "block",
+	}))
+	_, err = c.Resolve(Request{Harness: "gpt-shell"})
+	g.Expect(err).To(MatchError(ContainSubstring("unknown harness")))
+	_, err = c.Resolve(Request{Harness: "codex", Sandbox: "nope"})
+	g.Expect(err).To(MatchError(ContainSubstring("unknown sandbox")))
+}
+
+func TestOwnFilesReplaceShippedOnes(t *testing.T) {
+	g := NewWithT(t)
+	own := write(t, map[string]string{
+		"sandboxes/tools.yaml":                     strings.Replace(valid, "registry", "package-registries", 1),
+		"network-policies/package-registries.yaml": "allow: [mirror.example]",
+		".git/config":                              "", "README.md": "", "sandboxes/.DS_Store": "",
+	})
+	c, err := Load(shipped, own)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(c.Names()).To(Equal([]string{"browser", "default", "explore", "tools"}))
+	g.Expect(c.Files()).To(Equal([]string{
+		filepath.Join(shipped, "sandboxes/browser.yaml"), filepath.Join(own, "sandboxes/default.yaml"),
+		filepath.Join(shipped, "sandboxes/explore.yaml"), filepath.Join(own, "sandboxes/tools.yaml"),
+		filepath.Join(shipped, "network-policies/browser.yaml"), filepath.Join(own, "network-policies/package-registries.yaml"),
+		filepath.Join(own, "network-policies/registry.yaml"),
+	}))
 	spec, err := c.Resolve(Request{Harness: "codex"})
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(spec.Guard).To(Equal("monitor"), "default guard")
+	g.Expect(spec.Image).To(Equal("agent:1"), "replaced as a whole")
+	spec, err = c.Resolve(Request{Harness: "codex", Sandbox: "tools"})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(spec.Network.Allow).To(Equal([]string{"mirror.example"}))
 
-	p := filepath.Join(t.TempDir(), "p.yaml")
-	g.Expect(os.WriteFile(p, []byte("defaults:\n  image: i\n  resources: { cpus: 1, memory_mb: 1, pids: 1 }\n  limits: { token_budget: 1, cost_usd: 0.5, ttl_seconds: 1 }\n  guard: monitor\npresets:\n  default: {}\n  strict: { guard: block }\n  bad: { guard: loud }\n"), 0o600)).To(Succeed())
-	c, err = Load(p)
+	before, err := Load(shipped)
 	g.Expect(err).NotTo(HaveOccurred())
-	spec, err = c.Resolve(Request{Harness: "codex", Preset: "strict"})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(spec.Guard).To(Equal("block"), "preset guard overrides default")
-	g.Expect(spec.Limits.CostUSD).To(Equal(0.5), "cost limit from the file")
-	_, err = c.Resolve(Request{Harness: "codex", Preset: "bad"})
-	g.Expect(err).To(MatchError(ContainSubstring("guard")), "unknown guard mode accepted")
+	g.Expect(c.digest).NotTo(Equal(before.digest))
 }
 
-func TestResolveRequiresCostLimit(t *testing.T) {
-	for _, cost := range []string{"", "cost_usd: 0,", "cost_usd: -1,", "cost_usd: .nan,"} {
-		t.Run(cost, func(t *testing.T) {
+func TestLoadNamesTheFileAndTheField(t *testing.T) {
+	sandbox := func(old, new string) map[string]string {
+		if !strings.Contains(valid, old) {
+			t.Fatalf("%q is not in the valid file", old)
+		}
+		return map[string]string{"sandboxes/x.yaml": strings.Replace(valid, old, new, 1)}
+	}
+	const x = "sandboxes/x.yaml: "
+	for name, c := range map[string]struct {
+		files map[string]string
+		says  []string
+	}{
+		"unknown policy": {sandbox("registry", "regsitry"), []string{x + `network_policy: there is no network policy "regsitry", only: registry`}},
+		"several problems": {sandbox("guard: block\nlimits: { max_agent_steps: 3, token_budget: 4,", "gaurd: block\nlimits: { token_budget: four,"), []string{
+			x + "line 5: gaurd: unknown key, expected one of: image, setup, ", x + "line 6: limits.token_budget: must be a whole number",
+			x + "line 6: limits.max_agent_steps: is required", x + "line 1: guard: is required"}},
+		"runtime":       {sandbox("guard", "runtime: runc\nguard"), []string{x + "line 5: runtime: unknown key: the runtime is the same for all sandboxes and is set with TERRARIUM_SANDBOX_RUNTIME"}},
+		"twice":         {sandbox("guard: block", "guard: block\nguard: off"), []string{x + "line 6: guard: is set twice"}},
+		"merge key":     {sandbox("guard: block", "guard: block\n<<: { guard: off }"), []string{x + "line 6: <<: unknown key"}},
+		"two documents": {sandbox("instructions", "---\ninstructions"), []string{x + "expected exactly one YAML document"}},
+		"empty file":    {map[string]string{"sandboxes/x.yaml": "# nothing\n"}, []string{x + "the file is empty"}},
+		"not YAML":      {map[string]string{"sandboxes/x.yaml": "image: [\n"}, []string{x + "yaml: line "}},
+		"a list":        {map[string]string{"sandboxes/x.yaml": "- image\n"}, []string{x + "line 1: must be a mapping with keys"}},
+		"host in a policy": {map[string]string{"network-policies/p.yaml": "allow:\n  - a.example\n  - B.example\n"}, []string{
+			`network-policies/p.yaml: line 3: allow[1]: "B.example" is not a full host name in lower case`}},
+		"no allow":        {map[string]string{"network-policies/p.yaml": "deny: [a.example]\n"}, []string{"line 1: deny: unknown key", "line 1: allow: is required"}},
+		"misnamed":        {map[string]string{"sandboxes/My box.yaml": valid, "network-policies/p.yml": "allow: []"}, []string{"sandboxes/My box.yaml: expected", "network-policies/p.yml: expected"}},
+		"wrong directory": {map[string]string{"network_policies/p.yaml": "allow: []", "x.yaml": valid}, []string{"network_policies: not expected here", "/x.yaml: not expected here"}},
+	} {
+		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
-			p := filepath.Join(t.TempDir(), "p.yaml")
-			g.Expect(os.WriteFile(p, []byte("defaults:\n  image: i\n  resources: { cpus: 1, memory_mb: 1, pids: 1 }\n  limits: { "+cost+" token_budget: 1, ttl_seconds: 1 }\n  guard: monitor\npresets:\n  default: {}\n"), 0o600)).To(Succeed())
-			c, err := Load(p)
-			g.Expect(err).NotTo(HaveOccurred())
-			_, err = c.Resolve(Request{Harness: "codex"})
-			g.Expect(err).To(MatchError(ContainSubstring("cost_usd")))
+			dir := write(t, c.files)
+			_, err := Load(dir)
+			g.Expect(err).To(HaveOccurred())
+			for _, want := range c.says {
+				g.Expect(err.Error()).To(ContainSubstring(want))
+			}
+			g.Expect(strings.Count(err.Error(), "\n")).To(Equal(len(c.says)-1), "%s", err)
+			g.Expect(err.Error()).To(ContainSubstring(dir))
 		})
 	}
+}
+
+func TestLoadRequiresDefault(t *testing.T) {
+	g := NewWithT(t)
+	dir := write(t, nil)
+	g.Expect(os.Rename(filepath.Join(dir, "sandboxes/default.yaml"), filepath.Join(dir, "sandboxes/other.yaml"))).To(Succeed())
+	_, err := Load(dir)
+	g.Expect(err).To(MatchError(ContainSubstring(`default.yaml: the sandbox "default" is required`)))
+	_, err = Load(filepath.Join(dir, "missing"))
+	g.Expect(err).To(MatchError(os.ErrNotExist))
 }

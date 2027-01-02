@@ -32,7 +32,7 @@ func runServer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("TERRARIUM_SANDBOX_SUBNET: %w", err)
 	}
-	cat, err := catalog.Load(cfg.PresetsFile)
+	cat, err := catalog.Load(cfg.ConfigDirs...)
 	if err != nil {
 		return err
 	}

@@ -3,7 +3,6 @@ package api_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +22,7 @@ import (
 func (e env) question(t *testing.T, token string) uuid.UUID {
 	t.Helper()
 	g := NewWithT(t)
-	code, body := e.postRun(t, token, map[string]string{"name": "fix it", "harness": "codex", "prompt": "hi", "repo": "octo/hello", "preset": "explore", "model": "m"})
+	code, body := e.postRun(t, token, map[string]string{"name": "fix it", "harness": "codex", "prompt": "hi", "repo": "octo/hello", "sandbox": "explore", "model": "m"})
 	g.Expect(code).To(Equal(http.StatusAccepted), "%v", body)
 	id := uuid.MustParse(body["id"].(string))
 	e.transition(t, id, run.StatusRunning)
@@ -47,7 +46,7 @@ func TestFollowUp(t *testing.T) {
 	branch := run.BranchPrefix(before.String()) + "fix"
 	g.Expect(body).To(And(
 		HaveKeyWithValue("status", "queued"), HaveKeyWithValue("prompt", "Blue."), HaveKeyWithValue("name", "fix it"), HaveKeyWithValue("harness", "codex"),
-		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("preset", "explore"), HaveKeyWithValue("model", "m"),
+		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("sandbox", "explore"), HaveKeyWithValue("model", "m"),
 		HaveKeyWithValue("tokens_used", 0.0), Not(HaveKey("result")), Not(HaveKey("follow_ups")),
 		HaveKeyWithValue("follow_up", map[string]any{"of": before.String(), "start_clean": false, "branch": branch}),
 	))
@@ -103,7 +102,7 @@ func TestFollowUpRefused(t *testing.T) {
 
 	// The operator took the repository off the list after the first run.
 	g := NewWithT(t)
-	cat, err := catalog.Load(filepath.Join("..", "..", "config", "presets.yaml"))
+	cat, err := catalog.Load(configDir)
 	g.Expect(err).NotTo(HaveOccurred())
 	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, DailyLimitUSD: dailyLimit, Repos: run.Repos{"octo/other"}, Log: testutil.Logger()}).Handler())
 	t.Cleanup(srv.Close)

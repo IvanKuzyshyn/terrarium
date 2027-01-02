@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../../docs/schemas/sandbox.json
+# For tests in a headless browser; see docs/contracts/sandboxd.md.
+image: terrarium-agent:local
+resources: { cpus: 2, memory_mb: 4096, pids: 400 }
+network_policy: browser
+guard: monitor
+limits:
+  max_agent_steps: 50
+  token_budget: 2000000
+  cost_usd: 2
+  ttl_seconds: 1800
+# Codex does not get the instructions, so say it in the prompt.
+instructions: If you need a web browser, run install-browser, which takes about a minute and prints how to use it.

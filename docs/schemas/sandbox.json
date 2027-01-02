@@ -1,0 +1,106 @@
+{
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "string",
+      "description": "Docker image of the sandbox. It must have sandboxd, bash, git and the agents, like terrarium-agent:local.",
+      "pattern": "\\S"
+    },
+    "setup": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "description": "Commands that bash runs in the working directory before the agent starts, one after the other. If one fails, the run fails. They run again in every follow-up."
+    },
+    "network_policy": {
+      "type": "string",
+      "description": "Name of the network policy. Without one the sandbox reaches only the model API and the run's repository.",
+      "pattern": "\\S"
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": "number",
+          "description": "Number of CPUs; can be a fraction.",
+          "exclusiveMinimum": 0
+        },
+        "memory_mb": {
+          "type": "integer",
+          "description": "Memory in MB.",
+          "exclusiveMinimum": 0
+        },
+        "pids": {
+          "type": "integer",
+          "description": "Processes and threads at once. About 70 are sandboxd's.",
+          "exclusiveMinimum": 0
+        }
+      },
+      "description": "What the sandbox may use of the machine.",
+      "required": [
+        "cpus",
+        "memory_mb",
+        "pids"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_agent_steps": {
+          "type": "integer",
+          "description": "Steps of the agent. Claude Code only.",
+          "exclusiveMinimum": 0
+        },
+        "token_budget": {
+          "type": "integer",
+          "description": "Uncached input, cache writes and output tokens.",
+          "exclusiveMinimum": 0
+        },
+        "cost_usd": {
+          "type": "number",
+          "description": "Model cost in US dollars, estimated from list prices.",
+          "exclusiveMinimum": 0
+        },
+        "ttl_seconds": {
+          "type": "integer",
+          "description": "How long a run may take, with the creation of the sandbox and the setup commands.",
+          "exclusiveMinimum": 0
+        }
+      },
+      "description": "Where a run is stopped.",
+      "required": [
+        "max_agent_steps",
+        "token_budget",
+        "cost_usd",
+        "ttl_seconds"
+      ],
+      "additionalProperties": false
+    },
+    "guard": {
+      "type": "string",
+      "description": "What the gateway does when tool output looks like a prompt injection: off, monitor (record an event) or block (refuse the model request).",
+      "enum": [
+        "off",
+        "monitor",
+        "block"
+      ]
+    },
+    "instructions": {
+      "type": "string",
+      "description": "Added to the agent's system prompt. Claude Code only.",
+      "pattern": "\\S"
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Terrarium sandbox",
+  "required": [
+    "image",
+    "resources",
+    "limits",
+    "guard"
+  ],
+  "additionalProperties": false
+}

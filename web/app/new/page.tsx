@@ -1,12 +1,12 @@
 import { SpendingNote } from "@/components/spending";
 import { TopNav } from "@/components/top-nav";
-import { getSpending, listPresets } from "@/lib/api";
+import { getSpending, listSandboxes } from "@/lib/api";
 import { requireAuth } from "@/lib/auth";
 import { RunForm } from "./run-form";
 
 export default async function NewRunPage() {
   const { name } = await requireAuth();
-  const [presets, spending] = await Promise.all([listPresets(), getSpending()]);
+  const [sandboxes, spending] = await Promise.all([listSandboxes(), getSpending()]);
   return (
     <div className="min-h-screen">
       <TopNav user={name} />
@@ -19,7 +19,7 @@ export default async function NewRunPage() {
           </p>
           <SpendingNote spending={spending} />
         </div>
-        <RunForm presets={presets} />
+        <RunForm sandboxes={sandboxes} />
       </main>
     </div>
   );

@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=../../../docs/schemas/sandbox.json
+# For read-only exploration of a public repository: without a network policy no host can be reached.
+image: terrarium-agent:local
+resources: { cpus: 2, memory_mb: 4096, pids: 400 }
+guard: monitor
+limits:
+  max_agent_steps: 30
+  token_budget: 500000
+  cost_usd: 2
+  ttl_seconds: 1800

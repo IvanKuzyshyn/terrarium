@@ -1,0 +1,3 @@
+# yaml-language-server: $schema=../../../docs/schemas/network-policy.json
+# The package registries, and deb.debian.org, which has Chromium.
+allow: [registry.npmjs.org, pypi.org, files.pythonhosted.org, deb.debian.org]

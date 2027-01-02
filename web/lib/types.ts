@@ -60,7 +60,7 @@ export interface Run {
   status: RunStatus;
   cancel_requested: boolean;
   harness: Harness;
-  preset: string;
+  sandbox: string;
   repo?: string;
   model?: string;
   prompt?: string;
@@ -96,7 +96,7 @@ export interface CreateRun {
   harness: string;
   prompt: string;
   repo?: string;
-  preset?: string;
+  sandbox?: string;
   model?: string;
 }
 

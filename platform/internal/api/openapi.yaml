@@ -214,22 +214,22 @@ paths:
                   spending: { $ref: "#/components/schemas/Spending" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
-  /presets:
+  /sandboxes:
     get:
       tags: [Catalog]
-      summary: List presets
-      operationId: listPresets
+      summary: List sandboxes
+      operationId: listSandboxes
       responses:
         "200":
-          description: Preset names accepted by POST /runs
+          description: Names of the sandboxes accepted by POST /runs
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required: [presets]
+                required: [sandboxes]
                 properties:
-                  presets:
+                  sandboxes:
                     type: array
                     items:
                       type: object
@@ -277,7 +277,7 @@ paths:
       tags: [Runs]
       summary: Create a run
       description: |
-        Starts the agent once in a new sandbox, with the settings its preset has now; later preset
+        Starts the agent once in a new sandbox, with the settings that the sandbox file has now; later
         edits do not affect the run. Only a limited number of runs work at once: the others stay `queued` and start
         in the order they were created.
       operationId: createRun
@@ -355,7 +355,7 @@ paths:
         Starts a new run that continues an ended one, for example to answer a `needs_input` run. The agent
         goes on in the same conversation and workspace if the earlier run's snapshot can be restored, and gets
         the earlier result and branch in any case; `follow_up` of the new run says what it was. Harness,
-        repository and preset are those of the earlier run, with the limits that the preset has now. Only the
+        repository and sandbox are those of the earlier run, with the settings that the sandbox file has now. Only the
         earlier run's owner and admins may. The new run belongs to whoever starts it and counts toward their limits.
       operationId: followUpRun
       parameters:
@@ -605,7 +605,7 @@ components:
         harness: { $ref: "#/components/schemas/Harness" }
         prompt: { type: string, description: "The task; non-empty, at most 100 KB." }
         repo: { type: string, description: "GitHub repository owner/name to clone; `400` if the operator does not allow it (`TERRARIUM_GITHUB_REPOS`).", examples: [octocat/Hello-World] }
-        preset: { type: string, description: From GET /presets; default `default`. }
+        sandbox: { type: string, description: From GET /sandboxes; default `default`. }
         model: { type: string, description: Model override for the harness. }
 
     FollowUpRequest:
@@ -627,7 +627,7 @@ components:
       type: object
       additionalProperties: false
       required:
-        [id, owner, name, status, cancel_requested, harness, preset, tokens_used, cost_usd, cost_complete, allowed_actions, created_at]
+        [id, owner, name, status, cancel_requested, harness, sandbox, tokens_used, cost_usd, cost_complete, allowed_actions, created_at]
       properties:
         id: { type: string, format: uuid }
         owner: { type: string, description: The user who started it. }
@@ -635,7 +635,7 @@ components:
         status: { $ref: "#/components/schemas/RunStatus" }
         cancel_requested: { type: boolean, description: True once a running run was asked to stop. }
         harness: { $ref: "#/components/schemas/Harness" }
-        preset: { type: string }
+        sandbox: { type: string, description: Name of the sandbox file. }
         repo: { type: string }
         model: { type: string }
         prompt: { type: string, description: Omitted in lists. }

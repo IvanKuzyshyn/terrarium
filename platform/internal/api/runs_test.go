@@ -82,18 +82,18 @@ func TestCreateRun(t *testing.T) {
 		return b
 	}
 	for name, body := range map[string]any{
-		"no name":        with("name", " "),
-		"long name":      with("name", strings.Repeat("x", 121)),
-		"bad harness":    with("harness", "gpt-shell"),
-		"empty prompt":   with("prompt", " "),
-		"huge prompt":    with("prompt", strings.Repeat("a", 100<<10+1)),
-		"bad repo":       with("repo", "https://github.com/octo/hello"),
-		"other repo":     with("repo", "octo/other"),
-		"unknown preset": with("preset", "nope"),
-		"unknown field":  with("image", "evil"),
-		"runtime":        with("runtime", "runc"),
-		"not json":       "{",
-		"body too large": `{"name":"r","harness":"codex","prompt":"hi"` + strings.Repeat(" ", 200<<10) + "}",
+		"no name":         with("name", " "),
+		"long name":       with("name", strings.Repeat("x", 121)),
+		"bad harness":     with("harness", "gpt-shell"),
+		"empty prompt":    with("prompt", " "),
+		"huge prompt":     with("prompt", strings.Repeat("a", 100<<10+1)),
+		"bad repo":        with("repo", "https://github.com/octo/hello"),
+		"other repo":      with("repo", "octo/other"),
+		"unknown sandbox": with("sandbox", "nope"),
+		"unknown field":   with("image", "evil"),
+		"runtime":         with("runtime", "runc"),
+		"not json":        "{",
+		"body too large":  `{"name":"r","harness":"codex","prompt":"hi"` + strings.Repeat(" ", 200<<10) + "}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, got := e.do(t, http.MethodPost, "/runs", alice, body)
@@ -104,11 +104,11 @@ func TestCreateRun(t *testing.T) {
 	g := NewWithT(t)
 	_, got := e.do(t, http.MethodPost, "/runs", alice, with("repo", "octo/other"))
 	g.Expect(got["error"]).To(And(ContainSubstring("octo/other is not on this deployment's list"), ContainSubstring("allows: octo/hello")))
-	code, body := e.postRun(t, alice, map[string]string{"name": " my  run ", "harness": "codex", "prompt": "hi", "repo": "octo/hello", "preset": "explore", "model": "m"})
+	code, body := e.postRun(t, alice, map[string]string{"name": " my  run ", "harness": "codex", "prompt": "hi", "repo": "octo/hello", "sandbox": "explore", "model": "m"})
 	g.Expect(code).To(Equal(http.StatusAccepted), "%v", body)
 	g.Expect(body).To(And(
 		HaveKeyWithValue("status", "queued"), HaveKeyWithValue("owner", "alice"), HaveKeyWithValue("name", "my run"),
-		HaveKeyWithValue("prompt", "hi"), HaveKeyWithValue("harness", "codex"), HaveKeyWithValue("preset", "explore"),
+		HaveKeyWithValue("prompt", "hi"), HaveKeyWithValue("harness", "codex"), HaveKeyWithValue("sandbox", "explore"),
 		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("model", "m"), HaveKeyWithValue("cancel_requested", false),
 	))
 	code, got = e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
@@ -173,40 +173,66 @@ func TestCreateRunIdempotencyKey(t *testing.T) {
 	g.Expect(ids).To(HaveEach(And(Not(BeNil()), Equal(ids[0]))), "concurrent creates with one key")
 }
 
-func TestPresetEditsDoNotAffectExistingRuns(t *testing.T) {
+func TestConfigEditsDoNotAffectExistingRuns(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 	e := newEnv(t, 10*time.Millisecond)
 	body := runBody("r")
-	body["preset"] = "explore"
+	body["sandbox"] = "explore"
 	_, created := e.postRun(t, alice, body, "k")
 	id := uuid.MustParse(created["id"].(string))
 	before, err := e.st.GetRun(context.Background(), id)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(before.Spec.Limits.TokenBudget).To(BeEquivalentTo(500000), "spec resolved from the preset")
+	g.Expect(before.Spec.Limits.TokenBudget).To(BeEquivalentTo(500000), "spec resolved from the file")
+	ended := e.question(t, alice) // in the sandbox explore too
 
-	// The server restarts with a changed default preset and without the explore preset.
-	b, err := os.ReadFile(filepath.Join("..", "..", "config", "presets.yaml"))
+	// The server restarts with another explore sandbox.
+	own := t.TempDir()
+	for _, kind := range []string{"sandboxes", "network-policies"} {
+		g.Expect(os.Mkdir(filepath.Join(own, kind), 0o700)).To(Succeed())
+	}
+	b, err := os.ReadFile(filepath.Join(configDir, "sandboxes", "explore.yaml"))
 	g.Expect(err).NotTo(HaveOccurred())
-	edited, _, found := strings.Cut(strings.Replace(string(b), "token_budget: 2000000", "token_budget: 7", 1), "  # Narrow preset")
-	g.Expect(found).To(BeTrue())
-	path := filepath.Join(t.TempDir(), "presets.yaml")
-	g.Expect(os.WriteFile(path, []byte(edited), 0o600)).To(Succeed())
-	cat, err := catalog.Load(path)
-	g.Expect(err).NotTo(HaveOccurred())
-	srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, DailyLimitUSD: dailyLimit, Log: testutil.Logger()}).Handler())
-	t.Cleanup(srv.Close)
-	e.srv = srv
+	edited := strings.Replace(string(b), "token_budget: 500000", "token_budget: 7", 1) + "network_policy: mine\nsetup: [make tools]\n"
+	g.Expect(os.WriteFile(filepath.Join(own, "sandboxes", "explore.yaml"), []byte(edited), 0o600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(own, "network-policies", "mine.yaml"), []byte("allow: [a.example]"), 0o600)).To(Succeed())
+	restart := func(dirs ...string) {
+		cat, err := catalog.Load(dirs...)
+		g.Expect(err).NotTo(HaveOccurred())
+		srv := httptest.NewServer((&api.Server{Store: e.st, Catalog: cat, Workflows: e.workflows, Policy: authz.OwnerOrAdmin{}, DailyLimitUSD: dailyLimit,
+			Repos: run.Repos{"octo/hello"}, Log: testutil.Logger()}).Handler())
+		t.Cleanup(srv.Close)
+		e.srv = srv
+	}
+	restart(configDir, own)
 
-	fresh, err := e.st.GetRun(context.Background(), e.createRun(t, alice, "new"))
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(fresh.Spec.Limits.TokenBudget).To(BeEquivalentTo(7), "new runs use the edit")
 	after, err := e.st.GetRun(context.Background(), id)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(after).To(Equal(before))
 	code, replay := e.postRun(t, alice, body, "k")
-	g.Expect(code).To(Equal(http.StatusAccepted), "replay after the preset was removed: %v", replay)
+	g.Expect(code).To(Equal(http.StatusAccepted), "%v", replay)
 	g.Expect(replay).To(Equal(created))
+
+	// New runs and follow-ups use the edit.
+	_, fresh := e.postRun(t, alice, body)
+	_, followUp := e.post(t, "/runs/"+ended.String()+"/follow-up", alice, map[string]string{"prompt": "go on"})
+	for _, r := range []map[string]any{fresh, followUp} {
+		created, err := e.st.GetRun(context.Background(), uuid.MustParse(r["id"].(string)))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(created.Spec).To(And(HaveField("Sandbox", "explore"), HaveField("Limits.TokenBudget", BeEquivalentTo(7)),
+			HaveField("Network.Allow", []string{"a.example"}), HaveField("Setup", []string{"make tools"})))
+	}
+
+	// Without the file there are no new runs in this sandbox, but the old ones and their retries remain.
+	rest := t.TempDir()
+	g.Expect(os.CopyFS(rest, os.DirFS(configDir))).To(Succeed())
+	g.Expect(os.Remove(filepath.Join(rest, "sandboxes", "explore.yaml"))).To(Succeed())
+	restart(rest)
+	code, replay = e.postRun(t, alice, body, "k")
+	g.Expect(code).To(Equal(http.StatusAccepted), "%v", replay)
+	code, refused := e.post(t, "/runs/"+ended.String()+"/follow-up", alice, map[string]string{"prompt": "go on"})
+	g.Expect(code).To(Equal(http.StatusBadRequest))
+	g.Expect(refused["error"]).To(Equal(`unknown sandbox "explore"`))
 }
 
 func TestListRuns(t *testing.T) {
