@@ -33,6 +33,14 @@ func TestConfigCheck(t *testing.T) {
 	out, err = check()
 	g.Expect(err).To(MatchError(ContainSubstring("x.yaml: line 1: allow[0]: ")))
 	g.Expect(out).To(BeEmpty())
+	g.Expect(os.RemoveAll(filepath.Join(own, "network-policies"))).To(Succeed())
+
+	// The source of the guide must not work in a deployment.
+	g.Expect(os.Mkdir(filepath.Join(own, "triggers"), 0o700)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(own, "triggers", "ci.yaml"),
+		[]byte("source: example\nsecret: ci\nrun: { sandbox: default, harness: codex, prompt: x }"), 0o600)).To(Succeed())
+	_, err = check()
+	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: line 1: source: there is no source "example": this version has none`)))
 }
 
 func TestConfigCheckAnswersForAHost(t *testing.T) {

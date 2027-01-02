@@ -88,6 +88,7 @@ func (s *Server) restRoutes() []route {
 		{"POST /runs/{id}/follow-up", false, s.followUp},
 		{"GET /runs/{id}/snapshot", false, s.downloadSnapshot},
 		{"GET /runs/{id}/events", false, s.runEvents},
+		{"GET /trigger-deliveries", false, s.listDeliveries},
 	}
 }
 

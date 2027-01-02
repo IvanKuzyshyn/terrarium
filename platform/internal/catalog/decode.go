@@ -103,6 +103,11 @@ func decode(n *yaml.Node, v reflect.Value, field string, lines map[string]int) [
 	if tag == "!!null" {
 		return bad(n, field, "has no value")
 	}
+	if own, ok := v.Addr().Interface().(interface {
+		decode(*yaml.Node, string, func(*yaml.Node, string, string) []error) []error
+	}); ok {
+		return own.decode(n, field, bad)
+	}
 	var errs []error
 	switch v.Kind() {
 	case reflect.Struct:

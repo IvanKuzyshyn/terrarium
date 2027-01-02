@@ -5,6 +5,7 @@ package authz
 import (
 	"fmt"
 
+	"terrarium/internal/run"
 	"terrarium/internal/store"
 )
 
@@ -28,7 +29,7 @@ type Policy interface {
 	Check(user store.User, action Action, r store.Run) error
 }
 
-// OwnerOrAdmin lets a run's owner and every admin do everything with it.
+// OwnerOrAdmin lets a run's owner and every admin do everything with it. The owner of a trigger's run is no user.
 type OwnerOrAdmin struct{}
 
 var verbs = map[Action]string{Cancel: "cancel it", FollowUp: "follow up on it", DownloadSnapshot: "download its snapshot"}
@@ -36,6 +37,9 @@ var verbs = map[Action]string{Cancel: "cancel it", FollowUp: "follow up on it", 
 func (OwnerOrAdmin) Check(user store.User, action Action, r store.Run) error {
 	if user.Admin || user.Name == r.Owner {
 		return nil
+	}
+	if run.OwnedByTrigger(r.Owner) {
+		return fmt.Errorf("only an admin can %s, because %s started the run", verbs[action], r.Owner)
 	}
 	return fmt.Errorf("only the run's owner (%s) or an admin can %s", r.Owner, verbs[action])
 }

@@ -1,0 +1,101 @@
+# Adding a trigger source
+
+A trigger starts a run when something happens outside Terrarium. Its file names a **source**, which is where events come
+from, a filter and the run to start ([format](operations.md#triggers)). This guide is for developers who add a source in Go.
+
+**This version has no source yet**, so `mise run config-check` refuses every trigger file. Webhooks
+([#50](https://github.com/IvanKuzyshyn/terrarium/issues/50)), schedules
+([#51](https://github.com/IvanKuzyshyn/terrarium/issues/51)) and GitHub
+([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)) are planned. The source below is an example that no deployment has.
+
+## What happens to an event
+
+| Step | By | If it fails |
+|---|---|---|
+| Read the request, at most 1 MiB | `Receiver.Receive` | `ErrTooLarge`, not in the delivery log |
+| Check who sent it | `Source.Authenticate` | `ErrUnauthenticated`, not in the delivery log |
+| Turn it into an event | `Source.Event` | A `Refusal` is logged as `refused`. After any other error the sender should try again |
+| Check the event's id and size (256 KB), the filter, and that the repository is allowed | `Receiver.Deliver` | Logged as `refused` or `filtered` |
+| Create the run, unless the event already has one or the daily cap is reached | `Receiver.Deliver` | Logged as `duplicate` or `over_cap` |
+
+All of it is in `platform/internal/trigger`. A source does only the second and third step. It cannot change what the
+run is: that is in the trigger file.
+
+## The code
+
+The example takes JSON objects that are signed with a secret
+([`platform/internal/trigger/example`](../platform/internal/trigger/example/example.go)):
+
+```go
+// Source takes JSON objects with an "id", signed with the trigger's secret.
+type Source struct{}
+
+func (Source) Authenticate(r trigger.Request, secret string) bool {
+	signature, err := hex.DecodeString(r.Header.Get("X-Example-Signature"))
+	return err == nil && hmac.Equal(signature, sign(r.Body, secret))
+}
+
+func (Source) Event(_ context.Context, r trigger.Request) (trigger.Event, error) {
+	// From the body, which the signature covers. Whoever captures a request could change an id in a header and
+	// start another run.
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(r.Body, &body); err != nil {
+		return trigger.Event{}, trigger.Refusal(`the body is not a JSON object with a text "id"`)
+	}
+	return trigger.Event{ID: body.ID, Data: r.Body}, nil
+}
+
+func sign(body []byte, secret string) []byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return mac.Sum(nil)
+}
+```
+
+Rules for a source:
+
+- **Authenticate the raw body.** Parsing it first would let strangers reach the parser. `Receive` has already refused triggers
+  whose secret is not set.
+- **The id decides what a repeated event is.** The sender must use the same id when it tries again and never use it for
+  another event of that trigger. Take it from what the signature covers, if you can.
+- **Everyone who can log in sees ids and refusals**, so they must not contain secrets or text from the request.
+- **Pass on what the sender sent.** `Deliver` encodes it again, so the filter and the agent see the same.
+
+## Connecting it
+
+1. Add its name to `sources` in `platform/internal/catalog/trigger.go`. Trigger files can name it from then on, and
+   `config check` knows whether it needs a secret.
+2. If it needs settings of its own, add a field with a struct to `triggerFile` in the same file, and update the
+   [schema](development.md#tests).
+3. Give the process that receives its requests a `trigger.Receiver` with the source and the secrets. Call
+   `Receive` with the trigger's name for each request, and answer with an error status if it returns an error, so that the sender tries again.
+
+**Sources without senders**, such as a clock, have nothing to authenticate and do not implement `Source`. They call
+`Receiver.Deliver` with events they make, for example with the planned time as the id.
+
+**Secrets.** A trigger file has only the name of a secret. The first source that needs one also has to bring the values to its
+process: as one Compose secret with a line `name=value` for each, from the environment locally and from Parameter Store on AWS,
+like the [credentials](operations.md#credentials) of the gateway. A new trigger then needs no change of `compose.yaml`.
+
+## Testing it
+
+A trigger for the example:
+
+```yaml
+source: example
+secret: ci
+filter:
+  conclusion: failure
+  branch.name: [main, release]
+  actor: { not_in: [dependabot] }
+run:
+  sandbox: default
+  repo: octocat/Hello-World
+  harness: claude-code
+  prompt: Find out why the build failed.
+```
+
+`example_test.go` next to the source sends it signed, forged, repeated, concurrent and hostile requests. Copy it for your source. It also
+checks that this guide shows the code as it is.

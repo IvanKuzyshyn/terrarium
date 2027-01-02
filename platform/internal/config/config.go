@@ -36,7 +36,7 @@ type Server struct {
 }
 
 type Files struct {
-	// Directories with the files for sandboxes and network policies: the shipped ones, then the operator's.
+	// Directories with the files for sandboxes, network policies and triggers: the shipped ones, then the operator's.
 	ConfigDirs []string `env:"TERRARIUM_CONFIG_DIRS" envDefault:"/etc/terrarium,/etc/terrarium-custom" envSeparator:","`
 }
 

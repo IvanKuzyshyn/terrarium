@@ -18,7 +18,9 @@ import (
 	"terrarium/internal/catalog"
 	"terrarium/internal/gateway"
 	"terrarium/internal/run"
+	"terrarium/internal/store"
 	"terrarium/internal/testutil"
+	"terrarium/internal/trigger"
 )
 
 const configName = ".terrarium.yaml"
@@ -131,6 +133,26 @@ func TestConfigure(t *testing.T) {
 	id = testutil.CreateRun(t, e.st, testutil.Spec(run.HarnessClaude))
 	g.Expect(e.configure(t, id)).To(Succeed())
 	g.Expect(testutil.MustRun(t, e.st, id).Spec.RepoConfig).To(BeNil(), "no repository")
+}
+
+// A trigger's file names the sandbox, so no repository can choose another one for its runs, but its deny applies.
+func TestConfigureForATrigger(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	e := newConfigEnv(t)
+	dir := t.TempDir()
+	g.Expect(os.Mkdir(filepath.Join(dir, "triggers"), 0o700)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(dir, "triggers", "ci.yaml"), []byte("source: clock\nrun: { sandbox: default, repo: octo/hello, harness: claude-code, prompt: x }"), 0o600)).To(Succeed())
+	c, err := catalog.LoadWithSources(map[string]catalog.Source{"clock": {}}, "../../config", dir)
+	g.Expect(err).NotTo(HaveOccurred())
+	e.github.Commit(t, "trunk", map[string]string{configName: "sandbox: explore\ndeny: [registry.npmjs.org]"})
+	r := trigger.Receiver{Store: e.st, Catalog: c, Repos: run.Repos{"octo/hello"}, Log: testutil.Logger(), Start: (&fakeRuns{open: map[uuid.UUID]bool{}}).Start}
+	d, err := r.Deliver(t.Context(), "ci", trigger.Event{ID: "1", Data: []byte(`{"sandbox":"explore"}`)})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(d.Outcome).To(Equal(store.DeliveryStarted), d.Reason)
+	g.Expect(e.configure(t, *d.RunID)).To(Succeed())
+	g.Expect(testutil.MustRun(t, e.st, *d.RunID).Spec).To(And(HaveField("Sandbox", "default"), HaveField("RepoConfig.Found", true),
+		HaveField("Network.Allow", Equal([]string{"pypi.org", "files.pythonhosted.org"}))))
 }
 
 func TestConfigureFails(t *testing.T) {

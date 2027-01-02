@@ -20,7 +20,7 @@ func configCmd() *cobra.Command {
 	var sandbox, host, repository string
 	check := &cobra.Command{
 		Use:   "check [directory]...",
-		Short: "Check the files for sandboxes and network policies, without starting anything",
+		Short: "Check the files for sandboxes, network policies and triggers, without starting anything",
 		Long: "Checks all files and the references between them, and lists the files in force. A file replaces the one\n" +
 			"with the same name in an earlier directory. Default: TERRARIUM_CONFIG_DIRS.\n\n" +
 			"With --host, says instead whether a sandbox can reach that host, and which rule decides.\n\n" +
