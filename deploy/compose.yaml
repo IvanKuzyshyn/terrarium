@@ -4,6 +4,9 @@ x-control-plane: &control-plane
   build:
     context: ../platform
     dockerfile: ../deploy/Dockerfile
+    additional_contexts:
+      # The operator's files for sandboxes and network policies. The directory must exist.
+      custom-config: ${TERRARIUM_CUSTOM_CONFIG_DIR:-${HOME}/.terrarium/config}
   image: terrarium-control-plane:local
   environment: &cp-env
     DATABASE_URL: postgres://terrarium:terrarium@postgres:5432/terrarium?sslmode=disable
@@ -199,7 +202,7 @@ services:
       TERRARIUM_GIT_USER_EMAIL: ${TERRARIUM_GIT_USER_EMAIL:-}
       # Without gVisor the worker refuses to start, unless this is `unsafe-runc` (plain containers).
       TERRARIUM_SANDBOX_RUNTIME: ${TERRARIUM_SANDBOX_RUNTIME:-runsc}
-      # Runs at work at once, of all users. Each may use the preset's memory, 4 GB by default.
+      # Runs at work at once, of all users. Each may use the memory in its sandbox file, 4 GB by default.
       TERRARIUM_MAX_RUNS: ${TERRARIUM_MAX_RUNS:-2}
       TERRARIUM_USER_DAILY_LIMIT_USD: *user-daily-limit
       TERRARIUM_SNAPSHOT_BUCKET: *snapshot-bucket

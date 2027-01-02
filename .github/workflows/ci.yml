@@ -34,6 +34,8 @@ jobs:
         with:
           tools: go
       - run: make -C platform build vet test
+      - run: go run ./cmd/terrarium config check config
+        working-directory: platform
 
   # The Go tests use no Temporal server. The worker is healthy only once it has run a workflow. The same
   # stack then serves the isolation tests, which also need the agent image.
@@ -54,6 +56,8 @@ jobs:
       # The worker refuses to start without it.
       - name: Install gVisor
         run: sudo deploy/install-gvisor.sh
+      # Goes into the image; `mise run up` creates it on a developer machine.
+      - run: mkdir -p ~/.terrarium/config
       - run: docker compose -f deploy/compose.yaml run --rm --build migrate
       - run: docker compose -f deploy/compose.yaml run --rm temporal-schema
       - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui storage storage-read server gateway worker
