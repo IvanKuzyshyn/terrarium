@@ -469,7 +469,7 @@ Like all files, they take effect with `mise run up`, which also warns if `repo` 
 
 **Daylight saving time.** A time that the clock skips in spring does not happen on that day. In autumn, when an hour comes twice, a
 time in it happens once or twice, depending on the time zone: `30 2 * * *` once in Berlin, but `30 1 * * *` twice in New York. Schedules with
-several times an hour can miss those of the first of the two hours. To avoid all this, use `UTC` or another hour.
+several times an hour can pause for more than an hour then. To avoid all this, use `UTC` or another hour.
 
 Temporal keeps the schedules. Do not pause or change them in its web UI: Terrarium does not notice. If you delete one there, the next
 start of the worker makes it again. Schedules that you made yourself in the same Temporal are left alone.
