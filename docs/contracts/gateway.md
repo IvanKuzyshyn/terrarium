@@ -182,7 +182,8 @@ run secret ([api.md](api.md#results)).
 
 - Only `CONNECT`; anything else `403`. Require `Proxy-Authorization` (`407` with
   `Proxy-Authenticate: Basic` if missing).
-- Allow only port `443` and hosts exactly in the run's `Allow` list.
+- Allow only port `443` and hosts exactly in the run's `Allow` list. The server computes that list from the
+  [network policy](../operations.md#network-policies) when the run is created; the gateway knows nothing of `extends` and `deny`.
 - The host must resolve to a public address. Private, loopback, link-local and shared (100.64.0.0/10) addresses → `403`.
 - After its `200` the gateway reads the client's TLS ClientHello, at most 64 KB and 10 seconds, and sends
   it on only if its server name is the host of the `CONNECT`, in upper or lower case. TLS is not

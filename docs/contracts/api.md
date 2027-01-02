@@ -144,6 +144,9 @@ and returns it with `200`, so a cancel that loses the race against completion is
   // container ("runc"), which is unsafe. Omitted until there is a sandbox, and for runs from before
   // it was recorded. Requests cannot choose it
   "runtime": "runsc",
+  // What the sandbox can reach besides the model API and the run's repository, fixed at creation. Omitted in lists.
+  // No "policy" without one, and for runs from before it was recorded
+  "network": {"policy": "package-registries", "allowed_hosts": ["registry.npmjs.org"]},
   // See Snapshots. Omitted until the run has ended, and for runs that ended before there were snapshots
   "snapshot": {"status": "available", "size_bytes": 48211, "expires_at": "RFC3339"},
   // See Follow-ups. Omitted if the run does not continue another one

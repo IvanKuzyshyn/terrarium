@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=../../../docs/schemas/network-policy.json
+# A published version never changes: for other hosts, add a new one.
+# For modules of more than about 10 MB and for Go toolchains, the mirror redirects to storage.googleapis.com, which is
+# not allowed because anyone can store data there. See docs/operations.md.
+allow:
+  - proxy.golang.org # module mirror
+  - sum.golang.org # checksum database, which the mirror does not pass on

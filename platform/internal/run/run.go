@@ -75,9 +75,11 @@ type Resources struct {
 	PIDs     int64   `json:"pids"`
 }
 
-// Network lists the hosts the sandbox may reach on port 443.
+// Network lists the hosts the sandbox may reach on port 443, after everything its policy extends and denies.
 type Network struct {
-	Allow []string `json:"allow"`
+	// Policy is the name of its file. Empty: none, or the run was created before it was recorded.
+	Policy string   `json:"policy,omitempty"`
+	Allow  []string `json:"allow"`
 }
 
 type Limits struct {

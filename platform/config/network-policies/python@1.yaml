@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=../../../docs/schemas/network-policy.json
+# A published version never changes: for other hosts, add a new one.
+# Both are on Fastly, where some other sites can be reached through them.
+allow:
+  - pypi.org # index and metadata
+  - files.pythonhosted.org # packages

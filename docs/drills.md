@@ -232,6 +232,24 @@ project with a copy of the `up` task. Under gVisor, CI runs a setup command in t
 | F9 | Follow-up | Continue F2 | It had the conversation and the workspace; the setup commands ran again after the restore |
 | F10 | Upgrade | The version with presets with an ended run and a working agent, then `up` with this version | The agent's run `succeeded`; both runs show their sandbox; a follow-up on the ended one went on with its conversation |
 
+## Network policies
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code 2.1.296 and a fake model API, in a separate Compose
+project. The sandbox image had pip and Go 1.27.2 added. Not run under gVisor.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| N1 | `npm@1` alone | `npm install is-odd`, `npm audit`, `curl` to `pypi.org` | Installed and audited; `pypi.org` `403` |
+| N2 | `python@1` alone | `pip install requests` in a virtual environment, `curl` to `registry.npmjs.org` | Installed; `registry.npmjs.org` `403` |
+| N3 | `go@1` alone | `go mod tidy` and `go mod download` for `rsc.io/quote` and `testify`, then `go run` | Downloaded and checked against `sum.golang.org`. `go run` works with `GOTMPDIR` in `/home/agent` only |
+| N4 | `go@1` with `deny: [sum.golang.org]` | `go mod download` | Fails: the mirror does not pass the checksum database on |
+| N5 | Limits of `go@1` | `modernc.org/libc` (18 MB) and another Go toolchain | Both redirected to `storage.googleapis.com` and refused |
+| N6 | Inherited `deny` | A policy that allows `pypi.org` and extends `python@1` and, two levels down, a `deny` of its hosts | Both hosts `403`; the other allowed hosts work |
+| N7 | No policy | `curl` to three hosts | All `403`, and shown as blocked |
+| N8 | Every kind of refusal | Denied host, other server name, port 8443, plain HTTP | All in the run page's network panel, at 1280 and 360 px |
+| N9 | File changed after a run | Empty the `deny` list and restart | The old run still shows its hosts; a new one reaches PyPI |
+| N10 | Another site by the `Host` header | `octocat.github.io` through `pypi.org`, `storage.googleapis.com` through `proxy.golang.org` | Both served, see the [threat model](threat-model.md#allowed-hosts-on-shared-cdns) |
+
 ## Queue and daily limit
 
 Run live on 2027-01-01 on Docker Desktop with plain containers, in a separate Compose project. A script that prints one Claude

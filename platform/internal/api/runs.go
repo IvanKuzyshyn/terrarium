@@ -51,6 +51,7 @@ type runJSON struct {
 	TokensUsed      int64       `json:"tokens_used"`
 	CostUSD         float64     `json:"cost_usd"`
 	CostComplete    bool        `json:"cost_complete"`
+	Network         *netJSON    `json:"network,omitempty" jsonschema:"what the run's sandbox can reach besides the model API and the run's repository, fixed when the run was created; omitted in lists"`
 	Runtime         string      `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
 	Snapshot        *snapJSON   `json:"snapshot,omitempty" jsonschema:"what was kept of the run's workspace and transcript; omitted until the run has ended"`
 	FollowUp        *followJSON `json:"follow_up,omitempty" jsonschema:"only if the run continues an earlier one"`
@@ -60,6 +61,11 @@ type runJSON struct {
 	CreatedAt       time.Time   `json:"created_at"`
 	StartedAt       *time.Time  `json:"started_at,omitempty"`
 	EndedAt         *time.Time  `json:"ended_at,omitempty"`
+}
+
+type netJSON struct {
+	Policy       string   `json:"policy,omitempty" jsonschema:"name of the network policy; omitted without one and for runs from before it was recorded"`
+	AllowedHosts []string `json:"allowed_hosts" jsonschema:"hosts on port 443, after everything the policy extends and denies; empty: none"`
 }
 
 type queueJSON struct {
@@ -82,7 +88,7 @@ type followJSON struct {
 	Reason     string `json:"reason,omitempty" jsonschema:"why it is less than the conversation although start_clean is false"`
 }
 
-// toRunJSON shows a run to the caller. It leaves out FollowUps and Queue (see oneRun).
+// toRunJSON shows a run to the caller. It leaves out Network, FollowUps and Queue (see oneRun).
 func (s *Server) toRunJSON(ctx context.Context, r store.Run) runJSON {
 	allowed := []string{}
 	for _, action := range authz.Actions {
@@ -107,6 +113,7 @@ func (s *Server) toRunJSON(ctx context.Context, r store.Run) runJSON {
 
 func (s *Server) oneRun(ctx context.Context, r store.Run) (runJSON, error) {
 	out := s.toRunJSON(ctx, r)
+	out.Network = &netJSON{r.Spec.Network.Policy, append([]string{}, r.Spec.Network.Allow...)}
 	ids, err := s.Store.FollowUps(ctx, r.ID)
 	for _, id := range ids {
 		out.FollowUps = append(out.FollowUps, id.String())
