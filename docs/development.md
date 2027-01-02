@@ -19,7 +19,7 @@ mise run test
 This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and typechecks the web
 UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
 orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), follow-ups (fallbacks, branches, chains), the gateway (key swap, route allowlist, budget, usage
-accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
+accounting, CONNECT allowlist, GitHub repository, branch and pull request checks, GitHub App, permission checks and results as comments), sandboxd and the API (auth,
 authorization, snapshot downloads, idempotency, daily limit, SSE), the queue with concurrent workers, and triggers (filters, hostile,
 repeated and concurrent events, daily cap, schedules), config files of repositories (no combination of choices widens access), with the example source of the guide, and the webhook listener (signatures, limits, floods). It needs Postgres but no Temporal server.
 

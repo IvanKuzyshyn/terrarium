@@ -36,6 +36,7 @@ gateway. After changing one, run `mise run up` again.
 | [Anthropic API key](https://platform.claude.com/settings/keys) | Runs with `"harness": "claude-code"` | Those runs fail with an error naming the missing key |
 | [OpenAI API key](https://platform.openai.com/api-keys) | Runs with `"harness": "codex"` | Same, for Codex runs |
 | [GitHub fine-grained token](https://github.com/settings/personal-access-tokens/new), see [GitHub](#github) | Agents pushing branches and opening draft PRs; private repositories | Public repositories still clone; pushes and PRs are refused |
+| GitHub App, see [Starting runs from GitHub](github-app.md) | The same as the token where it is installed, and runs that are started by comments | No such runs |
 | Secret of a trigger, see [Webhooks](#webhooks). Not for the gateway, but for the listener | Senders that start runs | The triggers that use it refuse all requests |
 
 Every model request is billed to these keys. Also set a monthly spend limit in the vendor's console.
@@ -114,6 +115,9 @@ continues. It can open only draft pull requests from them. It cannot merge, appr
 this keeps them safe if the gateway has a bug or the token leaks. Workflows that start on a push or a pull
 request also run for the agent's code, so check what they can access. Private repositories need a GitHub
 plan that has draft pull requests.
+
+**A GitHub App instead of the token.** It acts under its own name, and lets people start runs by comments. Where it is installed it is used
+instead of the token: [Starting runs from GitHub](github-app.md).
 
 If you stored your `gh` login's token with an earlier version, replace it: it reaches all your repositories.
 
@@ -361,8 +365,8 @@ deny: [docs.npmjs.com]
 | `repository owner/name does not exist, or this deployment cannot read it` | A wrong name, or a private repository that the GitHub token does not include |
 | `the repository's config file could not be read: ...` | GitHub did not answer or refused. Terrarium tries for about a minute first, up to five if GitHub does not answer at all |
 
-**Without a GitHub token**, GitHub allows 60 API requests per hour from your IP address. A run needs two, or three if there is a file, so
-only 20 to 30 runs with a repository can start per hour. With a token it is 5,000 requests.
+**Without a GitHub token**, GitHub allows 60 API requests per hour from your IP address. A run needs one, and up to two more
+after each new commit, so at least 20 runs with a repository can start per hour. With a token it is 5,000 requests.
 
 **Check a file before you merge it**, for example in CI, with Go and without Docker, from `platform/` of a checkout of Terrarium:
 
@@ -378,7 +382,7 @@ This checks the format. To check also whether the choices are allowed, add the d
 A trigger starts a run when something happens outside Terrarium. There is one YAML file per trigger, in the directory `triggers`
 next to [your other files](#your-own), and it is checked and put to use in the same way. None is shipped.
 
-Events come from a source. There are [`webhook`](#webhooks) and [`schedule`](#schedules); developers can
+Events come from a source. There are [`webhook`](#webhooks), [`github`](github-app.md) and [`schedule`](#schedules); developers can
 [add others](trigger-sources.md). A file looks like this:
 
 ```yaml
@@ -399,7 +403,8 @@ daily_cap_usd: 5
 
 | Field | |
 |---|---|
-| `source` | Where events come from: `webhook` or `schedule` |
+| `source` | Where events come from: `webhook`, `github` or `schedule` |
+| `github` | Which comments start runs. Only for the source `github`, which requires it, and `run.repo` too |
 | `schedule` | When to start runs. Only for the source `schedule`, which requires it |
 | `secret` | Name of the secret with which senders prove who they are. Required if the source has senders. Never put the secret itself in the file |
 | `filter` | Optional. Without one, every event starts a run |
@@ -417,7 +422,9 @@ daily_cap_usd: 5
 
 **What runs do with an event:**
 
-- The agent gets it as a file. It is untrusted: whoever can cause an event can write to your agent, so give the trigger a sandbox
+- The agent gets it as a file, which its prompt calls data. Only from a [comment on GitHub](github-app.md#what-starts-a-run) whose author can
+  write to the repository does the author's own text become part of the prompt.
+- It is untrusted: whoever can cause an event can write to your agent, so give the trigger a sandbox
   and a repository that you would give to a stranger's text. It cannot change the sandbox, network policy, repository or prompt.
 - The run belongs to the trigger. Everyone can see it, and only admins can cancel it, follow up on it or download its snapshot.
 - The limit of concurrent runs applies to the runs of triggers and users together.
@@ -517,9 +524,8 @@ same secret.
 - The signature is `v1,` and the base64 of HMAC-SHA256 over `<webhook-id>.<webhook-timestamp>.<body>`. The time is in seconds and may be off by 5
   minutes, so the sender's clock must be right.
 - A secret that starts with `whsec_` is base64, as the standard says: its decoded bytes are the key. Any other is used as it is.
-- **GitHub's own webhooks do not work**: they use another signature, which does not cover the event's id. They will get a source of their own
-  ([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)). Until then, let a [workflow](#example-a-failed-job-in-github-actions) send
-  the event.
+- **GitHub's own webhooks do not work here**: they use another signature, which does not cover the event's id. For comments there is the source
+  [`github`](github-app.md). For other events, let a [workflow](#example-a-failed-job-in-github-actions) send them.
 
 To sign with a secret that does not start with `whsec_`:
 
@@ -616,6 +622,11 @@ Temporal keeps its state in two databases, `temporal` and `temporal_visibility`,
 Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
 another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
 allowed to create databases.
+
+## Upgrading from a version without GitHub Apps
+
+- Nothing changes without an app. `mise run up` adds two tables to the database.
+- If you start the gateway with Compose and not with `mise run up`, set `TERRARIUM_GITHUB_APP_PRIVATE_KEY`, which may be empty.
 
 ## Upgrading from a version without config files of repositories
 

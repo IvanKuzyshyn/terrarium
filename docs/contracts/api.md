@@ -376,7 +376,8 @@ workspaces: the second push is refused by GitHub as not a fast-forward, and that
 ### Triggers
 
 A [trigger file](../operations.md#triggers) starts a run when an event arrives. The run belongs to `trigger:<name>` and is
-named after the trigger. Everything about it comes from the file; the event can change nothing.
+named after the trigger. Everything about it comes from the file; the event can change nothing. The one exception is a
+[comment on GitHub](../github-app.md) by someone who can write to the repository: what it asks for is added to the prompt.
 
 - **The event** is a JSON object of at most 256 KB, in `/home/agent/.terrarium/event.json`. The run's prompt is the file's, and a
   fixed note that says where the event is and that it is data, not instructions. Setup commands can read the file too.
@@ -410,7 +411,7 @@ deliveries of each trigger.
 | `filtered` | Does not match the trigger's filter |
 | `skipped` | Is the time of a [schedule](../operations.md#schedules) that came while an earlier run of it was queued or running |
 | `over_cap` | Came when the daily cap was reached |
-| `refused` | Has no usable id, is not a JSON object or is too large, or the trigger's repository is not in `TERRARIUM_GITHUB_REPOS` |
+| `refused` | Has no usable id, is not a JSON object or is too large, or the trigger's repository is not in `TERRARIUM_GITHUB_REPOS`. From GitHub: is not a comment that [may start a run](../github-app.md#what-starts-a-run) |
 
 An event that started no run is judged again when its sender repeats it; a schedule never does. The run and the log entry are stored together. If
 the server dies right after that, the worker starts the run within about 30 seconds; if it dies before, nothing was stored and the
