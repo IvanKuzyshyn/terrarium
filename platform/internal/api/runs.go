@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -292,14 +293,9 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unknown status "+strconv.Quote(bad))
 		return
 	}
-	limit, err := intParam(q.Get("limit"), 50, 1, 200)
+	limit, offset, err := page(q)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "limit: "+err.Error())
-		return
-	}
-	offset, err := intParam(q.Get("offset"), 0, 0, 1<<30)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "offset: "+err.Error())
+		s.fail(w, err)
 		return
 	}
 	list, total, err := s.Store.ListRuns(r.Context(), statuses, limit, offset)
@@ -313,6 +309,16 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 		out = append(out, s.toRunJSON(r.Context(), rn))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": out, "total": total})
+}
+
+func page(q url.Values) (limit, offset int, err error) {
+	if limit, err = intParam(q.Get("limit"), 50, 1, 200); err != nil {
+		return 0, 0, badRequest("limit: " + err.Error())
+	}
+	if offset, err = intParam(q.Get("offset"), 0, 0, 1<<30); err != nil {
+		return 0, 0, badRequest("offset: " + err.Error())
+	}
+	return limit, offset, nil
 }
 
 func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {

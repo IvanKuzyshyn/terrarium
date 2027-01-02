@@ -13,7 +13,7 @@ func configCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "config", Short: "Check the configuration files"}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "check [directory]...",
-		Short: "Check the files for sandboxes and network policies, without starting anything",
+		Short: "Check the files for sandboxes, network policies and triggers, without starting anything",
 		Long: "Checks all files and the references between them, and lists the files in force. A file replaces the one\n" +
 			"with the same name in an earlier directory. Default: TERRARIUM_CONFIG_DIRS.",
 		RunE: func(cmd *cobra.Command, dirs []string) error {

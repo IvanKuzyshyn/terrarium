@@ -31,6 +31,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `POST` | `/runs/{id}/follow-up` | `{"prompt":"...", "name":"..."?, "model":"..."?, "start_clean":false?}`, optional header `Idempotency-Key` | `202 Run`, the new run; see [Follow-ups](#follow-ups) |
 | `GET` | `/runs/{id}/snapshot` | – | `200`, a `.tar.gz` file; see [Downloading a snapshot](#downloading-a-snapshot) |
 | `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
+| `GET` | `/trigger-deliveries` | query `limit` (1–200, default 50), `offset` | `200 {"deliveries":[Delivery],"total":n}`, newest first; see [Triggers](#triggers) |
 
 Validation: `name` required, 1–120 characters after trimming, not unique (runs are identified by `id`
 only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (GitHub repository, cloned into

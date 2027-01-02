@@ -26,7 +26,7 @@ const (
 type Limits struct {
 	// MaxRuns is how many runs of all users may be running at once.
 	MaxRuns int
-	// DailyUSD is what the runs that an owner starts on one day may cost.
+	// DailyUSD is what the runs that a user starts on one day may cost. The runs of a trigger have their own cap.
 	DailyUSD float64
 }
 
@@ -42,8 +42,12 @@ func (s Spending) Reached() bool { return s.UsedUSD >= s.LimitUSD }
 
 // Refusal says why owner cannot start a run once the limit is reached.
 func (s Spending) Refusal(owner string) string {
-	return fmt.Sprintf("daily limit of $%.2f per user reached: %s has used $%.2f today and can start runs again at %s UTC",
-		s.LimitUSD, owner, s.UsedUSD, s.ResetsAt.UTC().Format("2006-01-02 15:04"))
+	perUser := " per user"
+	if run.OwnedByTrigger(owner) {
+		perUser = ""
+	}
+	return fmt.Sprintf("daily limit of $%.2f%s reached: %s has used $%.2f today and can start runs again at %s UTC",
+		s.LimitUSD, perUser, owner, s.UsedUSD, s.ResetsAt.UTC().Format("2006-01-02 15:04"))
 }
 
 type querier interface {
@@ -69,6 +73,8 @@ type Waiting struct {
 	// Position counts from 1, and only the runs that wait for a slot.
 	Position int
 	owner    string
+	// limitUSD is the owner's daily limit.
+	limitUSD float64
 }
 
 // Waiting returns ErrNotFound if the run is not queued.
@@ -95,16 +101,16 @@ func waiting(ctx context.Context, q querier, id uuid.UUID, dailyUSD float64) (Wa
 			SELECT e.id, r.follow_up_of FROM earlier e JOIN runs r ON r.id = e.earlier_id
 			WHERE r.stdout_offset = 0 AND r.follow_up_of IS NOT NULL AND NOT r.start_clean
 		), queue AS (
-			SELECT r.id, r.owner, r.created_at, CASE
+			SELECT r.id, r.owner, r.created_at, coalesce(r.daily_cap_usd, $2)::float8 AS limit_usd, CASE
 				WHEN EXISTS (SELECT 1 FROM earlier e JOIN runs s ON s.id = e.earlier_id
 					WHERE e.id = r.id AND s.snapshot_status = 'pending') THEN 'snapshot'
-				WHEN c.usd >= $2 THEN 'daily_limit'
+				WHEN c.usd >= coalesce(r.daily_cap_usd, $2) THEN 'daily_limit'
 				ELSE 'slot' END AS waits_for
 			FROM runs r LEFT JOIN committed c USING (owner) WHERE r.status = 'queued'
 		)
-		SELECT owner, waits_for, CASE WHEN waits_for = 'slot' THEN (SELECT count(*) FROM queue a
+		SELECT owner, limit_usd, waits_for, CASE WHEN waits_for = 'slot' THEN (SELECT count(*) FROM queue a
 			WHERE a.waits_for = 'slot' AND (a.created_at, a.id) <= (q.created_at, q.id)) ELSE 0 END
-		FROM queue q WHERE id = $1`, id, dailyUSD).Scan(&w.owner, &w.For, &w.Position)
+		FROM queue q WHERE id = $1`, id, dailyUSD).Scan(&w.owner, &w.limitUSD, &w.For, &w.Position)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -127,7 +133,7 @@ func (s *Store) StartRun(ctx context.Context, id uuid.UUID, secretHash []byte, l
 		if err != nil {
 			return err
 		}
-		spent, err := spending(ctx, tx, w.owner, l.DailyUSD)
+		spent, err := spending(ctx, tx, w.owner, w.limitUSD)
 		if err != nil {
 			return err
 		}
