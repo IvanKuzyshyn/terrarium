@@ -94,7 +94,7 @@ export async function startRun(form: FormData): Promise<ActionState> {
         name: field(form, "name"),
         harness: field(form, "harness"),
         prompt: prompt(form),
-        sandbox: field(form, "sandbox"),
+        sandbox: field(form, "sandbox") || undefined,
         repo: field(form, "repo") || undefined,
         model: field(form, "model") || undefined,
       },

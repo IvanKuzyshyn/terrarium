@@ -210,6 +210,23 @@ func (s *Store) ListRuns(ctx context.Context, statuses []string, limit, offset i
 	return out, total, rows.Err()
 }
 
+// ConfigureRun replaces the settings of a running run with those that its repository's config file gives it, and
+// says so in its events. Only the first call has an effect: spec must have a RepoConfig.
+func (s *Store) ConfigureRun(ctx context.Context, id uuid.UUID, spec run.Spec, message string) error {
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE runs SET spec = $2 WHERE id = $1 AND status = $3 AND NOT spec ? 'repo_config'`,
+			id, b, run.StatusRunning)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return appendRunEvent(ctx, tx, id, EventSystem, map[string]string{"message": message})
+	})
+}
+
 // SetRunRuntime records the runtime that the run's sandbox was created with.
 func (s *Store) SetRunRuntime(ctx context.Context, id uuid.UUID, runtime string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE runs SET runtime = $2 WHERE id = $1`, id, runtime)

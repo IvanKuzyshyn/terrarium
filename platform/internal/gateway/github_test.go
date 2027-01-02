@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"terrarium/internal/run"
+	"terrarium/internal/testutil"
 )
 
 const realGitHubToken = "gho_real-github-token-SECRET"
@@ -30,8 +31,10 @@ type githubEnv struct {
 	upstream *httptest.Server
 	// answer replaces the default answer of GitHub. Set it before the first request.
 	answer func(w http.ResponseWriter)
-	mu     sync.Mutex
-	calls  []githubCall
+	// repo, if set, answers instead. Set it before the first request, too.
+	repo  *testutil.GitHub
+	mu    sync.Mutex
+	calls []githubCall
 }
 
 // newGitHubEnv wires a gateway to a fake github.com/api.github.com that records requests.
@@ -44,6 +47,10 @@ func newGitHubEnv(t *testing.T, token string) *githubEnv {
 		ge.mu.Lock()
 		ge.calls = append(ge.calls, githubCall{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), string(b), r.Header})
 		ge.mu.Unlock()
+		if ge.repo != nil {
+			ge.repo.ServeHTTP(w, r)
+			return
+		}
 		if ge.answer != nil {
 			ge.answer(w)
 			return

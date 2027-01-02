@@ -59,6 +59,8 @@ type Gateway struct {
 
 type Worker struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
+	// Must be the server's: the config file of a run's repository can choose among them when the run starts.
+	Files
 	// Serves /healthz only.
 	Addr string `env:"TERRARIUM_WORKER_ADDR" envDefault:":8080"`
 	// host:port of the Temporal frontend.

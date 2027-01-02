@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"terrarium/internal/bucket"
+	"terrarium/internal/catalog"
 	"terrarium/internal/config"
 	"terrarium/internal/harness"
 	"terrarium/internal/orchestration"
@@ -36,6 +37,10 @@ func runWorker(ctx context.Context) error {
 		return err
 	}
 	key, err := readSessionKey(cfg.SessionKeyFile)
+	if err != nil {
+		return err
+	}
+	cat, err := catalog.Load(cfg.ConfigDirs...)
 	if err != nil {
 		return err
 	}
@@ -81,6 +86,7 @@ func runWorker(ctx context.Context) error {
 	w.RegisterWorkflow(orchestration.RunWorkflow)
 	w.RegisterActivity(&orchestration.Activities{
 		Store:     st,
+		Catalog:   cat,
 		Sandboxes: sandboxes,
 		Snapshots: snapshots,
 		NewClient: func(endpoint, token string) orchestration.SandboxAPI {

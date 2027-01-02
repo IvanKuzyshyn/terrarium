@@ -59,7 +59,7 @@ func (s *Server) mcpHandler() http.Handler {
 		Name: "follow_up_run",
 		Description: "Continue an ended run, your own or as an admin any, in a new run, which is yours: the agent keeps its conversation, files and branch, and gets your prompt. " +
 			"Use it to answer a needs_input run or to ask for changes. The new run has its own id, limits and result, and costs money like start_run. " +
-			"Its follow_up says what it could continue: snapshots expire after 30 days. Harness, repository and sandbox stay those of the earlier run. " +
+			"Its follow_up says what it could continue: snapshots expire after 30 days. Harness and repository stay those of the earlier run, and so does the sandbox unless the repository's config file chooses it. " +
 			"Always set idempotency_key, as for start_run.",
 	}, s.mcpFollowUp)
 	addTool(s, srv, &mcp.Tool{
