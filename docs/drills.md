@@ -232,6 +232,22 @@ project with a copy of the `up` task. Under gVisor, CI runs a setup command in t
 | F9 | Follow-up | Continue F2 | It had the conversation and the workspace; the setup commands ran again after the restore |
 | F10 | Upgrade | The version with presets with an ended run and a working agent, then `up` with this version | The agent's run `succeeded`; both runs show their sandbox; a follow-up on the ended one went on with its conversation |
 
+## Triggers
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, in a separate Compose project, with Claude Code and a fake model
+API. No source is shipped, so a separate test program served the example source of [trigger-sources.md](trigger-sources.md); server,
+worker and web UI were the normal ones.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| T1 | Event | A signed event that the filter lets through | The run of `trigger:ci` `succeeded`; its agent read the event in its file |
+| T2 | No run | An event that the filter does not match, one over 256 KB, a request over 1 MiB, a wrong signature, an unknown trigger | `filtered`, `refused`; the last three were refused and are not in the log |
+| T3 | Repeated | The same event again, and another one ten times at once | One run each; the others are `duplicate` with its id |
+| T4 | Process dies | The listener exits after the run was stored, before its workflow is started; then the event is sent again | The worker started the run, which ended 19 s later; one run |
+| T5 | Cap | Three events at once for a cap of $3, with runs of up to $2 | Two runs, one `over_cap`. Sent again after the two had been cancelled, the third started a run |
+| T6 | Hostile event | An id `../../etc/passwd;$(id)`, NUL, escape and newline characters, HTML, an injected instruction, and fields named like those of a trigger file | Same sandbox, prompt, name and file as T1. The agent got the characters escaped; the web UI shows the id as text |
+| T7 | Who may act | `alice` cancels, continues and downloads; then an admin | `403` each time; the admin could do all three. The follow-up belongs to the admin and found the event again |
+
 ## Queue and daily limit
 
 Run live on 2027-01-01 on Docker Desktop with plain containers, in a separate Compose project. A script that prints one Claude

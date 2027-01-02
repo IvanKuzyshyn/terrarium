@@ -85,7 +85,7 @@ type Filter []condition
 
 type condition struct {
 	field string
-	// values are in the form that comparable returns.
+	// values are in the form that comparableText returns.
 	values []string
 	not    bool
 }
@@ -183,8 +183,8 @@ func filterValue(n *yaml.Node) (value, problem string) {
 
 const comparableValues = "a text, a whole number, true or false"
 
-// comparable returns the text by which a value of an event is compared.
-func comparable(v any) (string, bool) {
+// comparableText returns the text by which a value of an event is compared.
+func comparableText(v any) (string, bool) {
 	switch v := v.(type) {
 	case string:
 		return v, true
@@ -210,7 +210,7 @@ func (f Filter) Mismatch(event map[string]any) string {
 		if v == nil {
 			return fmt.Sprintf("the event has no field %q", c.field)
 		}
-		value, ok := comparable(v)
+		value, ok := comparableText(v)
 		if !ok {
 			return fmt.Sprintf("the field %q is not %s", c.field, comparableValues)
 		}
