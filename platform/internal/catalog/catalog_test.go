@@ -79,7 +79,7 @@ func TestResolve(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	spec.CatalogDigest = ""
 	g.Expect(spec).To(Equal(run.Spec{
-		Harness: "codex", Sandbox: "default", Image: "agent:1", Repo: "octo/hello", Model: "m", Setup: []string{"make tools"},
+		Harness: "codex", Sandbox: "default", SandboxOpen: true, Image: "agent:1", Repo: "octo/hello", Model: "m", Setup: []string{"make tools"},
 		Instructions: "Be brief.", Resources: run.Resources{CPUs: 0.5, MemoryMB: 512, PIDs: 200},
 		Network: run.Network{Policy: "registry", Allow: []string{"registry.example"}},
 		Limits:  run.Limits{MaxAgentSteps: 3, TokenBudget: 4, CostUSD: 0.5, TTLSeconds: 6}, Guard: "block",

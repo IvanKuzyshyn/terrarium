@@ -91,7 +91,8 @@ every action. Viewing is not part of it. `OwnerOrAdmin` is the only implementati
 A run is one request with at most one outcome: a fresh sandbox, one agent process, and the sandbox is
 always removed at the end. The settings come from the
 [sandbox file](../operations.md#sandboxes-and-network-policies) that `sandbox` names. They are read once, at creation, so later edits do
-not affect the run. The shipped limits are $2 and 30 minutes.
+not affect the run. With a `repo`, the repository's own file is applied once more when the run starts, see
+[Config file of the repository](#config-file-of-the-repository). The shipped limits are $2 and 30 minutes.
 A Temporal workflow with the run's id executes it (`platform/internal/orchestration`).
 
 | Status | Can become |
@@ -104,7 +105,7 @@ A Temporal workflow with the run's id executes it (`platform/internal/orchestrat
 |---|---|
 | `succeeded` | The agent submitted a result with this status |
 | `needs_input` | The agent submitted a result with this status: it cannot go on without information or a decision, which `result.summary` asks for. Answer with a [follow-up](#follow-ups) |
-| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: provisioning or a setup command failed (`setup command 2 of 3 exited 1: <last error line>`), the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, the [daily limit](#daily-limit) was reached before it could start, or the run took longer than the sandbox's `ttl_seconds`, counted from `started_at` and including provisioning and setup commands (`timed out after 30m0s`) |
+| `failed` | The agent submitted a result with this status (`agent reported failure: <summary>`), or there is no valid result. The reason is in `error`: the [repository's config file](#config-file-of-the-repository) is invalid or could not be read, provisioning or a setup command failed (`setup command 2 of 3 exited 1: <last error line>`), the agent failed, exited without submitting a result or left an invalid one, the step limit, token budget or cost limit was reached (`cost limit of $2.00 reached`), the sandbox was lost, the [daily limit](#daily-limit) was reached before it could start, or the run took longer than the sandbox's `ttl_seconds`, counted from when the repository's config file was read and including provisioning and setup commands (`timed out after 30m0s`) |
 | `cancelled` | The owner or an admin cancelled it before a result was submitted |
 
 **Starting.** `POST /runs` also answers `202` when Temporal is down. The run stays `queued`, and the
@@ -129,7 +130,7 @@ and returns it with `200`, so a cancel that loses the race against completion is
   "status": "queued|running|succeeded|failed|needs_input|cancelled",
   "cancel_requested": false,       // true once a running run was asked to stop
   "harness": "claude-code|codex",
-  "sandbox": "default",            // name of the sandbox file
+  "sandbox": "default",            // name of the sandbox file; the repository's file can change it when the run starts
   "repo": "owner/name",            // omitted if none
   "model": "...",                  // omitted if harness default
   "prompt": "...",                 // omitted in lists
@@ -146,9 +147,12 @@ and returns it with `200`, so a cancel that loses the race against completion is
   // container ("runc"), which is unsafe. Omitted until there is a sandbox, and for runs from before
   // it was recorded. Requests cannot choose it
   "runtime": "runsc",
-  // What the sandbox can reach besides the model API and the run's repository, fixed at creation. Omitted in lists.
+  // What the sandbox can reach besides the model API and the run's repository. Fixed at creation, or with a repository once
+  // there is a repo_config. Omitted in lists.
   // No "policy" without one, and for runs from before it was recorded
   "network": {"policy": "package-registries", "allowed_hosts": ["registry.npmjs.org"]},
+  // See Config file of the repository. Omitted until it was read, without a repository and for runs from before there was one
+  "repo_config": {"commit": "<sha>", "found": true},
   // See Snapshots. Omitted until the run has ended, and for runs that ended before there were snapshots
   "snapshot": {"status": "available", "size_bytes": 48211, "expires_at": "RFC3339"},
   // See Follow-ups. Omitted if the run does not continue another one
@@ -164,6 +168,23 @@ and returns it with `200`, so a cancel that loses the race against completion is
 // RunEvent
 {"id": 42, "run_id": "uuid", "kind": "lifecycle|harness|stderr|egress|system", "payload": {...}, "ts": "RFC3339"}
 ```
+
+### Config file of the repository
+
+A run with a `repo` uses the repository's `.terrarium.yaml`, in which it chooses a sandbox and a network policy among those that the
+operator allows, and blocks more hosts. Format, errors and the operator's side are in
+[operations](../operations.md#config-files-of-repositories).
+
+- **When:** once, after the run became `running` and before its sandbox is created, from the head of the default branch on GitHub.
+  Until then `sandbox` and `network` are what applies without a file. Then both are final, and `repo_config` is stored
+  with them in one step: `commit` is the version that was read, and `found` is false if it has no such file. An empty repository
+  has no `commit`.
+- **Retries and restarts** use the stored settings and do not ask GitHub again.
+- **Sandbox:** the one in the request, else the file's, else `default`. Triggers always name one.
+- **Upper bound:** the hosts that this sandbox allows. The run reaches those of them that the file's `network_policy`, if any, allows too,
+  without the file's `deny`. The cost limit and token budget are never higher than without the file.
+- **Errors:** the run fails with the commit, line and field. They name only what repositories may choose, so a name that exists but is
+  not offered gets the same answer as one that does not.
 
 ### Queue
 
@@ -316,7 +337,8 @@ Each download is recorded as an event of kind `system` before anything is sent, 
 own sandbox, limits, credentials and result, and its `prompt` is only what the user wrote.
 
 - **Fixed:** harness, repository and sandbox are those of the earlier run, because neither agent can read the
-  other's conversation and the files belong to the repository. The settings are those that the sandbox file has now, setup
+  other's conversation and the files belong to the repository. If the earlier request named no sandbox, the
+  [repository's config file](#config-file-of-the-repository) chooses again, as it is now. The settings are those that the sandbox file has now, setup
   commands included: they run again, after the workspace was restored.
 - **Can change:** `name` and `model`, by default those of the earlier run.
 - **Errors:** `403` for anyone but the owner and admins; `409` if the run has not ended; `400` if the repository is no longer

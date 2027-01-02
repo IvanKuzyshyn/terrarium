@@ -88,6 +88,7 @@ func runWorker(ctx context.Context) error {
 	w.RegisterWorkflow(orchestration.RunWorkflow)
 	w.RegisterActivity(&orchestration.Activities{
 		Store:     st,
+		Catalog:   cat,
 		Sandboxes: sandboxes,
 		Snapshots: snapshots,
 		NewClient: func(endpoint, token string) orchestration.SandboxAPI {

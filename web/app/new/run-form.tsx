@@ -28,8 +28,12 @@ export function RunForm({ sandboxes }: { sandboxes: string[] }) {
             ))}
           </select>
         </Field>
-        <Field label="Sandbox" hint="Sets the limits, the tools and the hosts the agent may reach.">
-          <select name="sandbox" defaultValue="default" className={CONTROL}>
+        <Field
+          label="Sandbox"
+          hint="Sets the limits, the tools and the hosts the agent may reach. A repository can choose one in its .terrarium.yaml, if the operator lets it."
+        >
+          <select name="sandbox" className={CONTROL}>
+            <option value="">{"default, or the repository's choice"}</option>
             {sandboxes.map((s) => (
               <option key={s}>{s}</option>
             ))}

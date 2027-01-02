@@ -14,7 +14,6 @@ import (
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
-	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -88,12 +87,18 @@ func Tick(ctx workflow.Context, name string, s catalog.Schedule) error {
 	if !ok {
 		return errors.New("not started by a schedule")
 	}
+	// Counted from when there is a worker again.
+	now := workflow.Now(ctx)
+	settled := now
+	if now.Sub(planned) > late {
+		settled = now.Add(settleTimeout)
+	}
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumInterval: 10 * time.Second},
 	})
 	var t *Ticks
-	return workflow.ExecuteActivity(ctx, t.DeliverTick, name, s, planned).Get(ctx, nil)
+	return workflow.ExecuteActivity(ctx, t.DeliverTick, name, s, planned, settled).Get(ctx, nil)
 }
 
 // plannedKey is set by Temporal.
@@ -102,14 +107,15 @@ var plannedKey = temporal.NewSearchAttributeKeyTime("TemporalScheduledStartTime"
 // Ticks has Tick's activity.
 type Ticks struct{ Receiver *trigger.Receiver }
 
-func (t *Ticks) DeliverTick(ctx context.Context, name string, s catalog.Schedule, planned time.Time) error {
+// DeliverTick does not trust before settled that a run which is recorded as active is.
+func (t *Ticks) DeliverTick(ctx context.Context, name string, s catalog.Schedule, planned, settled time.Time) error {
 	r := t.Receiver
 	// A missed tick can be older than the files.
 	if now, ok := r.Catalog.Schedules()[name]; !ok || now != s {
 		r.Log.Info("dropped the tick of a schedule that was changed, paused or removed", "trigger", name, "planned", planned)
 		return nil
 	}
-	if time.Since(planned) > late && time.Since(activity.GetInfo(ctx).ScheduledTime) < settleTimeout {
+	if time.Now().Before(settled) {
 		active, err := r.Store.TriggerActive(ctx, name)
 		if err != nil {
 			return err

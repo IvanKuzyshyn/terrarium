@@ -23,6 +23,8 @@ type GatewayRun struct {
 	TokensUsed int64
 	CostUSD    float64
 	Guard      string
+	// Configured: the repository's config file was applied, so nobody has to read it for this run anymore.
+	Configured bool
 }
 
 // GatewayRunBySecretHash resolves a run from sha256(gateway secret). The gateway must still check
@@ -49,6 +51,7 @@ func (s *Store) GatewayRunBySecretHash(ctx context.Context, hash []byte) (Gatewa
 	g.Repo = sp.Repo
 	g.Limits = sp.Limits
 	g.Guard = sp.Guard
+	g.Configured = sp.RepoConfig != nil
 	return g, nil
 }
 

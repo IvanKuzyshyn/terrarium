@@ -259,6 +259,6 @@ func TestMissedTickWaitsForARunThatIsGone(t *testing.T) {
 
 	// That one is really active.
 	w = (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
-	w.SetStartTime(time.Now().Add(-settleTimeout))
+	w.SetStartTime(time.Now().Add(-settleTimeout - time.Minute))
 	g.Expect(e.tickIn(t, w, "nightly", inForce, missed.Add(time.Hour)).Outcome).To(Equal(store.DeliverySkipped))
 }

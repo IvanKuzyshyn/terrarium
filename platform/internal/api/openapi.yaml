@@ -356,7 +356,8 @@ paths:
         Starts a new run that continues an ended one, for example to answer a `needs_input` run. The agent
         goes on in the same conversation and workspace if the earlier run's snapshot can be restored, and gets
         the earlier result and branch in any case; `follow_up` of the new run says what it was. Harness,
-        repository and sandbox are those of the earlier run, with the settings that the sandbox file has now. Only the
+        repository and sandbox are those of the earlier run, with the settings that the sandbox file has now. If the earlier
+        request named no sandbox, the repository's config file chooses again. Only the
         earlier run's owner and admins may. The new run belongs to whoever starts it and counts toward their limits.
       operationId: followUpRun
       parameters:
@@ -638,7 +639,7 @@ components:
         harness: { $ref: "#/components/schemas/Harness" }
         prompt: { type: string, description: "The task; non-empty, at most 100 KB." }
         repo: { type: string, description: "GitHub repository owner/name to clone; `400` if the operator does not allow it (`TERRARIUM_GITHUB_REPOS`).", examples: [octocat/Hello-World] }
-        sandbox: { type: string, description: From GET /sandboxes; default `default`. }
+        sandbox: { type: string, description: "From GET /sandboxes; default: the one that the repository's config file chooses, else `default`." }
         model: { type: string, description: Model override for the harness. }
 
     FollowUpRequest:
@@ -679,6 +680,7 @@ components:
         cost_complete: { type: boolean, description: False if a response broke off without reporting its usage (cost is a lower bound). }
         runtime: { type: string, description: "Container runtime the run's sandbox was created with: `runsc` is gVisor, anything else a plain container, which is unsafe. Omitted until there is a sandbox, and for runs from before it was recorded.", examples: [runsc] }
         network: { $ref: "#/components/schemas/Network" }
+        repo_config: { $ref: "#/components/schemas/RepoConfig" }
         snapshot: { $ref: "#/components/schemas/Snapshot" }
         follow_up: { $ref: "#/components/schemas/FollowUp" }
         follow_ups:
@@ -719,7 +721,8 @@ components:
       type: object
       description: |
         What the run's sandbox can reach besides the model API and the run's repository. Fixed when the run was
-        created. Omitted in lists.
+        created, except that the repository's config file can still change it until `repo_config` is there. Omitted
+        in lists.
       additionalProperties: false
       required: [allowed_hosts]
       properties:
@@ -727,7 +730,19 @@ components:
         allowed_hosts:
           type: array
           items: { type: string }
-          description: "Hosts on port 443, after everything the policy extends and denies. Empty: none."
+          description: "Hosts on port 443, after everything the policy extends and denies and the repository's config file takes away. Empty: none."
+
+    RepoConfig:
+      type: object
+      description: |
+        Which version of the repository's config file, `.terrarium.yaml`, the run's settings are from. It is read
+        once, when the run starts. Omitted until then, without a repository and for runs from before there was such
+        a file.
+      additionalProperties: false
+      required: [found]
+      properties:
+        commit: { type: string, description: Head of the default branch when the file was read. Omitted if the repository had no commits. }
+        found: { type: boolean, description: "False if there was no such file, so the settings are the deployment's own." }
 
     Queue:
       type: object

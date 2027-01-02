@@ -159,6 +159,31 @@ func TestRunEndsOnceUnderConcurrency(t *testing.T) {
 	}
 }
 
+func TestConfigureRun(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	st := testutil.NewStore(t)
+	spec := testutil.Spec(run.HarnessClaude)
+	spec.Sandbox, spec.RepoConfig = "chosen", &run.RepoConfig{Commit: "abc"}
+	queued, ended := createRun(t, st, run.StatusQueued), createRun(t, st, run.StatusSucceeded)
+	for _, id := range []uuid.UUID{queued, ended} {
+		g.Expect(st.ConfigureRun(t.Context(), id, spec, "applied")).To(Succeed())
+		g.Expect(mustRun(t, st, id).Spec.RepoConfig).To(BeNil(), "only a running run")
+	}
+	hash := []byte("hash")
+	_, err := st.StartRun(t.Context(), queued, hash, store.Limits{MaxRuns: 1, DailyUSD: 10})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(st.GatewayRunBySecretHash(t.Context(), hash)).To(HaveField("Configured", false))
+	g.Expect(st.ConfigureRun(t.Context(), queued, spec, "applied")).To(Succeed())
+	g.Expect(mustRun(t, st, queued).Spec).To(Equal(spec))
+	g.Expect(st.GatewayRunBySecretHash(t.Context(), hash)).To(HaveField("Configured", true))
+	events := testutil.MustEvents(t, st, queued)
+	spec.Sandbox = "another"
+	g.Expect(st.ConfigureRun(t.Context(), queued, spec, "again")).To(Succeed())
+	g.Expect(mustRun(t, st, queued).Spec.Sandbox).To(Equal("chosen"))
+	g.Expect(testutil.MustEvents(t, st, queued)).To(Equal(events))
+}
+
 // A cancel must never be lost to a concurrent start: either the run never starts, or the request
 // is recorded on the running run.
 func TestCancelRacingStart(t *testing.T) {
