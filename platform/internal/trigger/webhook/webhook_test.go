@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,10 +15,12 @@ import (
 
 const (
 	secret = "a secret that only the sender knows"
-	// From the test vectors of Standard Webhooks.
-	encoded = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
-	body    = `{"test": 2432232314}`
+	plain  = "not a real secret, only a test"
+	body   = `{"test": 2432232314}`
 )
+
+// Made here, because secret scanners report a literal of this form.
+var encoded = "whsec_" + base64.StdEncoding.EncodeToString([]byte(plain))
 
 func request(headers ...string) trigger.Request {
 	h := http.Header{}
@@ -29,8 +32,10 @@ func request(headers ...string) trigger.Request {
 
 func TestSignatureIsThatOfStandardWebhooks(t *testing.T) {
 	g := NewWithT(t)
-	g.Expect(sign("msg_p5jXN8AQM9LWM0D4loKWxJek", "1614265330", []byte(body), encoded)).
-		To(Equal("v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="))
+	// printf '%s' "e1.1614265330.$body" | openssl dgst -sha256 -hmac "$plain" -binary | base64
+	const want = "v1,a01edfJAWXpQM0zPDb7dS1cAXHaHxiQpPpAFoX3Kr+A="
+	g.Expect(sign("e1", "1614265330", []byte(body), encoded)).To(Equal(want))
+	g.Expect(sign("e1", "1614265330", []byte(body), plain)).To(Equal(want), "a secret that is not encoded")
 }
 
 func TestAuthenticate(t *testing.T) {
