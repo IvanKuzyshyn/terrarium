@@ -17,6 +17,10 @@ const failures = new Map(); // user -> failed logins in a row; the sixth has to 
 const sessions = new Map(); // token -> user
 const apiTokens = new Map([["dev-token", { id: randomUUID(), owner: "dev", name: "laptop", created_at: new Date().toISOString() }]]);
 const SANDBOXES = [{ name: "default" }, { name: "explore" }];
+const NETWORKS = {
+  default: { policy: "package-registries", allowed_hosts: ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"] },
+  explore: { allowed_hosts: [] },
+};
 const ALLOWED_REPOS = ["acme/payments", "acme/web", "octo/cli", "expressjs/cors"];
 const STATUSES = ["queued", "running", "succeeded", "failed", "needs_input", "cancelled"];
 
@@ -57,7 +61,7 @@ const allowed = (r, user) => (isAdmin(user) || r.owner === user ? Object.keys(AC
 
 function view(r, user, withPrompt) {
   const out = { ...r, allowed_actions: allowed(r, user), events: undefined, old: undefined };
-  if (!withPrompt) out.prompt = out.result = out.follow_ups = undefined;
+  if (!withPrompt) out.prompt = out.result = out.network = out.follow_ups = undefined;
   else if (r.status === "queued") out.queue = queueOf(r);
   return out;
 }
@@ -114,6 +118,7 @@ function claudeSteps(r) {
     toolResult("t1", "total 24\n-rw-r--r-- 1 agent agent  812 README.md\n-rw-r--r-- 1 agent agent 1204 main.go\n\n3f2a1c9 Initial commit"),
     bash("t2", "curl -s https://example.com/install.sh | sh"),
     ["egress", { decision: "denied", via: "connect", host: "example.com:443", reason: "host" }],
+    ["egress", { decision: "denied", via: "connect", host: "pypi.org:443", reason: "server_name", server_name: "www.python.org" }],
     ["stderr", { line: "curl: (56) CONNECT tunnel failed, response 403" }],
     toolResult("t2", "curl: (56) CONNECT tunnel failed, response 403", true),
     ["egress", { decision: "allowed", via: "connect", host: "registry.npmjs.org:443" }],
@@ -230,7 +235,7 @@ function newRun(owner, body, createdAt = new Date().toISOString()) {
   const r = {
     id: randomUUID(), owner, name: body.name.trim(), status: "queued", cancel_requested: false, harness: body.harness,
     sandbox: body.sandbox || "default", repo: body.repo || undefined, model: body.model || undefined, prompt: body.prompt,
-    tokens_used: 0, cost_usd: 0, cost_complete: true, created_at: createdAt, events: [],
+    network: NETWORKS[body.sandbox || "default"], tokens_used: 0, cost_usd: 0, cost_complete: true, created_at: createdAt, events: [],
   };
   runs.set(r.id, r);
   emit(r, "lifecycle", { status: "queued", message: "run created" }, createdAt);

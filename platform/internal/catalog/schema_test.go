@@ -23,8 +23,10 @@ func schemaOf[T any](t *testing.T, title string) *jsonschema.Schema {
 	zero := 0.0
 	maxLength := maxHost
 	s, err := jsonschema.For[T](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-		reflect.TypeFor[text]():     {Type: "string", Pattern: `\S`},
-		reflect.TypeFor[host]():     {Type: "string", Pattern: hostPattern.String(), MaxLength: &maxLength},
+		reflect.TypeFor[text](): {Type: "string", Pattern: `\S`},
+		reflect.TypeFor[host](): {Type: "string", Pattern: hostPattern.String(), MaxLength: &maxLength},
+		reflect.TypeFor[allowedHost](): {Type: "string", Pattern: hostPattern.String(), MaxLength: &maxLength,
+			Not: &jsonschema.Schema{Pattern: gitHubPattern.String()}},
 		reflect.TypeFor[guard]():    {Type: "string", Enum: []any{run.GuardOff, run.GuardMonitor, run.GuardBlock}},
 		reflect.TypeFor[quantity](): {Type: "number", ExclusiveMinimum: &zero},
 		reflect.TypeFor[count]():    {Type: "integer", ExclusiveMinimum: &zero},
@@ -105,8 +107,13 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		{sandboxDir, sandbox("guard", "runtime: runsc\nguard"), false},
 		{policyDir, "allow: []", true},
 		{policyDir, "allow:", false},
-		{policyDir, "{}", false},
-		{policyDir, "allow: [a.example]\nextends: [b]", false},
+		{policyDir, "{}", true},
+		{policyDir, "extends: [registry]\nallow: [a.example]\ndeny: [b.example]", true},
+		{policyDir, "extends: registry", false},
+		{policyDir, "extends: ['']", false},
+		{policyDir, "deny: [A.example]", false},
+		{policyDir, "deny: [github.com]", true},
+		{policyDir, "allow: [{ host: a.example }]", false},
 	}
 	for h, ok := range map[string]bool{
 		"registry.npmjs.org": true, "a.b": true, "xn--bcher-kva.example": true, "1.a-b.example": true,
@@ -115,6 +122,7 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		"Registry.npmjs.org": false, "a.example:443": false, "https://a.example": false, "a.example/x": false, "*.example": false,
 		"a.example.": false, ".example": false, "a..example": false, "-a.example": false, "a_b.example": false, "bücher.example": false,
 		"localhost": false, "gateway": false, "10.0.0.1": false, "1.2.3.0x4": false, "[::1]": false, "::1": false, " a.example": false, "a.example\\n": false,
+		"github.com": false, "api.github.com": false, "notgithub.com": true, "github.com.example": true, "raw.githubusercontent.com": true,
 	} {
 		tests = append(tests, test{policyDir, `allow: ["` + h + `"]`, ok})
 	}

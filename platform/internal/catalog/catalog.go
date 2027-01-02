@@ -45,13 +45,10 @@ type sandboxFile struct {
 	Instructions text  `json:"instructions,omitempty" jsonschema:"Added to the agent's system prompt. Claude Code only."`
 }
 
-type policyFile struct {
-	Allow []host `json:"allow" jsonschema:"Host names that can be reached on port 443. They are compared exactly: a name does not include its subdomains."`
-}
-
 type file[T any] struct {
 	path  string
 	value T
+	lines map[string]int // by field
 }
 
 type Catalog struct {
@@ -84,12 +81,11 @@ func Load(dirs ...string) (*Catalog, error) {
 	sandboxes, err := read[sandboxFile](dirs, sandboxDir, digest)
 	errs = append(errs, err)
 	policies, err := read[policyFile](dirs, policyDir, digest)
-	errs = append(errs, err)
+	errs = append(append(errs, err), checkExtends(policies)...)
 	for _, name := range slices.Sorted(maps.Keys(sandboxes)) {
 		s := sandboxes[name]
 		if p := string(s.value.NetworkPolicy); p != "" && policies[p].path == "" {
-			errs = append(errs, fmt.Errorf("%s: network_policy: there is no network policy %q, only: %s",
-				s.path, p, strings.Join(slices.Sorted(maps.Keys(policies)), ", ")))
+			errs = append(errs, unknownPolicy(s.path, s.lines["network_policy"], "network_policy", p, policies))
 		}
 	}
 	if sandboxes["default"].path == "" {
@@ -110,7 +106,7 @@ var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 func read[T any](dirs []string, kind string, digest io.Writer) (map[string]file[T], error) {
 	var errs []error
 	files := map[string]file[T]{}
-	for _, dir := range dirs {
+	for i, dir := range dirs {
 		entries, err := os.ReadDir(filepath.Join(dir, kind))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -121,11 +117,16 @@ func read[T any](dirs []string, kind string, digest io.Writer) (map[string]file[
 			}
 			path := filepath.Join(dir, kind, e.Name())
 			name, ok := strings.CutSuffix(e.Name(), ".yaml")
-			if !ok || e.IsDir() || !namePattern.MatchString(name) {
+			versioned := kind == policyDir && versionedPattern.MatchString(name)
+			if ok && versioned && i > 0 {
+				errs = append(errs, fmt.Errorf("%s: names with a version are kept for the policies that Terrarium ships, which never change; use a name without @, and extends to build on one", path))
+				continue
+			}
+			if !ok || e.IsDir() || !(versioned || namePattern.MatchString(name)) {
 				errs = append(errs, fmt.Errorf("%s: expected a file <name>.yaml, with a name of at most 63 of a-z 0-9 - _", path))
 				continue
 			}
-			files[name] = file[T]{path: path}
+			files[name] = file[T]{path: path, lines: map[string]int{}}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
@@ -136,7 +137,7 @@ func read[T any](dirs []string, kind string, digest io.Writer) (map[string]file[
 			continue
 		}
 		fmt.Fprintf(digest, "%s/%s %d\n%s", kind, name, len(data), data)
-		for _, err := range decodeFile(data, &f.value) {
+		for _, err := range decodeFile(data, &f.value, f.lines) {
 			errs = append(errs, fmt.Errorf("%s: %w", f.path, err))
 		}
 		files[name] = f
@@ -189,7 +190,7 @@ func (c *Catalog) Resolve(r Request) (run.Spec, error) {
 		Setup:        texts(s.Setup),
 		Instructions: string(s.Instructions),
 		Resources:    run.Resources{CPUs: float64(s.Resources.CPUs), MemoryMB: int64(s.Resources.MemoryMB), PIDs: int64(s.Resources.PIDs)},
-		Network:      run.Network{Allow: texts(c.policies[string(s.NetworkPolicy)].value.Allow)},
+		Network:      run.Network{Policy: string(s.NetworkPolicy), Allow: allowed(c.rules(string(s.NetworkPolicy)))},
 		Limits: run.Limits{
 			MaxAgentSteps: int(s.Limits.MaxAgentSteps),
 			TokenBudget:   int64(s.Limits.TokenBudget),

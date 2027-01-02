@@ -113,6 +113,7 @@ func TestCreateRun(t *testing.T) {
 	))
 	code, got = e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
 	g.Expect(code).To(Equal(http.StatusOK), "every user can read every run")
+	g.Expect(body).To(HaveKeyWithValue("network", map[string]any{"allowed_hosts": []any{}}), "explore has no policy")
 	body["allowed_actions"] = []any{} // they depend on who asks
 	g.Expect(got).To(Equal(body))
 	g.Expect(got).NotTo(HaveKey("runtime"), "no sandbox yet")
@@ -120,7 +121,7 @@ func TestCreateRun(t *testing.T) {
 	_, got = e.do(t, http.MethodGet, "/runs/"+body["id"].(string), bob, nil)
 	g.Expect(got).To(HaveKeyWithValue("runtime", "runc"))
 	_, list := e.do(t, http.MethodGet, "/runs", bob, nil)
-	g.Expect(list["runs"]).To(ConsistOf(HaveKeyWithValue("runtime", "runc")))
+	g.Expect(list["runs"]).To(ConsistOf(And(HaveKeyWithValue("runtime", "runc"), Not(HaveKey("network")))))
 
 	g.Expect(got).NotTo(HaveKey("snapshot"), "not ended")
 	id := uuid.MustParse(body["id"].(string))
@@ -195,7 +196,7 @@ func TestConfigEditsDoNotAffectExistingRuns(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	edited := strings.Replace(string(b), "token_budget: 500000", "token_budget: 7", 1) + "network_policy: mine\nsetup: [make tools]\n"
 	g.Expect(os.WriteFile(filepath.Join(own, "sandboxes", "explore.yaml"), []byte(edited), 0o600)).To(Succeed())
-	g.Expect(os.WriteFile(filepath.Join(own, "network-policies", "mine.yaml"), []byte("allow: [a.example]"), 0o600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(own, "network-policies", "mine.yaml"), []byte("extends: [npm@1]\nallow: [a.example, b.example]\ndeny: [b.example]"), 0o600)).To(Succeed())
 	restart := func(dirs ...string) {
 		cat, err := catalog.Load(dirs...)
 		g.Expect(err).NotTo(HaveOccurred())
@@ -217,10 +218,11 @@ func TestConfigEditsDoNotAffectExistingRuns(t *testing.T) {
 	_, fresh := e.postRun(t, alice, body)
 	_, followUp := e.post(t, "/runs/"+ended.String()+"/follow-up", alice, map[string]string{"prompt": "go on"})
 	for _, r := range []map[string]any{fresh, followUp} {
+		g.Expect(r).To(HaveKeyWithValue("network", map[string]any{"policy": "mine", "allowed_hosts": []any{"registry.npmjs.org", "a.example"}}))
 		created, err := e.st.GetRun(context.Background(), uuid.MustParse(r["id"].(string)))
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(created.Spec).To(And(HaveField("Sandbox", "explore"), HaveField("Limits.TokenBudget", BeEquivalentTo(7)),
-			HaveField("Network.Allow", []string{"a.example"}), HaveField("Setup", []string{"make tools"})))
+			HaveField("Network.Allow", []string{"registry.npmjs.org", "a.example"}), HaveField("Setup", []string{"make tools"})))
 	}
 
 	// Without the file there are no new runs in this sandbox, but the old ones and their retries remain.
@@ -472,4 +474,15 @@ func TestRunResult(t *testing.T) {
 		_, list := e.do(t, http.MethodGet, "/runs?status="+status, bob, nil)
 		g.Expect(list["runs"]).To(ConsistOf(And(HaveKeyWithValue("id", id.String()), Not(HaveKey("result")))))
 	}
+}
+
+// Runs from before the policy was recorded have only its hosts.
+func TestOldRunShowsItsHosts(t *testing.T) {
+	g := NewWithT(t)
+	e := newEnv(t, 10*time.Millisecond)
+	rn, err := e.st.CreateRun(t.Context(), store.NewRun{Owner: "alice", Name: "old", Prompt: "hi", RequestHash: []byte("x"),
+		Spec: run.Spec{Harness: run.HarnessClaude, Sandbox: "gone", Network: run.Network{Allow: []string{"a.example"}}}})
+	g.Expect(err).NotTo(HaveOccurred())
+	_, got := e.do(t, http.MethodGet, "/runs/"+rn.ID.String(), alice, nil)
+	g.Expect(got).To(HaveKeyWithValue("network", map[string]any{"allowed_hosts": []any{"a.example"}}))
 }
