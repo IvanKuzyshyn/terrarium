@@ -356,7 +356,8 @@ paths:
         Starts a new run that continues an ended one, for example to answer a `needs_input` run. The agent
         goes on in the same conversation and workspace if the earlier run's snapshot can be restored, and gets
         the earlier result and branch in any case; `follow_up` of the new run says what it was. Harness,
-        repository and sandbox are those of the earlier run, with the settings that the sandbox file has now. Only the
+        repository and sandbox are those of the earlier run, with the settings that the sandbox file has now. If the earlier
+        request named no sandbox, the repository's config file chooses again. Only the
         earlier run's owner and admins may. The new run belongs to whoever starts it and counts toward their limits.
       operationId: followUpRun
       parameters:
