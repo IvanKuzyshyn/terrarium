@@ -70,8 +70,8 @@ var elsewhere = map[string]string{
 	"runtime": "the runtime is the same for all sandboxes and is set with TERRARIUM_SANDBOX_RUNTIME",
 }
 
-// decodeFile fills the struct that into points to, and lines with the line of each field. It returns everything that is wrong, each with its line
-// and field.
+// decodeFile fills the struct that into points to, and lines with the line of each field. It returns
+// everything that is wrong, each with its line and field.
 func decodeFile(data []byte, into any, lines map[string]int) []error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node

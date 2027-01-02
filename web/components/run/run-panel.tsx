@@ -438,6 +438,7 @@ function NetworkPanel({ network, egress }: { network?: Network; egress: RunEvent
   const allowed = by("allowed");
   return (
     <div className="flex flex-col gap-3">
+      {network && <NetworkPolicy network={network} />}
       <section className="rounded-lg border border-line bg-panel">
         <h3 className="flex items-center gap-2 border-b border-line px-3 py-2 text-sm font-medium">
           Blocked <Count n={denied.length} alert={denied.length > 0} />
@@ -448,7 +449,6 @@ function NetworkPanel({ network, egress }: { network?: Network; egress: RunEvent
           <EgressList events={denied} tone="text-red-300" />
         )}
       </section>
-      {network && <NetworkPolicy network={network} />}
       {flagged.length > 0 && (
         <section className="rounded-lg border border-line bg-panel">
           <h3 className="flex items-center gap-2 border-b border-line px-3 py-2 text-sm font-medium">
