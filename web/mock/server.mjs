@@ -517,6 +517,7 @@ const deliveries = [
   { outcome: "filtered", event_id: "<b>x</b>" + "y".repeat(240), reason: 'the field "workflow_run.conclusion" does not match' },
   { outcome: "over_cap", event_id: "build-0", reason: "daily cap of $10.00 reached: today's runs have used $9.20, and those that have not ended may still use $2.00" },
   { outcome: "refused", reason: "the event has no usable id" },
+  { trigger: "nightly-update", outcome: "skipped", event_id: "2027-01-02T01:30:00Z", reason: "an earlier run of this trigger is still queued or running" },
 ].map((d, i) => ({ id: 100 - i, trigger: "ci-failures", created_at: new Date(Date.now() - i * 240_000).toISOString(), ...d }));
 
 server.listen(PORT, "127.0.0.1", () => {

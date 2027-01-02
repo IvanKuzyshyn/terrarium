@@ -54,6 +54,42 @@ func TestRepeatedDeliveryStartsOneRun(t *testing.T) {
 	g.Expect(deliver(t, st, "ci", "e2", 10).Outcome).To(Equal(store.DeliveryStarted))
 }
 
+// Queued runs count, and those of other triggers and the follow-ups of an admin do not.
+func TestSkipIfActive(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	st := testutil.NewStore(t)
+	tick := func(event string) store.Delivery {
+		n := newRun("", event, "h")
+		n.Spec.Limits.CostUSD, n.DailyCapUSD, n.Event, n.SkipIfActive = 2, 3, "{}", true
+		d, err := st.StartDelivery(t.Context(), "nightly", n)
+		g.Expect(err).NotTo(HaveOccurred())
+		return d
+	}
+	deliver(t, st, "ci", "e1", 10)
+	first := tick("1")
+	g.Expect(first.Outcome).To(Equal(store.DeliveryStarted))
+	g.Expect(st.TriggerActive(t.Context(), "nightly")).To(BeTrue())
+	skipped := tick("2")
+	g.Expect(skipped).To(And(HaveField("Outcome", store.DeliverySkipped), HaveField("Reason", ContainSubstring("still queued or running")), HaveField("RunID", BeNil())))
+	g.Expect(deliveries(t, st)[0]).To(Equal(skipped))
+	g.Expect(tick("1").Outcome).To(Equal(store.DeliveryDuplicate), "a repeated tick is not in its own way")
+
+	move := func(status string) {
+		_, err := st.TransitionRun(t.Context(), *first.RunID, status, "x")
+		g.Expect(err).NotTo(HaveOccurred())
+	}
+	move(run.StatusRunning)
+	g.Expect(tick("3").Outcome).To(Equal(store.DeliverySkipped))
+	move(run.StatusFailed)
+	followUp := newRun("root", "f", "h")
+	followUp.FollowUpOf = first.RunID
+	_, err := st.CreateRun(t.Context(), followUp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(st.TriggerActive(t.Context(), "nightly")).To(BeFalse())
+	g.Expect(tick("4").Outcome).To(Equal(store.DeliveryStarted))
+}
+
 func TestConcurrentDeliveriesStartOneRun(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

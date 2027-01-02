@@ -287,6 +287,26 @@ agent tried four hosts. Not run against GitHub itself.
 | C10 | GitHub down | `502` for 10 s; for longer, also for a follow-up | The first run `succeeded` with the file's settings. The others `failed` after 67 s with the reason |
 | C11 | Web UI | Run page and form at 1280 and 360 px | Commit, hosts and errors readable, nothing cut off |
 
+## Schedules
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code 2.1.296, a fake model API and Temporal 1.33.0, in a separate
+Compose project. All schedules were due every minute, except where it says otherwise.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| S1 | A tick | A schedule in `Europe/Berlin` | The run started within a second; its agent read `{"planned_at":"2027-01-02T10:55:00+01:00","time_zone":"Europe/Berlin"}` |
+| S2 | Overlap | Runs of 75 seconds | Every other tick `skipped`; the log says why |
+| S3 | Cap | A cap that the first run used up | One run, then `over_cap` every minute |
+| S4 | Pause, remove, resume, change | Edit the files and restart the worker | No tick while paused or removed, and the schedules were gone from Temporal. After resuming, the next tick started a run and the missed ones did not |
+| S5 | Worker down for 3 minutes | `docker stop`, with a 75-second run at work | One run for the first missed tick of each trigger. That of the long run waited for the end of the old one to be recorded, less than a second |
+| S6 | Temporal and worker down for 3 minutes; only Temporal down for 2 | `docker stop` | As in S5, within 10 seconds of the start |
+| S7 | Everything down for 3.5 minutes | `down`, remove the sandbox of the run at work, change, pause, remove and add a trigger, `up` | The lost run `failed: sandbox lost`, and then its trigger's missed tick started one run. The unchanged trigger ran once too. The changed, paused, removed and new ones started nothing for the missed ticks |
+| S8 | The run is really active | Worker down for 2 minutes during a 7-minute run | The missed tick waited 2 minutes, then `skipped` |
+| S9 | Cron expressions | 16 expressions, up to 1000 times each,, compared between Temporal and the parser of `config-check` | Temporal accepts all. The same times, except for `mon/2`, which for Temporal includes Sunday |
+| S10 | Daylight saving time | Ask Temporal for the times of `30 2 * * *` in Berlin and `30 1 * * *` in New York around the changes of 2027 | None on March 28. Berlin: once on October 31, in winter time. New York: twice on November 7. `*/20 * * * *` in Berlin has a gap of 80 minutes on October 31 |
+| S11 | More than 1000 missed ticks | A schedule every second with the same policy and a workflow that ends at once; Temporal down for 18 minutes | One workflow, for the first missed tick |
+| S12 | Automatic stop on AWS | `idle.sh` in a container with imitated commands and times: a start of 45 minutes, a missed run of 90 minutes, then nothing | It stopped only 30 minutes after the run had ended |
+
 ## Network policies
 
 Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code 2.1.296 and a fake model API, in a separate Compose

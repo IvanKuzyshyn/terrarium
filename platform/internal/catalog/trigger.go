@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	cronparser "github.com/robfig/cron"
 	"gopkg.in/yaml.v3"
 
 	"terrarium/internal/run"
@@ -29,11 +32,20 @@ type Source struct {
 
 // sources are those of this version. docs/trigger-sources.md says how to add one.
 var sources = map[string]Source{
-	"webhook": {NeedsSecret: true},
+	"webhook":      {NeedsSecret: true},
+	ScheduleSource: {},
 }
 
+// ScheduleSource is the only source whose triggers have the field schedule.
+const ScheduleSource = "schedule"
+
 type triggerFile struct {
-	Source text       `json:"source" jsonschema:"Where the events come from."`
+	Source   text `json:"source" jsonschema:"Where the events come from."`
+	Schedule struct {
+		Cron     cron     `json:"cron" jsonschema:"Minute, hour, day of month, month and day of week. Only one of the two days can be set; the other is *."`
+		TimeZone timeZone `json:"time_zone,omitempty" jsonschema:"Time zone of the cron expression, like Europe/Berlin. Default: UTC."`
+		Paused   toggle   `json:"paused,omitempty" jsonschema:"true: the schedule starts no runs."`
+	} `json:"schedule,omitempty" jsonschema:"When to start runs. Only for the source schedule, which requires it."`
 	Secret secretName `json:"secret,omitempty" jsonschema:"Name of the secret with which senders prove who they are. Never the secret itself. Required for sources with senders."`
 	Filter Filter     `json:"filter,omitempty" jsonschema:"Fields of the event, nested ones with dots, and the value, the list of values or { not_in: [...] } that they must have. All must match. A missing field never does. Without a filter every event starts a run."`
 	Run    struct {
@@ -51,6 +63,9 @@ type (
 	repo        string
 	harnessName string
 	prompt      string
+	cron        string
+	timeZone    string
+	toggle      bool
 )
 
 func (s secretName) check() string {
@@ -81,6 +96,41 @@ func (p prompt) check() string {
 	}
 	return text(p).check()
 }
+
+// cronPattern is what the parser below and Temporal's both understand. It leaves the ranges of the numbers to them.
+var cronPattern = regexp.MustCompile(`^` + cronField + `( +` + cronField + `){4}$`)
+
+const (
+	cronField = cronItem + `(,` + cronItem + `)*`
+	cronItem  = `(\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(/[0-9]+)?`
+)
+
+func (c cron) check() string {
+	if !cronPattern.MatchString(string(c)) {
+		return "must have five fields: minute, hour, day of month, month and day of week"
+	}
+	s, err := cronparser.ParseStandard(string(c))
+	if err != nil {
+		return err.Error()
+	}
+	if f := strings.Fields(string(c)); f[2] != "*" && f[4] != "*" {
+		return "sets both the day of month and the day of week, which cron programs understand differently; one must be *"
+	}
+	if s.Next(time.Now()).IsZero() {
+		return "never happens"
+	}
+	return ""
+}
+
+func (z timeZone) check() string {
+	// LoadLocation also takes "" and "Local", which mean nothing here.
+	if _, err := time.LoadLocation(string(z)); err != nil || z == "" || z == "Local" {
+		return fmt.Sprintf("%q is not a time zone, expected a name like Europe/Berlin or UTC", string(z))
+	}
+	return ""
+}
+
+func (toggle) check() string { return "" }
 
 // Filter decides which events start a run: those that meet every condition.
 type Filter []condition
@@ -240,14 +290,19 @@ func checkTriggers(triggers map[string]file[triggerFile], sandboxes map[string]f
 		}
 		source, ok := sources[name]
 		switch {
-		case !ok && len(sources) == 0:
-			bad("source", "there is no source %q: this version has none", name)
 		case !ok:
 			bad("source", "there is no source %q, only: %s", name, strings.Join(slices.Sorted(maps.Keys(sources)), ", "))
 		case source.NeedsSecret && t.value.Secret == "":
 			bad("source", "%q needs a secret, and the field secret is missing", name)
 		case !source.NeedsSecret && t.value.Secret != "":
 			bad("secret", "the source %q has no sender, so it takes none", name)
+		}
+		if _, set := t.lines["schedule"]; set != (name == ScheduleSource) {
+			if set {
+				bad("schedule", "only the source %q has one", ScheduleSource)
+			} else {
+				bad("source", "%q needs the field schedule, which is missing", name)
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -258,10 +313,29 @@ type Trigger struct {
 	Source string
 	// Secret is the name of the secret, not its value.
 	Secret      string
+	Schedule    Schedule
 	Filter      Filter
 	Run         Request
 	Prompt      string
 	DailyCapUSD float64
+}
+
+// Schedule says when a trigger with the source schedule starts runs.
+type Schedule struct {
+	Cron     string
+	TimeZone string
+	Paused   bool
+}
+
+// Schedules returns those that are in force, by the names of their triggers.
+func (c *Catalog) Schedules() map[string]Schedule {
+	out := map[string]Schedule{}
+	for name := range c.triggers {
+		if t, _ := c.Trigger(name); t.Source == ScheduleSource && !t.Schedule.Paused {
+			out[name] = t.Schedule
+		}
+	}
+	return out
 }
 
 // Triggers returns the names of all triggers, sorted.
@@ -276,8 +350,12 @@ func (c *Catalog) Trigger(name string) (Trigger, bool) {
 	if t.DailyCapUSD == 0 {
 		t.DailyCapUSD = defaultDailyCapUSD
 	}
+	if t.Schedule.Cron != "" && t.Schedule.TimeZone == "" {
+		t.Schedule.TimeZone = "UTC"
+	}
 	return Trigger{
-		Source: string(t.Source), Secret: string(t.Secret), Filter: t.Filter, Prompt: string(t.Run.Prompt), DailyCapUSD: float64(t.DailyCapUSD),
+		Schedule: Schedule{Cron: string(t.Schedule.Cron), TimeZone: string(t.Schedule.TimeZone), Paused: bool(t.Schedule.Paused)},
+		Source:   string(t.Source), Secret: string(t.Secret), Filter: t.Filter, Prompt: string(t.Run.Prompt), DailyCapUSD: float64(t.DailyCapUSD),
 		Run: Request{Harness: string(t.Run.Harness), Sandbox: string(t.Run.Sandbox), Repo: string(t.Run.Repo), Model: string(t.Run.Model)},
 	}, true
 }

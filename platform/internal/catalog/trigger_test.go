@@ -11,7 +11,7 @@ import (
 	"terrarium/internal/run"
 )
 
-var testSources = map[string]Source{"hook": {NeedsSecret: true}, "clock": {}}
+var testSources = map[string]Source{"hook": {NeedsSecret: true}, "clock": {}, ScheduleSource: {}}
 
 const validTrigger = `source: hook
 secret: ci
@@ -26,6 +26,14 @@ run:
   model: m
   prompt: Find out why it failed.
 daily_cap_usd: 2.5
+`
+
+const validScheduled = `source: schedule
+schedule:
+  cron: 30 2 * * 1-5
+  time_zone: Europe/Berlin
+  paused: false
+run: { sandbox: default, harness: codex, prompt: x }
 `
 
 func loadTrigger(t *testing.T, content string) (*Catalog, error) {
@@ -60,7 +68,7 @@ func TestShippedConfigurationHasNoTrigger(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(c.Files()).NotTo(ContainElement(ContainSubstring("triggers/")))
 	_, err = Load(write(t, map[string]string{"triggers/ci.yaml": validTrigger}))
-	g.Expect(err).To(MatchError(ContainSubstring(`source: there is no source "hook", only: webhook`)))
+	g.Expect(err).To(MatchError(ContainSubstring(`source: there is no source "hook", only: schedule, webhook`)))
 }
 
 func TestLoadChecksTriggers(t *testing.T) {
@@ -70,7 +78,7 @@ func TestLoadChecksTriggers(t *testing.T) {
 		says     []string
 	}{
 		"sandbox":           {"sandbox: default", "sandbox: big", []string{at + `line 8: run.sandbox: there is no sandbox "big", only: default`}},
-		"source":            {"source: hook", "source: hok", []string{at + `line 1: source: there is no source "hok", only: clock, hook`}},
+		"source":            {"source: hook", "source: hok", []string{at + `line 1: source: there is no source "hok", only: clock, hook, schedule`}},
 		"no secret":         {"secret: ci\n", "", []string{at + `line 1: source: "hook" needs a secret, and the field secret is missing`}},
 		"useless secret":    {"source: hook", "source: clock", []string{at + `line 2: secret: the source "clock" has no sender, so it takes none`}},
 		"secret value":      {"secret: ci", "secret: Hunter2!", []string{at + "line 2: secret: must be the name of a secret, of a-z 0-9 - _, not its value"}},
@@ -104,6 +112,51 @@ func TestLoadChecksTriggers(t *testing.T) {
 			}
 			g.Expect(strings.Count(err.Error(), "\n")).To(Equal(len(c.says)-1), "%s", err)
 			g.Expect(err.Error()).NotTo(ContainSubstring("Hunter2"))
+		})
+	}
+}
+
+func TestSchedules(t *testing.T) {
+	g := NewWithT(t)
+	c, err := LoadWithSources(testSources, write(t, map[string]string{
+		"triggers/nightly.yaml": validScheduled,
+		"triggers/utc.yaml":     strings.Replace(validScheduled, "  time_zone: Europe/Berlin\n  paused: false\n", "", 1),
+		"triggers/paused.yaml":  strings.Replace(validScheduled, "false", "true", 1),
+		"triggers/ci.yaml":      validTrigger,
+	}))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(c.Schedules()).To(Equal(map[string]Schedule{
+		"nightly": {Cron: "30 2 * * 1-5", TimeZone: "Europe/Berlin"},
+		"utc":     {Cron: "30 2 * * 1-5", TimeZone: "UTC"},
+	}))
+}
+
+func TestLoadChecksSchedules(t *testing.T) {
+	const at, cronAt = "triggers/ci.yaml: ", "triggers/ci.yaml: line 3: schedule.cron: "
+	for name, c := range map[string]struct{ old, new, says string }{
+		"no schedule":      {validScheduled[17:strings.Index(validScheduled, "run:")], "", at + `line 1: source: "schedule" needs the field schedule, which is missing`},
+		"other source":     {"source: schedule", "source: clock", at + `line 3: schedule: only the source "schedule" has one`},
+		"no cron":          {"  cron: 30 2 * * 1-5\n", "", at + "line 3: schedule.cron: is required"},
+		"four fields":      {"* * 1-5", "* *", cronAt + "must have five fields"},
+		"seconds":          {"30 2", "0 30 2", cronAt + "must have five fields"},
+		"shorthand":        {"30 2 * * 1-5", "'@every 1s'", cronAt + "must have five fields"},
+		"time zone in it":  {"30 2", "TZ=UTC 30 2", cronAt + "must have five fields"},
+		"empty list":       {"30 2", "', 2", "triggers/ci.yaml: yaml: "},
+		"minute":           {"30 2", "60 2", cronAt + "End of range (60) above maximum (59): 60"},
+		"step":             {"30 2", "1/0 2", cronAt + "Step of range should be a positive number: 1/0"},
+		"range":            {"1-5", "fri-mon", cronAt + "Beginning of range (5) beyond end of range (1): fri-mon"},
+		"two kinds of day": {"2 * *", "2 1 *", cronAt + "sets both the day of month and the day of week"},
+		"never":            {"2 * * 1-5", "2 31 2 *", cronAt + "never happens"},
+		"time zone":        {"Europe/Berlin", "Europe/Berlln", at + `line 4: schedule.time_zone: "Europe/Berlln" is not a time zone`},
+		"local time zone":  {"Europe/Berlin", "Local", at + `line 4: schedule.time_zone: "Local" is not a time zone`},
+		"paused":           {"false", "maybe", at + "line 5: schedule.paused: must be true or false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(validScheduled).To(ContainSubstring(c.old))
+			_, err := loadTrigger(t, strings.Replace(validScheduled, c.old, c.new, 1))
+			g.Expect(err).To(MatchError(ContainSubstring(c.says)))
+			g.Expect(strings.Count(err.Error(), "\n")).To(BeZero(), "%s", err)
 		})
 	}
 }

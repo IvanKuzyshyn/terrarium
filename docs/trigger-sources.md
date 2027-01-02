@@ -3,9 +3,8 @@
 A trigger starts a run when something happens outside Terrarium. Its file names a **source**, which is where events come
 from, a filter and the run to start ([format](operations.md#triggers)). This guide is for developers who add a source in Go.
 
-The first source is [`webhook`](operations.md#webhooks), in `platform/internal/trigger/webhook`. Schedules
-([#51](https://github.com/IvanKuzyshyn/terrarium/issues/51)) and GitHub
-([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)) are planned. The source below is an example that no deployment has.
+The sources are [`webhook`](operations.md#webhooks) and [`schedule`](operations.md#schedules), in `platform/internal/trigger`. GitHub
+([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)) is planned. The source below is an example that no deployment has.
 
 ## What happens to an event
 
@@ -74,7 +73,8 @@ Rules for a source:
    trigger file names a secret.
 
 **Sources without senders**, such as a clock, have nothing to authenticate and do not implement `Source`. They call
-`Receiver.Deliver` with events they make, for example with the planned time as the id.
+`Receiver.Deliver` with events they make. The clock is in `platform/internal/trigger/schedule`: the planned time is the id, so an activity
+that Temporal repeats starts no second run, and `SkipIfActive` lets one run work at a time.
 
 **Secrets.** A trigger file has only the name of a secret. The listener gets all values in one Compose secret, with a line `name=value` for
 each, so a new trigger needs no change of `compose.yaml`. They come from the keychain or the environment locally, and from Parameter Store

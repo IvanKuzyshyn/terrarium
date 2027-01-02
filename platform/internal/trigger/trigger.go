@@ -53,6 +53,8 @@ type Event struct {
 	ID string
 	// Data is a JSON object. The filter reads it, and the agent gets it as a file.
 	Data json.RawMessage
+	// SkipIfActive is for clocks: the event starts no run while an earlier run of the trigger is queued or running.
+	SkipIfActive bool
 }
 
 // A Refusal says why a request is not an event that can start a run. Everyone who can log in can see it, so it must
@@ -103,11 +105,20 @@ func (v *Receiver) Problems() []string {
 		case len(value) < minSecretBytes:
 			out = append(out, fmt.Sprintf("trigger %s refuses all requests: its secret %q is shorter than %d characters", name, t.Secret, minSecretBytes))
 		}
-		if !v.allowsRepo(t) {
-			out = append(out, fmt.Sprintf("trigger %s starts no runs: its repository %s is not in TERRARIUM_GITHUB_REPOS", name, t.Run.Repo))
+		if problem := v.RepoProblem(name); problem != "" {
+			out = append(out, problem)
 		}
 	}
 	return out
+}
+
+// RepoProblem says that the trigger's repository is not allowed, or nothing.
+func (v *Receiver) RepoProblem(name string) string {
+	t, _ := v.Catalog.Trigger(name)
+	if v.allowsRepo(t) {
+		return ""
+	}
+	return fmt.Sprintf("trigger %s starts no runs: its repository %s is not in TERRARIUM_GITHUB_REPOS", name, t.Run.Repo)
 }
 
 func (v *Receiver) allowsRepo(t catalog.Trigger) bool {
@@ -185,7 +196,7 @@ func (v *Receiver) Deliver(ctx context.Context, name string, e Event) (store.Del
 	}
 	d, err = v.Store.StartDelivery(ctx, name, store.NewRun{
 		Name: name, Prompt: t.Prompt + "\n\n" + harness.EventNote, Spec: spec,
-		IdempotencyKey: e.ID, RequestHash: []byte{}, Event: data, DailyCapUSD: t.DailyCapUSD,
+		IdempotencyKey: e.ID, RequestHash: []byte{}, Event: data, DailyCapUSD: t.DailyCapUSD, SkipIfActive: e.SkipIfActive,
 	})
 	if err != nil || d.Outcome != store.DeliveryStarted {
 		return d, err

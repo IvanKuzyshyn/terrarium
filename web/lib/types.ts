@@ -110,7 +110,7 @@ export interface Delivery {
   id: number;
   trigger: string;
   event_id?: string;
-  outcome: "started" | "duplicate" | "filtered" | "over_cap" | "refused";
+  outcome: "started" | "duplicate" | "filtered" | "skipped" | "over_cap" | "refused";
   reason?: string; // why it started no run
   run_id?: string;
   created_at: string;

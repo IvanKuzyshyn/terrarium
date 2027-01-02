@@ -157,6 +157,10 @@ func decode(n *yaml.Node, v reflect.Value, field string, lines map[string]int) [
 		if tag != "!!str" {
 			return bad(n, field, "must be a text")
 		}
+	case reflect.Bool:
+		if tag != "!!bool" {
+			return bad(n, field, "must be true or false")
+		}
 	case reflect.Int64:
 		if tag != "!!int" {
 			return bad(n, field, "must be a whole number")

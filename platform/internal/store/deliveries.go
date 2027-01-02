@@ -19,6 +19,7 @@ const (
 	DeliveryFiltered  = "filtered"
 	DeliveryOverCap   = "over_cap"
 	DeliveryRefused   = "refused"
+	DeliverySkipped   = "skipped" // an earlier run of the trigger had not ended
 )
 
 // MaxDeliveries is how many deliveries of each trigger are kept.
@@ -62,6 +63,16 @@ func (s *Store) StartDelivery(ctx context.Context, trigger string, n NewRun) (De
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		if n.SkipIfActive {
+			active, err := triggerActive(ctx, tx, trigger)
+			if err != nil {
+				return err
+			}
+			if active {
+				d.Outcome, d.Reason = DeliverySkipped, "an earlier run of this trigger is still queued or running"
+				return logDelivery(ctx, tx, &d)
+			}
+		}
 		// Queued runs count too. Otherwise a burst of events would start runs that fail when it is their turn.
 		var used, reserved float64
 		err = tx.QueryRow(ctx, `
@@ -85,6 +96,17 @@ func (s *Store) StartDelivery(ctx context.Context, trigger string, n NewRun) (De
 		return logDelivery(ctx, tx, &d)
 	})
 	return d, err
+}
+
+// TriggerActive reports whether a run of the trigger is queued or running. Follow-ups are not its runs: they belong to
+// the admin who started them.
+func (s *Store) TriggerActive(ctx context.Context, trigger string) (bool, error) {
+	return triggerActive(ctx, s.pool, trigger)
+}
+
+func triggerActive(ctx context.Context, q querier, trigger string) (active bool, err error) {
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM runs WHERE owner = $1 AND status IN ('queued','running'))`, run.TriggerOwner(trigger)).Scan(&active)
+	return active, err
 }
 
 // LogDelivery records an event that starts no run.

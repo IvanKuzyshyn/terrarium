@@ -190,7 +190,7 @@ costs only its storage. Every minute it checks:
 - **A run that hangs does not keep the instance on.** If no run was created, started or ended for an hour beyond the time limit of the last one,
   the remaining ones no longer count.
 - **A run started in the last moment**, between the check and the shutdown, is not lost if it was still queued: it starts after the next
-  start. If it was running already, it fails with `sandbox lost`. This takes a tunnel opened in that same second.
+  start. If it was running already, it fails with `sandbox lost`. This takes a tunnel opened, or a time of a schedule, in that same second.
 - **If the first boot could not download the repository**, the instance stops after 2 hours, but once started again it does not stop
   itself. Replace it, as described below, instead of starting it.
 - To keep the instance on, run `sudo systemctl stop terrarium-idle.timer` on it. This lasts until the next start of the instance or of
@@ -201,7 +201,15 @@ costs only its storage. Every minute it checks:
 aws ec2 stop-instances --instance-ids "$(terraform output -raw instance_id)"
 ```
 
-**Your own sandboxes and network policies.** Put the [files](operations.md#your-own) in `/root/.terrarium/config` on the
+**Schedules.** [They](operations.md#schedules) work only while the instance runs, and nothing starts it for them.
+
+- **At the next start, a missed schedule runs once**, as soon as the stack is up. The instance cannot stop before that, because its time without use
+  starts only then. The run counts as use, and after it the instance stops as usual. It does not start again by itself.
+- **A schedule that runs more often than every `idle_minutes` keeps the instance on**, at $3.42 a day, until the trigger's daily cap is
+  reached. For such a schedule, calculate with [always on](#cost).
+- To run something every night, something outside has to start the instance, such as your own EventBridge schedule. Terrarium has none.
+
+**Your own sandboxes, network policies and triggers.** Put the [files](operations.md#your-own) in `/root/.terrarium/config` on the
 instance, then run `cd /opt/terrarium && mise run config-check` in the root shell and restart the service. They are on the data volume, so
 upgrades and a new instance keep them. They are not in the backups: keep a copy.
 
@@ -261,7 +269,7 @@ volume (`prevent_destroy`), and nothing is deleted.
 |---|---|---|---|
 | Users, runs, results, events (`terrarium`) and workflows (`temporal`, `temporal_visibility`) | Data volume | Kept | Back to the last backup |
 | Generated keys (`/root/.terrarium`) | Data volume | Kept | New ones are made: everyone has to log in again |
-| Your sandboxes and network policies (`/root/.terrarium/config`) | Data volume | Kept | Put them there again |
+| Your sandboxes, network policies and triggers (`/root/.terrarium/config`) | Data volume | Kept | Put them there again |
 | Commit author (`/root/.gitconfig`) | Data volume | Kept | Set it again |
 | Workspaces of ended runs | Snapshot bucket | Kept | Kept |
 | API keys and settings | Parameter Store | Kept | Kept |

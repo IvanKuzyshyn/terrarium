@@ -85,6 +85,7 @@ first: it starts the existing VM.
   repositories](docs/operations.md#config-files-of-repositories).
 - **Start runs from events**, such as a failed CI job: [Triggers](docs/operations.md#triggers) and
   [webhooks](docs/operations.md#webhooks).
+- **Start runs on a schedule:** [Schedules](docs/operations.md#schedules).
 - **Use it from Claude Code, Codex or another MCP client:** [Client setup](docs/contracts/mcp.md#client-setup).
 - **API docs to try out in the browser:** http://127.0.0.1:8080/docs, or **API** in the web UI.
 

@@ -62,6 +62,8 @@ TERRARIUM_STORAGE_READ_KEY="$(cat ~/.terrarium/storage-read.key)" \
     $compose logs --tail 5 worker
     exit 1
   }
+# What the worker says about schedules. Its log can also have lines that are not JSON, and the same warning from earlier starts.
+$compose logs --no-log-prefix worker | jq -rR 'fromjson? | select(.level == "WARN" and (.msg | startswith("trigger "))) | "WARNING: " + .msg' | sort -u
 # No port is opened unless a trigger needs it.
 trigger_secrets="$($compose --progress quiet run --rm --no-deps -T migrate config trigger-secrets)"
 if [ -n "$trigger_secrets" ]; then

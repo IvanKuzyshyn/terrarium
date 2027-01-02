@@ -22,6 +22,8 @@ import (
 	"terrarium/internal/sandbox"
 	"terrarium/internal/sandboxclient"
 	"terrarium/internal/store"
+	"terrarium/internal/trigger"
+	"terrarium/internal/trigger/schedule"
 )
 
 func runWorker(ctx context.Context) error {
@@ -100,12 +102,24 @@ func runWorker(ctx context.Context) error {
 		SnapshotSlots: make(chan struct{}, 2),
 		Limits:        store.Limits{MaxRuns: cfg.MaxRuns, DailyUSD: float64(cfg.UserDailyLimit)},
 	})
+	ticks := &trigger.Receiver{Store: st, Catalog: cat, Repos: cfg.GitHubRepos, Start: orchestration.Runs{Client: c}.Start, Log: slog.Default()}
+	w.RegisterWorkflow(schedule.Tick)
+	w.RegisterActivity(&schedule.Ticks{Receiver: ticks})
+	// `mise run up` shows these to the operator.
+	for name := range cat.Schedules() {
+		if problem := ticks.RepoProblem(name); problem != "" {
+			slog.Warn(problem)
+		}
+	}
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("start worker: %w", err)
 	}
 	defer w.Stop()
 	if err := ping(ctx, c); err != nil {
 		return fmt.Errorf("ping workflow: %w", err)
+	}
+	if err := schedule.Sync(ctx, c.ScheduleClient(), cfg.Instance, cat.Schedules(), slog.Default()); err != nil {
+		return err
 	}
 
 	reconciler := &orchestration.Reconciler{Store: st, Sandboxes: sandboxes, Snapshots: snapshots, Runs: orchestration.Runs{Client: c}, Log: slog.Default()}

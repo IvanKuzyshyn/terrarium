@@ -33,7 +33,11 @@ func schemaOf[T any](t *testing.T, title string) *jsonschema.Schema {
 		reflect.TypeFor[quantity](): {Type: "number", ExclusiveMinimum: &zero},
 		reflect.TypeFor[count]():    {Type: "integer", ExclusiveMinimum: &zero},
 
-		reflect.TypeFor[secretName]():  {Type: "string", Pattern: namePattern.String()},
+		reflect.TypeFor[secretName](): {Type: "string", Pattern: namePattern.String()},
+		// Numbers out of range and unknown time zones are left to config check.
+		reflect.TypeFor[cron]():        {Type: "string", Pattern: cronPattern.String()},
+		reflect.TypeFor[timeZone]():    {Type: "string", Pattern: `\S`},
+		reflect.TypeFor[toggle]():      {Type: "boolean"},
 		reflect.TypeFor[harnessName](): {Type: "string", Enum: []any{run.HarnessClaude, run.HarnessCodex}},
 		reflect.TypeFor[prompt]():      {Type: "string", Pattern: `\S`, MaxLength: &promptLength},
 		reflect.TypeFor[repo](): {Type: "string", Pattern: `^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`,
@@ -95,6 +99,7 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		}
 		return strings.Replace(validTrigger, old, new, 1)
 	}
+	scheduled := func(old, new string) string { return strings.Replace(validScheduled, old, new, 1) }
 	type test struct {
 		kind, content string
 		ok            bool
@@ -154,6 +159,16 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		{triggerDir, trigger(`[dependabot, "9"]`, "dependabot"), false},
 		{triggerDir, trigger(`[dependabot, "9"]`, "[]"), false},
 		{triggerDir, trigger(`not_in: [dependabot, "9"]`, "not_in: [x], in: [y]"), false},
+		{triggerDir, scheduled("x", "x"), true},
+		{triggerDir, scheduled("  time_zone: Europe/Berlin\n  paused: false\n", ""), true},
+		{triggerDir, scheduled("  cron: 30 2 * * 1-5\n", ""), false},
+		{triggerDir, scheduled("* * 1-5", "* *"), false},
+		{triggerDir, scheduled("* * 1-5", "* * ?"), false},
+		{triggerDir, scheduled("30 2 * * 1-5", "'@daily'"), false},
+		{triggerDir, scheduled("30 2 * * 1-5", "'*/15 8-18/2 * jan,Mar-may MON'"), true},
+		{triggerDir, scheduled("Europe/Berlin", "''"), false},
+		{triggerDir, scheduled("false", "no-one"), false},
+		{triggerDir, scheduled("false", "'true'"), false},
 		{policyDir, "{}", true},
 		{policyDir, "extends: [registry]\nallow: [a.example]\ndeny: [b.example]", true},
 		{policyDir, "extends: registry", false},
