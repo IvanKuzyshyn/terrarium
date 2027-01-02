@@ -43,8 +43,10 @@ type Source interface {
 }
 
 type Request struct {
-	Header http.Header
-	Body   []byte
+	// Trigger is the file that the request is for.
+	Trigger catalog.Trigger
+	Header  http.Header
+	Body    []byte
 }
 
 type Event struct {
@@ -55,6 +57,14 @@ type Event struct {
 	Data json.RawMessage
 	// SkipIfActive is for clocks: the event starts no run while an earlier run of the trigger is queued or running.
 	SkipIfActive bool
+	// Check, if set, is asked last before the event may start a run, because it is slow. Its errors are like those of
+	// Source.Event.
+	Check func(ctx context.Context) error
+	// Task is added to the prompt, so the agent does what it says. It may have text of the sender only if Check makes sure
+	// that this sender may give tasks.
+	Task string
+	// ReplyTo is the issue or pull request in the trigger's repository in which the result is posted, or 0.
+	ReplyTo int
 }
 
 // A Refusal says why a request is not an event that can start a run. Everyone who can log in can see it, so it must
@@ -141,7 +151,7 @@ func (v *Receiver) Receive(ctx context.Context, name string, r *http.Request) (s
 	t, _ := v.Catalog.Trigger(name)
 	source, ok := v.Sources[t.Source]
 	secret := v.Secrets[t.Secret]
-	request := Request{Header: r.Header, Body: body}
+	request := Request{Trigger: t, Header: r.Header, Body: body}
 	if !ok || len(secret) < minSecretBytes || !source.Authenticate(request, secret) {
 		return store.Delivery{}, ErrUnauthenticated
 	}
@@ -190,13 +200,26 @@ func (v *Receiver) Deliver(ctx context.Context, name string, e Event) (store.Del
 	if !v.allowsRepo(t) {
 		return stop(store.DeliveryRefused, "the trigger's repository is not in TERRARIUM_GITHUB_REPOS")
 	}
+	if e.Check != nil {
+		err := e.Check(ctx)
+		if refusal, ok := errors.AsType[Refusal](err); ok {
+			return stop(store.DeliveryRefused, string(refusal))
+		}
+		if err != nil {
+			return store.Delivery{}, err
+		}
+	}
 	spec, err := v.Catalog.Resolve(t.Run)
 	if err != nil {
 		return store.Delivery{}, err
 	}
+	prompt := t.Prompt + "\n\n" + harness.EventNote
+	if e.Task != "" {
+		prompt += "\n\n" + e.Task
+	}
 	d, err = v.Store.StartDelivery(ctx, name, store.NewRun{
-		Name: name, Prompt: t.Prompt + "\n\n" + harness.EventNote, Spec: spec,
-		IdempotencyKey: e.ID, RequestHash: []byte{}, Event: data, DailyCapUSD: t.DailyCapUSD, SkipIfActive: e.SkipIfActive,
+		Name: name, Prompt: prompt, Spec: spec,
+		IdempotencyKey: e.ID, RequestHash: []byte{}, Event: data, DailyCapUSD: t.DailyCapUSD, SkipIfActive: e.SkipIfActive, ReplyTo: e.ReplyTo,
 	})
 	if err != nil || d.Outcome != store.DeliveryStarted {
 		return d, err

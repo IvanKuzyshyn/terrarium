@@ -34,10 +34,14 @@ type Source struct {
 var sources = map[string]Source{
 	"webhook":      {NeedsSecret: true},
 	ScheduleSource: {},
+	GitHubSource:   {NeedsSecret: true},
 }
 
-// ScheduleSource is the only source whose triggers have the field schedule.
-const ScheduleSource = "schedule"
+// Triggers of these sources, and only those, have a field with the source's name.
+const (
+	ScheduleSource = "schedule"
+	GitHubSource   = "github"
+)
 
 type triggerFile struct {
 	Source   text `json:"source" jsonschema:"Where the events come from."`
@@ -46,6 +50,9 @@ type triggerFile struct {
 		TimeZone timeZone `json:"time_zone,omitempty" jsonschema:"Time zone of the cron expression, like Europe/Berlin. Default: UTC."`
 		Paused   toggle   `json:"paused,omitempty" jsonschema:"true: the schedule starts no runs."`
 	} `json:"schedule,omitempty" jsonschema:"When to start runs. Only for the source schedule, which requires it."`
+	GitHub struct {
+		Mention mention `json:"mention" jsonschema:"Name of the GitHub App as in its mentions, without the @. Comments that begin with it start runs."`
+	} `json:"github,omitempty" jsonschema:"Which comments start runs. Only for the source github, which requires it."`
 	Secret secretName `json:"secret,omitempty" jsonschema:"Name of the secret with which senders prove who they are. Never the secret itself. Required for sources with senders."`
 	Filter Filter     `json:"filter,omitempty" jsonschema:"Fields of the event, nested ones with dots, and the value, the list of values or { not_in: [...] } that they must have. All must match. A missing field never does. Without a filter every event starts a run."`
 	Run    struct {
@@ -66,6 +73,7 @@ type (
 	cron        string
 	timeZone    string
 	toggle      bool
+	mention     string
 )
 
 func (s secretName) check() string {
@@ -131,6 +139,15 @@ func (z timeZone) check() string {
 }
 
 func (toggle) check() string { return "" }
+
+var mentionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+
+func (m mention) check() string {
+	if !mentionPattern.MatchString(string(m)) {
+		return "must be the name in a mention, like my-terrarium, without the @"
+	}
+	return ""
+}
 
 // Filter decides which events start a run: those that meet every condition.
 type Filter []condition
@@ -297,12 +314,17 @@ func checkTriggers(triggers map[string]file[triggerFile], sandboxes map[string]f
 		case !source.NeedsSecret && t.value.Secret != "":
 			bad("secret", "the source %q has no sender, so it takes none", name)
 		}
-		if _, set := t.lines["schedule"]; set != (name == ScheduleSource) {
-			if set {
-				bad("schedule", "only the source %q has one", ScheduleSource)
-			} else {
-				bad("source", "%q needs the field schedule, which is missing", name)
+		for _, own := range []string{ScheduleSource, GitHubSource} {
+			if _, set := t.lines[own]; set != (name == own) {
+				if set {
+					bad(own, "only the source %q has one", own)
+				} else {
+					bad("source", "%q needs the field %s, which is missing", name, own)
+				}
 			}
+		}
+		if name == GitHubSource && t.value.Run.Repo == "" {
+			bad("source", "%q needs the field run.repo, which is missing", name)
 		}
 	}
 	return errors.Join(errs...)
@@ -312,8 +334,10 @@ func checkTriggers(triggers map[string]file[triggerFile], sandboxes map[string]f
 type Trigger struct {
 	Source string
 	// Secret is the name of the secret, not its value.
-	Secret      string
-	Schedule    Schedule
+	Secret   string
+	Schedule Schedule
+	// Mention is the name that comments on GitHub must begin with, without the @.
+	Mention     string
 	Filter      Filter
 	Run         Request
 	Prompt      string
@@ -355,7 +379,7 @@ func (c *Catalog) Trigger(name string) (Trigger, bool) {
 	}
 	return Trigger{
 		Schedule: Schedule{Cron: string(t.Schedule.Cron), TimeZone: string(t.Schedule.TimeZone), Paused: bool(t.Schedule.Paused)},
-		Source:   string(t.Source), Secret: string(t.Secret), Filter: t.Filter, Prompt: string(t.Run.Prompt), DailyCapUSD: float64(t.DailyCapUSD),
+		Source:   string(t.Source), Secret: string(t.Secret), Mention: string(t.GitHub.Mention), Filter: t.Filter, Prompt: string(t.Run.Prompt), DailyCapUSD: float64(t.DailyCapUSD),
 		Run: Request{Harness: string(t.Run.Harness), Sandbox: string(t.Run.Sandbox), Repo: string(t.Run.Repo), Model: string(t.Run.Model)},
 	}, true
 }

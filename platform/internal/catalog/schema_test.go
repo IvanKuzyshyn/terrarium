@@ -37,6 +37,7 @@ func schemaOf[T any](t *testing.T, title string) *jsonschema.Schema {
 		// Numbers out of range and unknown time zones are left to config check.
 		reflect.TypeFor[cron]():        {Type: "string", Pattern: cronPattern.String()},
 		reflect.TypeFor[timeZone]():    {Type: "string", Pattern: `\S`},
+		reflect.TypeFor[mention]():     {Type: "string", Pattern: mentionPattern.String()},
 		reflect.TypeFor[toggle]():      {Type: "boolean"},
 		reflect.TypeFor[harnessName](): {Type: "string", Enum: []any{run.HarnessClaude, run.HarnessCodex}},
 		reflect.TypeFor[prompt]():      {Type: "string", Pattern: `\S`, MaxLength: &promptLength},
@@ -169,6 +170,9 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		{triggerDir, scheduled("Europe/Berlin", "''"), false},
 		{triggerDir, scheduled("false", "no-one"), false},
 		{triggerDir, scheduled("false", "'true'"), false},
+		{triggerDir, validMention, true},
+		{triggerDir, strings.Replace(validMention, "my-terrarium", "'@my-terrarium'", 1), false},
+		{triggerDir, strings.Replace(validMention, "mention: my-terrarium", "", 1), false},
 		{policyDir, "{}", true},
 		{policyDir, "extends: [registry]\nallow: [a.example]\ndeny: [b.example]", true},
 		{policyDir, "extends: registry", false},

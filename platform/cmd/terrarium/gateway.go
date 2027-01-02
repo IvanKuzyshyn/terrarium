@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"terrarium/internal/config"
@@ -37,6 +40,12 @@ func runGateway(ctx context.Context) error {
 		GitHubTokenFile:  cfg.GitHubTokenFile,
 		GitHubRepos:      cfg.GitHubRepos,
 	}
+	if gw.GitHubApp, err = githubApp(cfg); err != nil {
+		return fmt.Errorf("GitHub App: %w", err)
+	}
+	if gw.GitHubApp != nil {
+		go gw.ServeMentions(ctx, st)
+	}
 	servers := []*http.Server{
 		{Addr: cfg.Addr, Handler: gw.Handler(), ReadHeaderTimeout: 10 * time.Second},
 		{Addr: cfg.ProxyAddr, Handler: gw.ProxyHandler(), ReadHeaderTimeout: 10 * time.Second},
@@ -64,4 +73,19 @@ func runGateway(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+// githubApp returns nil if none is set up.
+func githubApp(cfg config.Gateway) (*gateway.GitHubApp, error) {
+	key, err := os.ReadFile(cfg.GitHubAppKeyFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(key)) == 0 {
+		if cfg.GitHubAppClientID != "" {
+			return nil, errors.New("there is a client ID, but no private key")
+		}
+		return nil, nil
+	}
+	return gateway.ParseGitHubApp(cfg.GitHubAppClientID, key)
 }
