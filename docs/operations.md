@@ -204,8 +204,9 @@ running stack.
 - **Same name as a shipped file:** yours replaces it as a whole. Later changes to the shipped one do not reach you, and a
   replaced policy also applies to the shipped sandboxes that use it and to policies that extend it. `config-check` lists which
   files are in force. [Versioned policies](#network-policies) cannot be replaced.
-- **Runs keep the settings they were created with**, queued ones too. A follow-up is a new run: it uses the files as they are
-  then, and is refused if the sandbox is gone.
+- **Runs keep the settings they were created with**, queued ones too. Only the [repository's file](#config-files-of-repositories) is
+  applied when a run starts, with your files as they are then. A follow-up is a new run: it uses the files as they are then, and is
+  refused if the sandbox is gone.
 - **Another directory**, such as a git repository of yours: set `TERRARIUM_CUSTOM_CONFIG_DIR` to its absolute path.
 - **No secrets.** The files end up in the image, and setup commands in the events of every run.
 - **In CI**, with Go and without Docker, from `platform/` of a checkout:
@@ -280,7 +281,7 @@ only serve files, but those of any repository.
 mise run config-check --sandbox browser --host pypi.org
 ```
 
-Without `--sandbox` it is about `default`. Each run shows the policy it was created with and all blocked attempts in the web UI, under
+Without `--sandbox` it is about `default`. Each run shows its policy and hosts and all blocked attempts in the web UI, under
 **Network**.
 
 ### Setup commands
@@ -303,6 +304,74 @@ the repository is.
 With `"sandbox": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
 downloads the browser first, which takes up to a minute; see
 [A headless browser](contracts/sandboxd.md#a-headless-browser).
+
+## Config files of repositories
+
+A repository can carry a file `.terrarium.yaml` in its root directory. It chooses a sandbox and a network policy among those that you
+allow, and blocks more hosts. It can take network access away from a run, but never add any to what you allow.
+
+### What repositories may choose
+
+Nothing, until you list it in `~/.terrarium/config/repositories.yaml`:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/repositories.json
+sandboxes: [explore, tools]
+network_policies: [npm@1]
+```
+
+Both fields are optional. Check the file and put it to use as [your other files](#your-own). It applies to all repositories in
+`TERRARIUM_GITHUB_REPOS`.
+
+- **Offering a sandbox offers all of it:** its hosts, image, setup commands, resources and time limit. A repository that
+  chooses it gets those also where `default` allows less. Only `cost_usd` and `token_budget` stay those of `default` if they are lower.
+- **Offering a network policy is harmless.** A run reaches only hosts that both the policy and its sandbox allow.
+- **Who decides:** everyone who can merge to the repository's default branch.
+
+### The repository's file
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/repository.json
+sandbox: tools
+network_policy: npm@1
+deny: [docs.npmjs.com]
+```
+
+| Field | All are optional |
+|---|---|
+| `sandbox` | The sandbox for runs that name none |
+| `network_policy` | The run reaches only hosts that this policy and the sandbox's own both allow |
+| `deny` | Hosts that the run cannot reach. Needs no permission. Exact names, as in a [network policy](#network-policies) |
+
+- **A sandbox named in the request wins** over the file's, and so does the one in a [trigger file](#triggers). `network_policy` and
+  `deny` apply to these runs too.
+- **Only the default branch counts.** Terrarium reads the file from GitHub when the run starts, before there is a sandbox. A
+  change in a pull request, on another branch or by the agent has no effect until it is merged, and never on a run that has started.
+- **A queued run** gets the file as it is when the run starts, not when it was created. So does a follow-up, which is a new run.
+- **The run page** shows the commit under **Details** and **Network**, and links to the file.
+- **It cannot block** the model API and the run's own repository, which go through the gateway.
+
+**If something is wrong, the run fails** and says why; it never goes on without the file. Without a file, your settings apply.
+
+| Error | Cause |
+|---|---|
+| `.terrarium.yaml at commit <sha>: line 2: image: unknown key, ...` | The file is invalid. An empty file is too; `{}` is valid |
+| `... line 1: sandbox: "x" is not a sandbox that repositories may choose here, only: ...` | It is not in `repositories.yaml`, or not anymore. It fails also where the request names a sandbox |
+| `... is not a regular file, ...`, `... is larger than 16 KB`, `... must be renamed` | A symbolic link, directory or submodule; a large file; the name `.terrarium.yml` |
+| `repository owner/name does not exist, or this deployment cannot read it` | A wrong name, or a private repository that the GitHub token does not include |
+| `the repository's config file could not be read: ...` | GitHub did not answer or refused. Terrarium tries for about a minute first, up to five if GitHub does not answer at all |
+
+**Without a GitHub token**, GitHub allows 60 API requests per hour from your IP address. A run needs two, or three if there is a file, so
+only 20 to 30 runs with a repository can start per hour. With a token it is 5,000 requests.
+
+**Check a file before you merge it**, for example in CI, with Go and without Docker, from `platform/` of a checkout of Terrarium:
+
+```bash
+go run ./cmd/terrarium config check --repository /path/to/.terrarium.yaml
+```
+
+This checks the format. To check also whether the choices are allowed, add the directories with the deployment's files:
+`config /path/to/your/files`.
 
 ## Triggers
 
@@ -499,6 +568,13 @@ Temporal keeps its state in two databases, `temporal` and `temporal_visibility`,
 Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
 another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
 allowed to create databases.
+
+## Upgrading from a version without config files of repositories
+
+- Nothing changes for repositories without a `.terrarium.yaml`, except that every run with a repository now asks GitHub for the file
+  when it starts, and fails if GitHub cannot be reached. Consider [a token](#github) if you have none and start more than 20 such runs per hour.
+- If a repository already has a file with this name for something else, its runs fail until it is renamed.
+- Follow-ups of older runs keep the earlier run's sandbox.
 
 ## Upgrading from a version without `extends`
 

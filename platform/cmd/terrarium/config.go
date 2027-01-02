@@ -6,26 +6,34 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/spf13/cobra"
 
 	"terrarium/internal/catalog"
 	"terrarium/internal/config"
+	"terrarium/internal/repoconfig"
 )
 
 func configCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "config", Short: "Check the configuration files"}
-	var sandbox, host string
+	var sandbox, host, repository string
 	check := &cobra.Command{
 		Use:   "check [directory]...",
 		Short: "Check the files for sandboxes, network policies and triggers, without starting anything",
 		Long: "Checks all files and the references between them, and lists the files in force. A file replaces the one\n" +
 			"with the same name in an earlier directory. Default: TERRARIUM_CONFIG_DIRS.\n\n" +
-			"With --host, says instead whether a sandbox can reach that host, and which rule decides.",
+			"With --host, says instead whether a sandbox can reach that host, and which rule decides.\n\n" +
+			"With --repository, checks the config file of a repository instead. Whether the repository may choose what\n" +
+			"the file names is checked only if directories are given.",
 		RunE: func(cmd *cobra.Command, dirs []string) error {
 			if host == "" && cmd.Flags().Changed("sandbox") {
 				return errors.New("--sandbox needs a --host")
+			}
+			if repository != "" {
+				return checkRepository(cmd.OutOrStdout(), repository, dirs)
 			}
 			if len(dirs) == 0 {
 				cfg, err := config.Load[config.Files]()
@@ -50,6 +58,8 @@ func configCmd() *cobra.Command {
 	}
 	check.Flags().StringVar(&host, "host", "", "answer whether the sandbox can reach this host")
 	check.Flags().StringVar(&sandbox, "sandbox", "default", "the sandbox that --host is about")
+	check.Flags().StringVar(&repository, "repository", "", "check this "+repoconfig.Name+" of a repository")
+	check.MarkFlagsMutuallyExclusive("host", "repository")
 	secrets := &cobra.Command{
 		Use:   "trigger-secrets",
 		Short: "List the names of the secrets that the trigger files use",
@@ -77,6 +87,32 @@ func configCmd() *cobra.Command {
 	}
 	cmd.AddCommand(check, secrets)
 	return cmd
+}
+
+func checkRepository(w io.Writer, path string, dirs []string) error {
+	// As the gateway does, which sees the file in git.
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > repoconfig.MaxBytes || filepath.Base(path) != repoconfig.Name {
+		return fmt.Errorf("%s: must be a regular file called %s of at most %d KB", path, repoconfig.Name, repoconfig.MaxBytes>>10)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var c *catalog.Catalog
+	if len(dirs) > 0 {
+		if c, err = catalog.Load(dirs...); err != nil {
+			return err
+		}
+	}
+	if err := catalog.CheckRepository(data, c); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	fmt.Fprintln(w, path, "is valid.")
+	return nil
 }
 
 func explain(w io.Writer, c *catalog.Catalog, sandbox, host string) error {

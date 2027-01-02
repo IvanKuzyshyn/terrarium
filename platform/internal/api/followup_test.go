@@ -69,6 +69,43 @@ func TestFollowUp(t *testing.T) {
 	g.Expect(list["runs"]).To(ContainElement(HaveKeyWithValue("follow_up", HaveKeyWithValue("of", before.String()))))
 }
 
+// A follow-up is a new run: the repository's config file chooses again, unless the user has chosen.
+func TestFollowUpAfterTheRepositoryChose(t *testing.T) {
+	t.Parallel()
+	for sandbox, want := range map[string]string{"": "default", "browser": "browser"} {
+		g := NewWithT(t)
+		e := newEnv(t, 10*time.Millisecond)
+		body := map[string]string{"name": "r", "harness": "codex", "prompt": "hi", "repo": "octo/hello"}
+		if sandbox != "" {
+			body["sandbox"] = sandbox
+		}
+		code, created := e.postRun(t, alice, body)
+		g.Expect(code).To(Equal(http.StatusAccepted), "%v", created)
+		g.Expect(created).To(And(HaveKeyWithValue("sandbox", want), Not(HaveKey("repo_config"))))
+		id := uuid.MustParse(created["id"].(string))
+		e.transition(t, id, run.StatusRunning)
+		spec := testutil.MustRun(t, e.st, id).Spec
+		if spec.SandboxOpen {
+			spec.Sandbox = "explore"
+		}
+		spec.Network = run.Network{Policy: "npm@1", Allow: []string{"registry.npmjs.org"}}
+		spec.RepoConfig = &run.RepoConfig{Commit: "abc123", Found: true}
+		g.Expect(e.st.ConfigureRun(t.Context(), id, spec, "applied")).To(Succeed())
+		_, got := e.do(t, http.MethodGet, "/runs/"+id.String(), alice, nil)
+		g.Expect(got).To(And(HaveKeyWithValue("sandbox", spec.Sandbox), HaveKeyWithValue("repo_config", map[string]any{"commit": "abc123", "found": true}),
+			HaveKeyWithValue("network", map[string]any{"policy": "npm@1", "allowed_hosts": []any{"registry.npmjs.org"}})))
+		shown, _ := call(t, e.mcp(t, alice), "get_run", map[string]any{"id": id.String()})
+		g.Expect(shown).To(HaveKeyWithValue("repo_config", map[string]any{"commit": "abc123", "found": true}))
+		e.transition(t, id, run.StatusFailed)
+
+		code, next := e.post(t, "/runs/"+id.String()+"/follow-up", alice, map[string]string{"prompt": "go on"})
+		g.Expect(code).To(Equal(http.StatusAccepted), "%v", next)
+		g.Expect(next).To(And(HaveKeyWithValue("sandbox", want), Not(HaveKey("repo_config")),
+			HaveKeyWithValue("network", Not(HaveKeyWithValue("policy", "npm@1")))))
+		g.Expect(testutil.MustRun(t, e.st, uuid.MustParse(next["id"].(string))).Spec.SandboxOpen).To(Equal(sandbox == ""))
+	}
+}
+
 func TestFollowUpRefused(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, 10*time.Millisecond)

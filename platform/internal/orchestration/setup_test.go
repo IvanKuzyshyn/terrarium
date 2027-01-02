@@ -155,7 +155,7 @@ func TestRunWorkflowSetup(t *testing.T) {
 			start := e.Now()
 			e.run(g, time.Hour)
 			g.Expect(*e.outcome).To(Equal(c.want))
-			g.Expect(e.calls).To(Equal([]string{"Begin", "Provision", "Setup", "Finish", "SaveSnapshot", "RemoveSandbox"}))
+			g.Expect(e.calls).To(Equal([]string{"Begin", "Configure", "Provision", "Setup", "Finish", "SaveSnapshot", "RemoveSandbox"}))
 			g.Expect(e.Now().Sub(start)).To(BeNumerically("<=", c.endsWithin))
 		})
 	}

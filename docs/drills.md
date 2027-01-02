@@ -267,6 +267,26 @@ Files instead of the keychain held the secrets. Not run under gVisor, except for
 | W10 | HTTPS as on AWS | Caddy with the configuration for AWS and [Pebble](https://github.com/letsencrypt/pebble) in place of Let's Encrypt, only port 443 | Certificate after 6 s; events accepted; `404` for everything but `/triggers/` |
 | W11 | Secrets in logs | Search the logs of all control-plane containers and a database dump | 0 matches |
 
+## Config files of repositories
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code, a fake model API and a fake GitHub (three API requests
+and git over HTTP), in a separate Compose project. Repositories could choose the sandbox `tools` and the policy `npm@1`. In every run the
+agent tried four hosts. Not run against GitHub itself.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| C1 | No file; empty repository | – | `default` with its hosts; the run has `found: false` |
+| C2 | Valid choice | `sandbox: tools`, `network_policy: npm@1` | Sandbox `tools`, its setup command ran, and only `registry.npmjs.org` could be reached. With `default` in the request, the sandbox stayed `default` with the same single host |
+| C3 | `deny` | `deny: [pypi.org]` | `pypi.org` `403`, the other hosts of `default` work |
+| C4 | Refused files | A sandbox that is not offered, an unknown key, a wildcard in `deny`, a symbolic link | `failed` at once with commit, line and field (no line for the link); no sandbox |
+| C5 | File on a branch only | Run, merge, follow-up | The run has no file; the follow-up has it |
+| C6 | Changed while queued, then while it works | Two commits on the default branch | The first applied, the second did not. A follow-up got the second |
+| C7 | The agent changes it | In the workspace, and pushed to the run's branch | No effect on the run and on its follow-up |
+| C8 | The sandbox asks for it | `GET /github/config` with the run's secret | `403` |
+| C9 | Worker killed after reading | `docker kill` as soon as the commit was stored, a new commit, then started again | Went on with the first commit; GitHub was asked once |
+| C10 | GitHub down | `502` for 10 s; for longer, also for a follow-up | The first run `succeeded` with the file's settings. The others `failed` after 67 s with the reason |
+| C11 | Web UI | Run page and form at 1280 and 360 px | Commit, hosts and errors readable, nothing cut off |
+
 ## Network policies
 
 Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code 2.1.296 and a fake model API, in a separate Compose

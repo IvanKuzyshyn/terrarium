@@ -81,6 +81,8 @@ first: it starts the existing VM.
 - **Add users, or change limits:** [Users](docs/operations.md#users) and [Limits](docs/operations.md#limits).
 - **Define your own sandboxes**, with setup commands, limits and allowed hosts: [Sandboxes and network
   policies](docs/operations.md#sandboxes-and-network-policies).
+- **Let repositories choose** among your sandboxes and block hosts: [Config files of
+  repositories](docs/operations.md#config-files-of-repositories).
 - **Start runs from events**, such as a failed CI job: [Triggers](docs/operations.md#triggers) and
   [webhooks](docs/operations.md#webhooks).
 - **Use it from Claude Code, Codex or another MCP client:** [Client setup](docs/contracts/mcp.md#client-setup).

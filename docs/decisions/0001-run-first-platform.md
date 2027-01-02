@@ -41,8 +41,9 @@ does not follow its Open Factory Spec, which is weeks old and much broader than 
   versioned policies for common package registries. Method and path rules would need TLS
   interception, so they are left out, but the format must leave room for them.
 - **Repository config.** A repository can carry its own file, which only chooses among options the
-  host allows and can narrow access, never widen it. The server reads it from the default branch,
-  not from the workspace, so an agent or a pull request cannot change the rules of its own run.
+  host allows and can narrow access, never widen it. The platform reads it from the default branch
+  on GitHub, not from the workspace, so an agent or a pull request cannot change the rules of its own run. The
+  worker does so when the run starts, through the gateway, which alone has the GitHub token.
 - **Triggers.** A trigger names a source, a filter and the run to start. Sources sit behind a small
   Go interface: authenticate the sender, then turn the request into an event. Event content reaches
   the agent as an attached file and can never choose the sandbox, network policy or repository.

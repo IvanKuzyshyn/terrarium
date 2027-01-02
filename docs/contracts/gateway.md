@@ -142,6 +142,7 @@ agent reads can carry instructions, and the gateway attaches the token to clones
 | `POST /github/{repo}.git/git-receive-pack` | same | Every ref update creates or updates `refs/heads/terrarium/<run-id>/*` or the inherited branch; no other branch, no tags, no deletes, no signed pushes. Encoded bodies `415` |
 | `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON with only `title`, `body`, `head`, `base` and `draft`, each at most once. `head` is a branch of this run or the inherited branch, `draft` is `true`. The body is encoded again before it is sent |
 | `GET /github/check/pulls/{number}` | `https://api.github.com/repos/{repo}/pulls/{number}` | GitHub token required; see below |
+| `GET /github/config` | `https://api.github.com/repos/{repo}/commits`, `/git/trees/{sha}` and `/git/blobs/{sha}` | For the worker, before there is a sandbox; `403` once the run has its settings. See below |
 | anything else | – | `403`, egress event `denied` |
 
 So a run cannot merge, approve, comment on or close a pull request, mark it as ready, change its base, enable
@@ -166,6 +167,18 @@ Force pushes cannot be told apart from others here, for this branch as for the r
 `submit-result` asks when the agent submits, and the worker asks again at the end of the run with the same
 run secret ([api.md](api.md#results)).
 
+**The repository's config file.** The worker asks with the run's secret, and sandboxes cannot: the route is closed as soon as the
+file's settings are stored, which is before the run's sandbox exists. The gateway finds the head of the default branch, looks for
+`.terrarium.yaml` in its root directory and answers:
+
+| Answer | When |
+|---|---|
+| `200 {"commit":"<sha>","found":true,"content":"<base64>"}` | The file is there. Without one, `found` is false; in a repository without commits, `commit` is missing too |
+| `422 {"error":"..."}` | The repository does not exist or cannot be read. Or the file is not a regular one, is larger than 16 KB or is called `.terrarium.yml` |
+| `503 {"error":"..."}` | As for pull requests. The worker tries again |
+
+It works without a GitHub token for public repositories. The gateway does not look into the file; the worker does.
+
 - No `Authorization` → `401` with `WWW-Authenticate: Basic` (git only sends credentials after a
   challenge).
 - Real credential: token string in `TERRARIUM_GITHUB_TOKEN_FILE`. git routes get
@@ -183,7 +196,8 @@ run secret ([api.md](api.md#results)).
 - Only `CONNECT`; anything else `403`. Require `Proxy-Authorization` (`407` with
   `Proxy-Authenticate: Basic` if missing).
 - Allow only port `443` and hosts exactly in the run's `Allow` list. The server computes that list from the
-  [network policy](../operations.md#network-policies) when the run is created; the gateway knows nothing of `extends` and `deny`.
+  [network policy](../operations.md#network-policies) when the run is created, and the worker narrows or replaces it with the
+  [repository's config file](api.md#config-file-of-the-repository) before there is a sandbox; the gateway knows nothing of `extends` and `deny`.
 - The host must resolve to a public address. Private, loopback, link-local and shared (100.64.0.0/10) addresses → `403`.
 - After its `200` the gateway reads the client's TLS ClientHello, at most 64 KB and 10 seconds, and sends
   it on only if its server name is the host of the `CONNECT`, in upper or lower case. TLS is not
