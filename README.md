@@ -85,6 +85,8 @@ first: it starts the existing VM.
   repositories](docs/operations.md#config-files-of-repositories).
 - **Start runs from events**, such as a failed CI job: [Triggers](docs/operations.md#triggers) and
   [webhooks](docs/operations.md#webhooks).
+- **Start runs by mentioning a bot on GitHub**, in a comment on an issue or pull request: [Starting runs from
+  GitHub](docs/github-app.md).
 - **Start runs on a schedule:** [Schedules](docs/operations.md#schedules).
 - **Use it from Claude Code, Codex or another MCP client:** [Client setup](docs/contracts/mcp.md#client-setup).
 - **API docs to try out in the browser:** http://127.0.0.1:8080/docs, or **API** in the web UI.
@@ -115,7 +117,7 @@ answer a run that ended as `needs_input`.
   the way. Temporal's UI and API have no login at all. All ports are on 127.0.0.1 only.
 - **Everything an agent produces is untrusted**, downloaded snapshots above all: see
   [Snapshots](docs/operations.md#snapshots).
-- **Every user can see every run**, and all users act through the same API keys and GitHub token.
+- **Every user can see every run**, and all users act through the same API keys and GitHub token or App.
 - **A day can cost more than the daily limit**, by one run's cost limit and a few requests: see [Daily
   limit](docs/contracts/api.md#daily-limit).
 - gVisor is not a hardware boundary. What is protected, how it was tested and which risks remain: [threat
@@ -128,7 +130,7 @@ flowchart LR
     E[Engineer: web UI, curl or MCP client] --> API[server: HTTP API and MCP]
     API --> PG[(Postgres)]
     API -->|start, cancel| T[Temporal] --> PG
-    X[CI and other senders] -->|signature or token| WH[webhook listener] --> PG
+    X[CI, GitHub and other senders] -->|signature or token| WH[webhook listener] --> PG
     WH -->|start| T
     API -->|snapshot downloads| S3
     WK[worker: run workflows] --> T

@@ -52,18 +52,20 @@ const (
 	githubPR
 	githubCheckPR
 	githubConfig
+	githubOwn // the gateway's own requests, for the GitHub App and for mentions
 )
 
 type githubReq struct {
 	kind     githubKind
 	upstream *url.URL
 	number   int // githubCheckPR
+	auth     githubAuth
 }
 
 type githubCtxKey struct{}
 
 // serveGitHub handles /github/: git smart HTTP for the run's repository, and creating and checking
-// draft PRs on it; and for the worker the repository's config file. The sandbox authenticates with Basic terrarium:<secret>; the gateway's GitHub token is
+// draft PRs on it; and for the worker the repository's config file. The sandbox authenticates with Basic terrarium:<secret>; the gateway's GitHub credential is
 // attached only after the repository, branch and run checks pass.
 func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -101,10 +103,15 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "route not allowed")
 		return
 	}
-	_, hasToken := g.github.get()
+	if gr.auth, err = g.githubAuthFor(ctx, s.Repo); err != nil {
+		slog.Error("github credential", "run", s.ID, "repo", s.Repo, "err", err)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	hasToken := gr.auth.token != ""
 	if gr.kind == githubCheckPR && !hasToken {
 		// Not 503: waiting does not help.
-		writeError(w, http.StatusUnprocessableEntity, "this deployment has no GitHub token")
+		writeError(w, http.StatusUnprocessableEntity, "this deployment has no GitHub credential for this repository")
 		return
 	}
 	if gr.kind != githubFetch && gr.kind != githubConfig && !hasToken {
@@ -161,7 +168,7 @@ func (g *Gateway) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		g.checkPR(w, r, s, gr)
 		return
 	case githubConfig:
-		g.serveConfig(w, r, s)
+		g.serveConfig(w, r, s, gr.auth)
 		return
 	}
 	slog.Info("github forward", "run", s.ID, "method", r.Method, "path", r.URL.Path)
@@ -186,7 +193,7 @@ func (g *Gateway) matchGitHub(r *http.Request, repo string) (githubReq, bool) {
 		if r.Method != http.MethodGet || r.URL.RawQuery != "" || err != nil || n < 1 {
 			return githubReq{}, false
 		}
-		return githubReq{githubCheckPR, g.githubURL(g.githubAPIBase, fmt.Sprintf("/repos/%s/pulls/%d", repo, n), ""), n}, true
+		return githubReq{kind: githubCheckPR, upstream: g.githubURL(g.githubAPIBase, fmt.Sprintf("/repos/%s/pulls/%d", repo, n), ""), number: n}, true
 	}
 	if p == "config" {
 		return githubReq{kind: githubConfig}, r.Method == http.MethodGet && r.URL.RawQuery == ""
@@ -352,9 +359,22 @@ func (g *Gateway) fetchPR(ctx context.Context, gr githubReq) (githubPRState, int
 
 // getGitHub reads from GitHub's API. It returns GitHub's status, or 0 if there was no answer.
 func (g *Gateway) getGitHub(ctx context.Context, gr githubReq, into any) (int, error) {
+	return g.callGitHub(ctx, http.MethodGet, gr, http.NoBody, into)
+}
+
+// postGitHub is like getGitHub. Without an answer, GitHub may still have done what body asks for.
+func (g *Gateway) postGitHub(ctx context.Context, gr githubReq, body, into any) (int, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
+	}
+	return g.callGitHub(ctx, http.MethodPost, gr, bytes.NewReader(b), into)
+}
+
+func (g *Gateway) callGitHub(ctx context.Context, method string, gr githubReq, body io.Reader, into any) (int, error) {
 	ctx, cancel := context.WithTimeout(context.WithValue(ctx, githubCtxKey{}, gr), githubTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gr.upstream.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, gr.upstream.String(), body)
 	if err != nil {
 		return 0, err
 	}
@@ -367,10 +387,11 @@ func (g *Gateway) getGitHub(ctx context.Context, gr githubReq, into any) (int, e
 		return 0, errors.New("GitHub is unreachable")
 	}
 	defer resp.Body.Close()
+	ok := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated
 	switch {
-	case resp.StatusCode == http.StatusTooManyRequests, resp.Header.Get("Retry-After") != "", resp.Header.Get("X-Ratelimit-Remaining") == "0" && resp.StatusCode != http.StatusOK:
+	case resp.StatusCode == http.StatusTooManyRequests, resp.Header.Get("Retry-After") != "", resp.Header.Get("X-Ratelimit-Remaining") == "0" && !ok:
 		return resp.StatusCode, errors.New("GitHub's rate limit is reached")
-	case resp.StatusCode != http.StatusOK:
+	case !ok:
 		return resp.StatusCode, fmt.Errorf("GitHub answered %d", resp.StatusCode)
 	}
 	if err := json.UnmarshalRead(io.LimitReader(resp.Body, maxGitHubResponse), into); err != nil {
@@ -473,14 +494,18 @@ type githubTransport struct{ g *Gateway }
 
 func (t githubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	gr := req.Context().Value(githubCtxKey{}).(githubReq)
-	if token, ok := t.g.github.get(); ok {
-		if gr.kind == githubPR || gr.kind == githubCheckPR || gr.kind == githubConfig {
-			req.Header.Set("Authorization", "Bearer "+token)
-		} else {
+	if token := gr.auth.token; token != "" {
+		if gr.kind == githubFetch || gr.kind == githubPushRefs || gr.kind == githubPush {
 			req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
+		} else {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 	} else if gr.kind != githubFetch && gr.kind != githubConfig {
 		return nil, errNoCredential
 	}
-	return t.g.Transport.RoundTrip(req)
+	resp, err := t.g.Transport.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		t.g.app.forget(gr.auth)
+	}
+	return resp, err
 }

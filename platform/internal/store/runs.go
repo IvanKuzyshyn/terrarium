@@ -82,6 +82,8 @@ type NewRun struct {
 	DailyCapUSD float64
 	// SkipIfActive starts no run for an event while an earlier run of the trigger has not ended.
 	SkipIfActive bool
+	// ReplyTo is the issue or pull request in which the result is posted, or 0.
+	ReplyTo int
 }
 
 type RunEvent struct {
@@ -165,6 +167,11 @@ func createRun(ctx context.Context, tx pgx.Tx, n NewRun) (Run, error) {
 		// Not always the owner of that run.
 		err = appendRunEvent(ctx, tx, *n.FollowUpOf, EventSystem, map[string]string{"message": "continued by " + n.Owner + " in run " + r.ID.String()})
 		if err != nil {
+			return Run{}, err
+		}
+	}
+	if n.ReplyTo != 0 {
+		if err := addReply(ctx, tx, r.ID, n.ReplyTo); err != nil {
 			return Run{}, err
 		}
 	}

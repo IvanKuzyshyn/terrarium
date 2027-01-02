@@ -69,6 +69,8 @@ put_key openai-api-key
 put_key github-token
 ```
 
+A [GitHub App](github-app.md#on-aws) is optional too; its key is stored from the file.
+
 **2. Describe the deployment** in `deploy/aws/terraform.tfvars`, which git ignores:
 
 ```hcl
@@ -156,7 +158,7 @@ Session Manager count as use, not events that start no run. What happens to an e
 |---|---|
 | curl, as in the [example](operations.md#example-a-failed-job-in-github-actions) | Tries 5 more times, within about two minutes. Then the job fails |
 | GitLab | Does not try again. You can resend the event by hand. After 4 failures in a row it pauses the webhook, after 40 for good |
-| GitHub's own webhooks, once there is a source for them | Does not try again. You can resend the event by hand |
+| [GitHub](github-app.md) | Does not try again. You can resend the event by hand within 3 days |
 | Others that follow Standard Webhooks | Should try again for days |
 
 So webhooks suit an instance that is on when the events come, for example during working hours. An instance that is always on
@@ -253,7 +255,7 @@ terraform apply -var deletion_protection=false
 volume="$(terraform output -raw data_volume_id)"
 terraform state rm aws_ebs_volume.data
 terraform destroy
-aws ssm delete-parameters --names /terrarium/anthropic-api-key /terrarium/openai-api-key /terrarium/github-token
+aws ssm delete-parameters --names /terrarium/anthropic-api-key /terrarium/openai-api-key /terrarium/github-token /terrarium/github-app-private-key
 aws ssm delete-parameters --names /terrarium/trigger-secrets/ci
 aws ec2 delete-volume --volume-id "$volume"
 ```

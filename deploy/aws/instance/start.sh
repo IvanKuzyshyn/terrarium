@@ -39,16 +39,17 @@ iptables -C "${block[@]}" 2> /dev/null || iptables -I "${block[@]}"
 
 # A key that does not exist is not an error: the gateway says what is missing.
 keys="$(aws ssm get-parameters --with-decryption --output json \
-  --names /terrarium/anthropic-api-key /terrarium/openai-api-key /terrarium/github-token)"
+  --names /terrarium/anthropic-api-key /terrarium/openai-api-key /terrarium/github-token /terrarium/github-app-private-key)"
 key() {
   printf '%s' "$keys" | jq -r --arg name "/terrarium/$1" '.Parameters[] | select(.Name == $name).Value'
 }
 TERRARIUM_ANTHROPIC_API_KEY="$(key anthropic-api-key)"
 TERRARIUM_OPENAI_API_KEY="$(key openai-api-key)"
 TERRARIUM_GITHUB_TOKEN="$(key github-token)"
+TERRARIUM_GITHUB_APP_PRIVATE_KEY="$(key github-app-private-key)"
 TERRARIUM_TRIGGER_SECRETS="$(aws ssm get-parameters-by-path --with-decryption --output json --path /terrarium/trigger-secrets |
   jq -r '.Parameters[] | (.Name | ltrimstr("/terrarium/trigger-secrets/")) + "=" + .Value')"
-export TERRARIUM_ANTHROPIC_API_KEY TERRARIUM_OPENAI_API_KEY TERRARIUM_GITHUB_TOKEN TERRARIUM_TRIGGER_SECRETS
+export TERRARIUM_ANTHROPIC_API_KEY TERRARIUM_OPENAI_API_KEY TERRARIUM_GITHUB_TOKEN TERRARIUM_GITHUB_APP_PRIVATE_KEY TERRARIUM_TRIGGER_SECRETS
 
 mise run up
 compose=(docker compose -f deploy/compose.yaml -f "$TERRARIUM_COMPOSE_OVERRIDE")

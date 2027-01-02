@@ -12,10 +12,17 @@ import (
 	"terrarium/internal/store"
 )
 
+// foundConfig is what fetchConfig found out about a commit.
+type foundConfig struct {
+	file   repoconfig.File
+	status int
+	err    error
+}
+
 // serveConfig answers with the config file on the default branch of the run's repository, 422 with what is wrong
 // with it, or 503 if GitHub gives no answer now.
-func (g *Gateway) serveConfig(w http.ResponseWriter, r *http.Request, s store.GatewayRun) {
-	f, status, err := g.fetchConfig(r.Context(), s.Repo)
+func (g *Gateway) serveConfig(w http.ResponseWriter, r *http.Request, s store.GatewayRun, auth githubAuth) {
+	f, status, err := g.fetchConfig(r.Context(), s.Repo, auth)
 	if err != nil {
 		slog.Warn("repository config", "run", s.ID, "repo", s.Repo, "err", err)
 		writeError(w, status, err.Error())
@@ -26,11 +33,11 @@ func (g *Gateway) serveConfig(w http.ResponseWriter, r *http.Request, s store.Ga
 }
 
 // fetchConfig returns the status to answer with if it fails.
-func (g *Gateway) fetchConfig(ctx context.Context, repo string) (repoconfig.File, int, error) {
+func (g *Gateway) fetchConfig(ctx context.Context, repo string, auth githubAuth) (repoconfig.File, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
 	get := func(path, query string, into any) (int, error) {
-		return g.getGitHub(ctx, githubReq{kind: githubConfig, upstream: g.githubURL(g.githubAPIBase, "/repos/"+repo+path, query)}, into)
+		return g.getGitHub(ctx, githubReq{kind: githubConfig, upstream: g.githubURL(g.githubAPIBase, "/repos/"+repo+path, query), auth: auth}, into)
 	}
 	var f repoconfig.File
 	// Without a branch in the request, GitHub starts at the head of the default one.
@@ -53,8 +60,17 @@ func (g *Gateway) fetchConfig(ctx context.Context, repo string) (repoconfig.File
 		return f, http.StatusServiceUnavailable, errors.New("GitHub's answer is not readable")
 	}
 	f.Commit = commits[0].SHA
+	if known, ok := g.configs.Load(repo); ok && known.(foundConfig).file.Commit == f.Commit {
+		c := known.(foundConfig)
+		return c.file, c.status, c.err
+	}
+	// What a commit has does not change, so the two requests below are needed only once.
+	done := func(status int, err error) (repoconfig.File, int, error) {
+		g.configs.Store(repo, foundConfig{f, status, err})
+		return f, status, err
+	}
 	wrong := func(problem string) (repoconfig.File, int, error) {
-		return f, http.StatusUnprocessableEntity, fmt.Errorf("%s at commit %s: %s", repoconfig.Name, f.Commit, problem)
+		return done(http.StatusUnprocessableEntity, fmt.Errorf("%s at commit %s: %s", repoconfig.Name, f.Commit, problem))
 	}
 
 	// The directory and not the file, because GitHub would follow a symbolic link.
@@ -85,7 +101,7 @@ func (g *Gateway) fetchConfig(ctx context.Context, repo string) (repoconfig.File
 		}
 	}
 	if blob == "" {
-		return f, 0, nil
+		return done(0, nil)
 	}
 
 	var content struct {
@@ -99,5 +115,5 @@ func (g *Gateway) fetchConfig(ctx context.Context, repo string) (repoconfig.File
 		return f, http.StatusServiceUnavailable, errors.New("GitHub's answer is not readable")
 	}
 	f.Found = true
-	return f, 0, nil
+	return done(0, nil)
 }

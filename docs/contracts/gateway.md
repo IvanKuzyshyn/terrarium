@@ -138,10 +138,10 @@ agent reads can carry instructions, and the gateway attaches the token to clones
 |---|---|---|
 | `GET /github/{repo}.git/info/refs?service=git-upload-pack` | `https://github.com/{repo}.git/...` | only the `service` query parameter |
 | `POST /github/{repo}.git/git-upload-pack` | same | – |
-| `GET /github/{repo}.git/info/refs?service=git-receive-pack` | same | GitHub token required |
+| `GET /github/{repo}.git/info/refs?service=git-receive-pack` | same | GitHub credential required |
 | `POST /github/{repo}.git/git-receive-pack` | same | Every ref update creates or updates `refs/heads/terrarium/<run-id>/*` or the inherited branch; no other branch, no tags, no deletes, no signed pushes. Encoded bodies `415` |
 | `POST /github/api/repos/{repo}/pulls` | `https://api.github.com/repos/{repo}/pulls` | JSON with only `title`, `body`, `head`, `base` and `draft`, each at most once. `head` is a branch of this run or the inherited branch, `draft` is `true`. The body is encoded again before it is sent |
-| `GET /github/check/pulls/{number}` | `https://api.github.com/repos/{repo}/pulls/{number}` | GitHub token required; see below |
+| `GET /github/check/pulls/{number}` | `https://api.github.com/repos/{repo}/pulls/{number}` | GitHub credential required; see below |
 | `GET /github/config` | `https://api.github.com/repos/{repo}/commits`, `/git/trees/{sha}` and `/git/blobs/{sha}` | For the worker, before there is a sandbox; `403` once the run has its settings. See below |
 | anything else | – | `403`, egress event `denied` |
 
@@ -161,7 +161,7 @@ Force pushes cannot be told apart from others here, for this branch as for the r
 | Answer | When |
 |---|---|
 | `200 {"commit":"<head sha>","branch":"terrarium/..."}` | It is open and a draft, and its head is a `terrarium/<run-id>/` branch or the inherited branch in this repository, not in a fork |
-| `422 {"error":"it is not a draft"}` | It is not, it does not exist, or there is no GitHub token |
+| `422 {"error":"it is not a draft"}` | It is not, it does not exist, or there is no GitHub credential |
 | `503 {"error":"GitHub's rate limit is reached"}` | GitHub does not answer within 15 seconds or answers anything but `200` and `404`, redirects included |
 
 `submit-result` asks when the agent submits, and the worker asks again at the end of the run with the same
@@ -177,19 +177,43 @@ file's settings are stored, which is before the run's sandbox exists. The gatewa
 | `422 {"error":"..."}` | The repository does not exist or cannot be read. Or the file is not a regular one, is larger than 16 KB or is called `.terrarium.yml` |
 | `503 {"error":"..."}` | As for pull requests. The worker tries again |
 
-It works without a GitHub token for public repositories. The gateway does not look into the file; the worker does.
+It works without a GitHub credential for public repositories. The gateway does not look into the file; the worker does. It remembers what the newest
+commit of each repository has, so a run costs one request to GitHub, and up to two more after a new commit.
 
 - No `Authorization` → `401` with `WWW-Authenticate: Basic` (git only sends credentials after a
   challenge).
-- Real credential: token string in `TERRARIUM_GITHUB_TOKEN_FILE`. git routes get
-  `Basic base64("x-access-token:<token>")`, the API route `Bearer <token>`.
-- Without a token, fetches are forwarded unauthenticated (listed public repositories still clone);
+- Real credential: a token of the [GitHub App](../github-app.md) if it is installed on the repository, else the string in
+  `TERRARIUM_GITHUB_TOKEN_FILE`. git routes get `Basic base64("x-access-token:<token>")`, the API routes `Bearer <token>`.
+- The app's settings are `TERRARIUM_GITHUB_APP_CLIENT_ID` and the file `TERRARIUM_GITHUB_APP_PRIVATE_KEY_FILE`. With one but not the other, or
+  an invalid key, the gateway does not start. Its tokens are for one repository, with `contents` and `pull_requests`, and are kept in memory and renewed
+  5 minutes before they end. If the app is installed but gives no token → `503` with the reason, not the other token.
+- Without either, fetches are forwarded unauthenticated (listed public repositories still clone);
   pushes and PRs → `503`.
 - Clones lack the contents of old file versions, so git also fetches during a run, by object id. Each
   such fetch is two requests to GitHub. If one is refused or GitHub is down, the git command fails; it does not
   answer from what it has.
 - Pushes and PR creations are recorded as egress events `allowed` (`via: github`, with `refs` or
   `head`); fetches are not.
+
+## Mentions (no route)
+
+With a GitHub App, the gateway does two things for runs that [comments](../github-app.md) start. Both are asked for in the database, because only
+the gateway has GitHub credentials, and a route for them could be found by sandboxes.
+
+**Who can write.** The webhook listener adds a row to `github_permission_checks` and waits up to 7 seconds; GitHub's webhooks give up after 10. The
+gateway looks twice a second, asks `GET /repos/{repo}/collaborators/{login}/permission` and stores the answer: yes for `admin` and `write`, which include *maintain*,
+if the numeric user id is the sender's too. The repository must be in `TERRARIUM_GITHUB_REPOS`. Without an answer, no run starts.
+
+**The result.** The run and its row in `github_replies` are created in one transaction. Every 5 seconds the gateway looks for runs that have
+ended, in whatever way, and posts [a comment](../github-app.md#the-comment-with-the-result).
+
+- Before each attempt it counts it. If an earlier one may have succeeded, because the connection broke or the gateway died, it first looks for its own comment with the
+  run's id. GitHub has no idempotency keys for comments.
+- It tries again after 1, 2, 4 and so on up to 60 minutes, until 24 hours after the run's end. System events of the run name the first failure, and the end of it.
+- **Guarantee:** one comment, except in two cases. None, if GitHub refuses it for 24 hours or the app is removed. Two, if GitHub publishes one more
+  than a minute after the connection for it broke, or does not list it yet by then.
+
+The tokens for both have only `issues` and `pull_requests`.
 
 ## Listener `:3128` (CONNECT proxy)
 

@@ -11,7 +11,7 @@ import (
 	"terrarium/internal/run"
 )
 
-var testSources = map[string]Source{"hook": {NeedsSecret: true}, "clock": {}, ScheduleSource: {}}
+var testSources = map[string]Source{"hook": {NeedsSecret: true}, "clock": {}, ScheduleSource: {}, GitHubSource: {NeedsSecret: true}}
 
 const validTrigger = `source: hook
 secret: ci
@@ -34,6 +34,12 @@ schedule:
   time_zone: Europe/Berlin
   paused: false
 run: { sandbox: default, harness: codex, prompt: x }
+`
+
+const validMention = `source: github
+secret: ci
+github: { mention: my-terrarium }
+run: { sandbox: default, repo: octo/hello, harness: codex, prompt: x }
 `
 
 func loadTrigger(t *testing.T, content string) (*Catalog, error) {
@@ -68,7 +74,7 @@ func TestShippedConfigurationHasNoTrigger(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(c.Files()).NotTo(ContainElement(ContainSubstring("triggers/")))
 	_, err = Load(write(t, map[string]string{"triggers/ci.yaml": validTrigger}))
-	g.Expect(err).To(MatchError(ContainSubstring(`source: there is no source "hook", only: schedule, webhook`)))
+	g.Expect(err).To(MatchError(ContainSubstring(`source: there is no source "hook", only: github, schedule, webhook`)))
 }
 
 func TestLoadChecksTriggers(t *testing.T) {
@@ -78,7 +84,7 @@ func TestLoadChecksTriggers(t *testing.T) {
 		says     []string
 	}{
 		"sandbox":           {"sandbox: default", "sandbox: big", []string{at + `line 8: run.sandbox: there is no sandbox "big", only: default`}},
-		"source":            {"source: hook", "source: hok", []string{at + `line 1: source: there is no source "hok", only: clock, hook, schedule`}},
+		"source":            {"source: hook", "source: hok", []string{at + `line 1: source: there is no source "hok", only: clock, github, hook, schedule`}},
 		"no secret":         {"secret: ci\n", "", []string{at + `line 1: source: "hook" needs a secret, and the field secret is missing`}},
 		"useless secret":    {"source: hook", "source: clock", []string{at + `line 2: secret: the source "clock" has no sender, so it takes none`}},
 		"secret value":      {"secret: ci", "secret: Hunter2!", []string{at + "line 2: secret: must be the name of a secret, of a-z 0-9 - _, not its value"}},
@@ -157,6 +163,27 @@ func TestLoadChecksSchedules(t *testing.T) {
 			_, err := loadTrigger(t, strings.Replace(validScheduled, c.old, c.new, 1))
 			g.Expect(err).To(MatchError(ContainSubstring(c.says)))
 			g.Expect(strings.Count(err.Error(), "\n")).To(BeZero(), "%s", err)
+		})
+	}
+}
+
+func TestLoadChecksMentions(t *testing.T) {
+	g := NewWithT(t)
+	c, err := loadTrigger(t, validMention)
+	g.Expect(err).NotTo(HaveOccurred())
+	got, _ := c.Trigger("ci")
+	g.Expect(got.Mention).To(Equal("my-terrarium"))
+	const at = "triggers/ci.yaml: "
+	for name, c := range map[string]struct{ old, new, says string }{
+		"no mention":   {"github: { mention: my-terrarium }\n", "", at + `line 1: source: "github" needs the field github, which is missing`},
+		"other source": {"source: github", "source: hook", at + `line 3: github: only the source "github" has one`},
+		"empty":        {"{ mention: my-terrarium }", "{}", at + "line 3: github.mention: is required"},
+		"with the @":   {"my-terrarium", `"@my-terrarium"`, at + "line 3: github.mention: must be the name in a mention, like my-terrarium, without the @"},
+		"repository":   {"repo: octo/hello, ", "", at + `line 1: source: "github" needs the field run.repo, which is missing`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadTrigger(t, strings.Replace(validMention, c.old, c.new, 1))
+			NewWithT(t).Expect(err).To(MatchError(ContainSubstring(c.says)))
 		})
 	}
 }

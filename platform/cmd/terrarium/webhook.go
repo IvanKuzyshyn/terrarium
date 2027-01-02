@@ -18,6 +18,7 @@ import (
 	"terrarium/internal/orchestration"
 	"terrarium/internal/store"
 	"terrarium/internal/trigger"
+	"terrarium/internal/trigger/github"
 	"terrarium/internal/trigger/listener"
 	"terrarium/internal/trigger/webhook"
 )
@@ -31,8 +32,15 @@ func runWebhook(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var st *store.Store
 	receiver := &trigger.Receiver{
-		Catalog: cat, Sources: map[string]trigger.Source{"webhook": webhook.Source{}}, Repos: cfg.GitHubRepos, Log: slog.Default(),
+		Catalog: cat, Repos: cfg.GitHubRepos, Log: slog.Default(),
+		Sources: map[string]trigger.Source{
+			"webhook": webhook.Source{},
+			catalog.GitHubSource: github.Source{CanWrite: func(ctx context.Context, repo, login string, id int64) (bool, error) {
+				return st.CanWrite(ctx, repo, login, id)
+			}},
+		},
 	}
 	if len(receiver.Triggers()) == 0 {
 		slog.Info("no trigger uses webhooks, so there is nothing to listen for")
@@ -47,7 +55,7 @@ func runWebhook(ctx context.Context) error {
 	for _, problem := range receiver.Problems() {
 		slog.Warn(problem)
 	}
-	st, err := store.Open(ctx, cfg.DatabaseURL)
+	st, err = store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}

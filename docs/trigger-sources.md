@@ -3,8 +3,8 @@
 A trigger starts a run when something happens outside Terrarium. Its file names a **source**, which is where events come
 from, a filter and the run to start ([format](operations.md#triggers)). This guide is for developers who add a source in Go.
 
-The sources are [`webhook`](operations.md#webhooks) and [`schedule`](operations.md#schedules), in `platform/internal/trigger`. GitHub
-([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)) is planned. The source below is an example that no deployment has.
+The sources are [`webhook`](operations.md#webhooks), [`github`](github-app.md) and [`schedule`](operations.md#schedules), in
+`platform/internal/trigger`. The source below is an example that no deployment has.
 
 ## What happens to an event
 
@@ -15,10 +15,11 @@ The sources are [`webhook`](operations.md#webhooks) and [`schedule`](operations.
 | Refuse too many requests for one trigger | `Receiver.Admit`, set by the listener | Not in the delivery log |
 | Turn it into an event | `Source.Event` | A `Refusal` is logged as `refused`. After any other error the sender should try again |
 | Check the event's id and size (256 KB), the filter, and that the repository is allowed | `Receiver.Deliver` | Logged as `refused` or `filtered` |
+| Ask `Event.Check`, if the source has set it | `Receiver.Deliver` | As for `Source.Event` |
 | Create the run, unless the event already has one or the daily cap is reached | `Receiver.Deliver` | Logged as `duplicate` or `over_cap` |
 
-All of it is in `platform/internal/trigger`. A source does only the second and third step. It cannot change what the
-run is: that is in the trigger file.
+All of it is in `platform/internal/trigger`. A source does only the second and third step, and can set a check. It cannot change what the
+run is: that is in the trigger file. It can only add a task to the prompt, see [below](#events-with-a-task).
 
 ## The code
 
@@ -61,6 +62,19 @@ Rules for a source:
   another event of that trigger. Take it from what the signature covers, if you can.
 - **Everyone who can log in sees ids and refusals**, so they must not contain secrets or text from the request.
 - **Pass on what the sender sent.** `Deliver` encodes it again, so the filter and the agent see the same.
+
+## Events with a task
+
+The prompt tells the agent to follow nothing in the event. Where the sender is a person who may give tasks, as in a mention on GitHub, an
+event can have two more fields:
+
+- **`Task`** is added to the prompt, so the agent does what it says. Put only that person's own words into it, with a sentence on who
+  this is and that the rest of the event is still data. Never use texts of others, such as the title of an issue.
+- **`Check`** finds out whether this person may do so, now. It comes last because it is slow. Everything that goes wrong in it must be
+  an error, never a yes.
+
+Every other source leaves both out. `ReplyTo` has the gateway post the result on GitHub. How the source `github` asks GitHub without having a
+credential for it is in the [gateway's contract](contracts/gateway.md#mentions-no-route).
 
 ## Connecting it
 

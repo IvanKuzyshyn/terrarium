@@ -62,7 +62,9 @@ type Gateway struct {
 	AnthropicKeyFile string
 	OpenAIKeyFile    string
 	GitHubTokenFile  string
-	// GitHubRepos are the only repositories the GitHub token is used for, whatever a run's spec says.
+	// GitHubApp is used instead of the GitHub token for the repositories it is installed on. Optional.
+	GitHubApp *GitHubApp
+	// GitHubRepos are the only repositories the GitHub credentials are used for, whatever a run's spec says.
 	GitHubRepos run.Repos
 
 	AnthropicBaseURL string
@@ -77,12 +79,15 @@ type Gateway struct {
 	initOnce      sync.Once
 	providers     map[string]*provider // by harness
 	github        *fileToken
+	app           *githubApp
 	githubBase    *url.URL
 	githubAPIBase *url.URL
 	proxy         *httputil.ReverseProxy
 	githubProxy   *httputil.ReverseProxy
 	// running holds a semaphore per run id. Entries stay until the gateway restarts; they are tiny.
 	running sync.Map
+	// configs holds the config of each repository's newest commit, by repository.
+	configs sync.Map
 }
 
 type route struct {
@@ -139,6 +144,9 @@ func (g *Gateway) init() {
 		g.githubBase = mustParseURL(g.GitHubBaseURL)
 		g.githubAPIBase = mustParseURL(g.GitHubAPIBaseURL)
 		g.github = &fileToken{path: g.GitHubTokenFile}
+		if g.GitHubApp != nil {
+			g.app = &githubApp{g: g, GitHubApp: *g.GitHubApp, tokens: map[string]*appToken{}}
+		}
 		g.proxy = &httputil.ReverseProxy{
 			Rewrite:        g.rewrite,
 			Transport:      credentialTransport{g},

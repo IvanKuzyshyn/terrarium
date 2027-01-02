@@ -46,6 +46,7 @@ jobs:
       TERRARIUM_ANTHROPIC_API_KEY: ""
       TERRARIUM_OPENAI_API_KEY: ""
       TERRARIUM_GITHUB_TOKEN: ""
+      TERRARIUM_GITHUB_APP_PRIVATE_KEY: ""
       TERRARIUM_GITHUB_REPOS: octocat/Hello-World
     steps:
       - uses: actions/checkout@v7

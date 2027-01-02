@@ -30,6 +30,21 @@
       ],
       "additionalProperties": false
     },
+    "github": {
+      "type": "object",
+      "properties": {
+        "mention": {
+          "type": "string",
+          "description": "Name of the GitHub App as in its mentions, without the @. Comments that begin with it start runs.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"
+        }
+      },
+      "description": "Which comments start runs. Only for the source github, which requires it.",
+      "required": [
+        "mention"
+      ],
+      "additionalProperties": false
+    },
     "secret": {
       "type": "string",
       "description": "Name of the secret with which senders prove who they are. Never the secret itself. Required for sources with senders.",

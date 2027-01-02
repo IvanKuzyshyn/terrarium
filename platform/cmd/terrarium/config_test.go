@@ -40,7 +40,7 @@ func TestConfigCheck(t *testing.T) {
 	g.Expect(os.WriteFile(filepath.Join(own, "triggers", "ci.yaml"),
 		[]byte("source: example\nsecret: ci\nrun: { sandbox: default, harness: codex, prompt: x }"), 0o600)).To(Succeed())
 	_, err = check()
-	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: line 1: source: there is no source "example", only: schedule, webhook`)))
+	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: line 1: source: there is no source "example", only: github, schedule, webhook`)))
 }
 
 func TestConfigTriggerSecrets(t *testing.T) {

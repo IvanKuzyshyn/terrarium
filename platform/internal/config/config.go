@@ -51,6 +51,10 @@ type Gateway struct {
 	// File holding the GitHub token pushes and PRs are made with. Optional: without it public repos
 	// still clone, but pushes and PRs are refused.
 	GitHubTokenFile string `env:"TERRARIUM_GITHUB_TOKEN_FILE" envDefault:"/run/secrets/github_token"`
+	// A GitHub App that is used instead of the token where it is installed, and without which mentions start no runs.
+	// Optional: its client ID, and the file with its private key.
+	GitHubAppClientID string `env:"TERRARIUM_GITHUB_APP_CLIENT_ID"`
+	GitHubAppKeyFile  string `env:"TERRARIUM_GITHUB_APP_PRIVATE_KEY_FILE" envDefault:"/run/secrets/github_app_private_key"`
 	// Same list as the server's. Here it also stops runs that were created before it changed.
 	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
 	// List prices for the cost estimate.
