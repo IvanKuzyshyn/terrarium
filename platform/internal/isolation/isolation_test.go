@@ -165,7 +165,7 @@ func unreachable(t *testing.T) []string {
 	for _, a := range addrs {
 		out = append(out, fmt.Sprintf("tcp %s:%d", a, hostPort), fmt.Sprintf("udp %s:%d", a, hostPort), fmt.Sprintf("tcp %s:%d", a, publishedPort))
 	}
-	for _, s := range []string{"postgres:5432", "server:8080", "temporal:7233", "storage:7070", allowedHost + ":443"} {
+	for _, s := range []string{"postgres:5432", "server:8080", "temporal:7233", "storage:7070", "isolation-webhook:8080", allowedHost + ":443"} {
 		addr, err := net.ResolveTCPAddr("tcp4", s)
 		g.Expect(err).NotTo(HaveOccurred())
 		out = append(out, "tcp "+addr.String())

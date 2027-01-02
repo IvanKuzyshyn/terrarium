@@ -81,7 +81,8 @@ first: it starts the existing VM.
 - **Add users, or change limits:** [Users](docs/operations.md#users) and [Limits](docs/operations.md#limits).
 - **Define your own sandboxes**, with setup commands, limits and allowed hosts: [Sandboxes and network
   policies](docs/operations.md#sandboxes-and-network-policies).
-- **Start runs from events:** the format for [triggers](docs/operations.md#triggers) is there, the first sources are not yet.
+- **Start runs from events**, such as a failed CI job: [Triggers](docs/operations.md#triggers) and
+  [webhooks](docs/operations.md#webhooks).
 - **Use it from Claude Code, Codex or another MCP client:** [Client setup](docs/contracts/mcp.md#client-setup).
 - **API docs to try out in the browser:** http://127.0.0.1:8080/docs, or **API** in the web UI.
 
@@ -124,6 +125,8 @@ flowchart LR
     E[Engineer: web UI, curl or MCP client] --> API[server: HTTP API and MCP]
     API --> PG[(Postgres)]
     API -->|start, cancel| T[Temporal] --> PG
+    X[CI and other senders] -->|signature or token| WH[webhook listener] --> PG
+    WH -->|start| T
     API -->|snapshot downloads| S3
     WK[worker: run workflows] --> T
     WK -->|events, outcome| PG

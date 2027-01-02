@@ -46,8 +46,17 @@ key() {
 TERRARIUM_ANTHROPIC_API_KEY="$(key anthropic-api-key)"
 TERRARIUM_OPENAI_API_KEY="$(key openai-api-key)"
 TERRARIUM_GITHUB_TOKEN="$(key github-token)"
-export TERRARIUM_ANTHROPIC_API_KEY TERRARIUM_OPENAI_API_KEY TERRARIUM_GITHUB_TOKEN
+TERRARIUM_TRIGGER_SECRETS="$(aws ssm get-parameters-by-path --with-decryption --output json --path /terrarium/trigger-secrets |
+  jq -r '.Parameters[] | (.Name | ltrimstr("/terrarium/trigger-secrets/")) + "=" + .Value')"
+export TERRARIUM_ANTHROPIC_API_KEY TERRARIUM_OPENAI_API_KEY TERRARIUM_GITHUB_TOKEN TERRARIUM_TRIGGER_SECRETS
 
 mise run up
+compose=(docker compose -f deploy/compose.yaml -f "$TERRARIUM_COMPOSE_OVERRIDE")
+# `mise run up` has started the listener only if a trigger needs it.
+if [ -n "$TERRARIUM_WEBHOOK_HOST" ] && [ -n "$("${compose[@]}" ps --quiet webhook)" ]; then
+  "${compose[@]}" up -d --no-deps webhook-https
+else
+  "${compose[@]}" rm -fs webhook-https
+fi
 # Each start can leave the images of an earlier build behind, and a full disk stops Postgres.
 docker image prune --force

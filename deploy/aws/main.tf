@@ -63,6 +63,17 @@ variable "idle_minutes" {
   }
 }
 
+variable "webhook_host" {
+  description = "Host name of yours at which senders reach the triggers' webhooks. Opens port 443 to the internet. Empty: nothing can connect to the instance."
+  type        = string
+  default     = ""
+  validation {
+    # It also ends up in the instance's shell and in Caddy's configuration.
+    condition     = var.webhook_host == "" || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]$", var.webhook_host))
+    error_message = "Use a full host name in lower case, such as hooks.example.com, without https:// and port."
+  }
+}
+
 variable "alert_email" {
   description = "AWS sends the budget alerts here."
   type        = string
@@ -76,6 +87,11 @@ variable "deletion_protection" {
 
 output "instance_id" {
   value = aws_instance.terrarium.id
+}
+
+output "webhook_address" {
+  description = "What the DNS record (type A) of webhook_host must point to."
+  value       = one(aws_eip.webhook[*].public_ip)
 }
 
 output "region" {

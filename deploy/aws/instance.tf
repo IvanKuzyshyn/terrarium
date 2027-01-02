@@ -67,6 +67,7 @@ resource "aws_ssm_parameter" "settings" {
     TERRARIUM_DATA_VOLUME       = aws_ebs_volume.data.id
     TERRARIUM_BACKUP_BUCKET     = aws_s3_bucket.backups.bucket
     TERRARIUM_IDLE_MINUTES      = var.idle_minutes
+    TERRARIUM_WEBHOOK_HOST      = var.webhook_host
     TERRARIUM_COMPOSE_OVERRIDE  = "deploy/aws/instance/compose.yaml"
   }) : "${name}='${value}'"])
 }

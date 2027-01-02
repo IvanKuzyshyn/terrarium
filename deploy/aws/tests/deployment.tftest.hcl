@@ -36,8 +36,12 @@ variables {
 
 run "deploy" {
   assert {
-    condition     = length(aws_security_group.terrarium.ingress) == 0
-    error_message = "Nothing may connect to the instance."
+    condition = (
+      length(aws_security_group.terrarium.ingress) == 0 &&
+      length(aws_eip.webhook) == 0 &&
+      strcontains(aws_ssm_parameter.settings.value, "TERRARIUM_WEBHOOK_HOST=''\n")
+    )
+    error_message = "Nothing may connect to the instance, unless webhook_host is set."
   }
   assert {
     condition     = toset([for rule in aws_security_group.terrarium.egress : "${rule.protocol} ${rule.from_port}-${rule.to_port}"]) == toset(["tcp 443-443", "tcp 80-80"])
@@ -144,7 +148,7 @@ run "deploy" {
       },
       {
         Effect   = "Allow"
-        Action   = ["ssm:GetParameter", "ssm:GetParameters"]
+        Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
         Resource = "arn:aws:ssm:eu-north-1:123456789012:parameter/terrarium/*"
       },
       {
@@ -282,4 +286,43 @@ run "refuses_to_stop_before_a_missed_backup" {
     idle_minutes = 19
   }
   expect_failures = [var.idle_minutes]
+}
+
+run "webhooks_open_one_port" {
+  variables {
+    webhook_host = "hooks.example.com"
+  }
+  assert {
+    condition = [for rule in aws_security_group.terrarium.ingress : "${rule.protocol} ${rule.from_port}-${rule.to_port} ${join(",", rule.cidr_blocks)}"] == [
+      "tcp 443-443 0.0.0.0/0",
+    ]
+    error_message = "Only HTTPS may come in."
+  }
+  assert {
+    condition     = one(aws_eip.webhook).instance == aws_instance.terrarium.id && output.webhook_address == one(aws_eip.webhook).public_ip
+    error_message = "The DNS record needs an address that stays."
+  }
+  assert {
+    condition     = strcontains(aws_ssm_parameter.settings.value, "TERRARIUM_WEBHOOK_HOST='hooks.example.com'")
+    error_message = "The instance must learn for which name to get a certificate."
+  }
+  assert {
+    condition     = aws_instance.terrarium.id == run.idle_period_can_be_changed.instance_id
+    error_message = "Switching webhooks on must keep the instance."
+  }
+}
+
+run "webhooks_can_be_switched_off_again" {
+  assert {
+    condition     = length(aws_security_group.terrarium.ingress) == 0 && length(aws_eip.webhook) == 0
+    error_message = "The port must be closed again."
+  }
+}
+
+run "refuses_a_url_as_webhook_host" {
+  command = plan
+  variables {
+    webhook_host = "https://hooks.example.com"
+  }
+  expect_failures = [var.webhook_host]
 }
