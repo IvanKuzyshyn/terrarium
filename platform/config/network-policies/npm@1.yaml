@@ -1,0 +1,5 @@
+# yaml-language-server: $schema=../../../docs/schemas/network-policy.json
+# A published version never changes: for other hosts, add a new one.
+# Also allows publishing, with a token that the agent has.
+allow:
+  - registry.npmjs.org # metadata and packages

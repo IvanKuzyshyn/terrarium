@@ -40,5 +40,59 @@ func TestConfigCheck(t *testing.T) {
 	g.Expect(os.WriteFile(filepath.Join(own, "triggers", "ci.yaml"),
 		[]byte("source: example\nsecret: ci\nrun: { sandbox: default, harness: codex, prompt: x }"), 0o600)).To(Succeed())
 	_, err = check()
-	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: source: there is no source "example": this version has none`)))
+	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: line 1: source: there is no source "example": this version has none`)))
+}
+
+func TestConfigCheckAnswersForAHost(t *testing.T) {
+	g := NewWithT(t)
+	own := t.TempDir()
+	path := filepath.Join(own, "network-policies", "package-registries.yaml")
+	g.Expect(os.Mkdir(filepath.Dir(path), 0o700)).To(Succeed())
+	g.Expect(os.WriteFile(path, []byte("extends: [npm@1, python@1]\nallow: [docs.example]\ndeny:\n  - pypi.org\n"), 0o600)).To(Succeed())
+	check := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := rootCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(append([]string{"config", "check", "../../config", own}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"--host", "docs.example"}, "Yes: sandbox default can reach docs.example on port 443.\n" +
+			"Network policy: package-registries\n" +
+			"Decided by: " + path + ": line 2: allow[0]\n"},
+		{[]string{"--host", "pypi.org"}, "No: sandbox default cannot reach pypi.org.\n" +
+			"Network policy: package-registries\n" +
+			"Decided by: " + path + ": line 4: deny[0]\n" +
+			"Without effect: ../../config/network-policies/python@1.yaml: line 5: allow[0]\n"},
+		{[]string{"--host", "x.example"}, "No: sandbox default cannot reach x.example.\n" +
+			"Network policy: package-registries\n" +
+			"Decided by: no rule names this host, and only allowed hosts can be reached\n"},
+		{[]string{"--host", "x.example", "--sandbox", "explore"}, "No: sandbox explore cannot reach x.example.\n" +
+			"Network policy: none in ../../config/sandboxes/explore.yaml\n" +
+			"Decided by: without a network policy no host can be reached\n"},
+	} {
+		out, err := check(c.args...)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out).To(HavePrefix(c.says))
+	}
+	out, err := check("--host", "pypi.org", "--sandbox", "browser")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out).To(And(HavePrefix("Yes: "), ContainSubstring("\nNote: Allowing it also opens some other sites")))
+	out, err = check("--host", "github.com")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(out).To(And(HavePrefix("No: "), ContainSubstring("\nNote: git and pull requests do not use it")))
+
+	for message, args := range map[string][]string{
+		"is not a full host name":  {"--host", "https://pypi.org/simple"},
+		`unknown sandbox "nope"`:   {"--host", "pypi.org", "--sandbox", "nope"},
+		"--sandbox needs a --host": {"--sandbox", "explore"},
+	} {
+		_, err := check(args...)
+		g.Expect(err).To(MatchError(ContainSubstring(message)))
+	}
 }

@@ -53,6 +53,12 @@ export interface Spending {
 // What the viewer may do with a run, as the API decides, if its status allows it.
 export type Action = "cancel" | "follow_up" | "download_snapshot";
 
+// What the run's sandbox can reach, fixed at creation. Without a policy it has none, or is from before that was recorded.
+export interface Network {
+  policy?: string;
+  allowed_hosts: string[];
+}
+
 export interface Run {
   id: string;
   owner: string; // a user, or trigger:<name>
@@ -70,6 +76,7 @@ export interface Run {
   cost_usd: number;
   cost_complete: boolean;
   runtime?: string;
+  network?: Network; // missing in lists
   snapshot?: Snapshot;
   follow_up?: FollowUp;
   follow_ups?: string[]; // missing in lists
@@ -137,6 +144,7 @@ export interface EgressPayload {
   method?: string;
   path?: string;
   reason?: string;
+  server_name?: string; // the host that TLS named instead
   rules?: string[]; // injection guard
   excerpt?: string;
   refs?: string[]; // git push

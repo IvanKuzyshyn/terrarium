@@ -1,20 +1,37 @@
 {
   "type": "object",
   "properties": {
+    "extends": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "description": "Names of the network policies whose rules are added to this one."
+    },
     "allow": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 253,
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "not": {
+          "pattern": "(^|\\.)github\\.com$"
+        }
+      },
+      "description": "Host names that can be reached on port 443. They are compared exactly: a name does not include its subdomains."
+    },
+    "deny": {
       "type": "array",
       "items": {
         "type": "string",
         "maxLength": 253,
         "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
       },
-      "description": "Host names that can be reached on port 443. They are compared exactly: a name does not include its subdomains."
+      "description": "Host names that cannot be reached, even if a policy that this one extends, or that extends this one, allows them. They are compared exactly too."
     }
   },
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Terrarium network policy",
-  "required": [
-    "allow"
-  ],
   "additionalProperties": false
 }

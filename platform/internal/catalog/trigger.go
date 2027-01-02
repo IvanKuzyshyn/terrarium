@@ -226,11 +226,11 @@ func checkTriggers(triggers map[string]file[triggerFile], sandboxes map[string]f
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(triggers)) {
 		t := triggers[name]
-		bad := func(format string, args ...any) {
-			errs = append(errs, fmt.Errorf("%s: %s", t.path, fmt.Sprintf(format, args...)))
+		bad := func(field, format string, args ...any) {
+			errs = append(errs, fmt.Errorf("%s: line %d: %s: %s", t.path, t.lines[field], field, fmt.Sprintf(format, args...)))
 		}
 		if s := string(t.value.Run.Sandbox); s != "" && sandboxes[s].path == "" {
-			bad("run.sandbox: there is no sandbox %q, only: %s", s, strings.Join(slices.Sorted(maps.Keys(sandboxes)), ", "))
+			bad("run.sandbox", "there is no sandbox %q, only: %s", s, strings.Join(slices.Sorted(maps.Keys(sandboxes)), ", "))
 		}
 		name := string(t.value.Source)
 		if name == "" { // already reported
@@ -239,13 +239,13 @@ func checkTriggers(triggers map[string]file[triggerFile], sandboxes map[string]f
 		source, ok := sources[name]
 		switch {
 		case !ok && len(sources) == 0:
-			bad("source: there is no source %q: this version has none", name)
+			bad("source", "there is no source %q: this version has none", name)
 		case !ok:
-			bad("source: there is no source %q, only: %s", name, strings.Join(slices.Sorted(maps.Keys(sources)), ", "))
+			bad("source", "there is no source %q, only: %s", name, strings.Join(slices.Sorted(maps.Keys(sources)), ", "))
 		case source.NeedsSecret && t.value.Secret == "":
-			bad("secret: is required for the source %q", name)
+			bad("source", "%q needs a secret, and the field secret is missing", name)
 		case !source.NeedsSecret && t.value.Secret != "":
-			bad("secret: the source %q has no sender, so it takes none", name)
+			bad("secret", "the source %q has no sender, so it takes none", name)
 		}
 	}
 	return errors.Join(errs...)

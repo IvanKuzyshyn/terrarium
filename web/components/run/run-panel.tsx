@@ -10,7 +10,7 @@ import { RelTime } from "@/components/rel-time";
 import { RunStatusDot } from "@/components/status-dot";
 import { githubWork, harnessEvent, lastMessage, repeatedResults } from "@/lib/events";
 import { formatBytes, formatTokens, shortId } from "@/lib/format";
-import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Run, type RunEvent, type RunStatus } from "@/lib/types";
+import { hasEnded, isCancelling, isUnsafeRuntime, type EgressPayload, type EventKind, type Network, type Run, type RunEvent, type RunStatus } from "@/lib/types";
 import { EventItem, egressReason } from "./event-item";
 import { CloseButton } from "./close-button";
 import { FollowUpForm, inheritedText, Lineage, RunLink, RunLinks } from "./follow-up";
@@ -131,7 +131,7 @@ export function RunPanel({ run, onClose }: { run: Run; onClose: () => void }) {
       >
         {tab === "timeline" && <Timeline run={run} events={events} />}
         {tab === "result" && <Result run={run} events={events} complete={conn === "ended"} />}
-        {tab === "network" && <NetworkPanel egress={egress} />}
+        {tab === "network" && <NetworkPanel network={run.network} egress={egress} />}
         {tab === "details" && <Details run={run} />}
       </div>
       <FollowUpForm run={run} />
@@ -431,13 +431,14 @@ function GitHubSection({ repo, events }: { repo: string; events: RunEvent[] }) {
   );
 }
 
-function NetworkPanel({ egress }: { egress: RunEvent[] }) {
+function NetworkPanel({ network, egress }: { network?: Network; egress: RunEvent[] }) {
   const by = (decision: EgressPayload["decision"]) => egress.filter((e) => e.payload.decision === decision);
   const denied = by("denied");
   const flagged = by("flagged");
   const allowed = by("allowed");
   return (
     <div className="flex flex-col gap-3">
+      {network && <NetworkPolicy network={network} />}
       <section className="rounded-lg border border-line bg-panel">
         <h3 className="flex items-center gap-2 border-b border-line px-3 py-2 text-sm font-medium">
           Blocked <Count n={denied.length} alert={denied.length > 0} />
@@ -468,6 +469,27 @@ function NetworkPanel({ egress }: { egress: RunEvent[] }) {
   );
 }
 
+function NetworkPolicy({ network: { policy, allowed_hosts } }: { network: Network }) {
+  return (
+    <section className="rounded-lg border border-line bg-panel">
+      <h3 className="flex flex-wrap items-center gap-x-2 border-b border-line px-3 py-2 text-sm font-medium">
+        Network policy {policy && <span className="min-w-0 font-mono text-xs break-all text-muted">{policy}</span>}
+      </h3>
+      {allowed_hosts.length > 0 && (
+        <ul className="border-b border-line/60 px-3 py-1.5 font-mono text-xs leading-5 break-all">
+          {allowed_hosts.map((h) => (
+            <li key={h}>{h}</li>
+          ))}
+        </ul>
+      )}
+      <p className="px-3 py-2 text-xs text-muted">
+        {allowed_hosts.length > 0 ? "Only these hosts can be reached, on port 443," : "No host can be reached,"} besides the model API and the
+        run&apos;s repository. Fixed when the run was created.
+      </p>
+    </section>
+  );
+}
+
 const VIA = { connect: "", inference: "model API", github: "GitHub" };
 
 function EgressList({ events, tone }: { events: RunEvent[]; tone: string }) {
@@ -484,6 +506,7 @@ function EgressList({ events, tone }: { events: RunEvent[]; tone: string }) {
             {p.reason && (
               <div className="text-muted/80">
                 {egressReason(p.reason)}
+                {p.server_name && `: ${p.server_name}`}
                 {p.rules && ` (${p.rules.join(", ")})`}
               </div>
             )}

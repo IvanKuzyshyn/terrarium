@@ -70,9 +70,9 @@ var elsewhere = map[string]string{
 	"runtime": "the runtime is the same for all sandboxes and is set with TERRARIUM_SANDBOX_RUNTIME",
 }
 
-// decodeFile fills the struct that into points to. It returns everything that is wrong, each with its line
-// and field.
-func decodeFile(data []byte, into any) []error {
+// decodeFile fills the struct that into points to, and lines with the line of each field. It returns
+// everything that is wrong, each with its line and field.
+func decodeFile(data []byte, into any, lines map[string]int) []error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
@@ -84,11 +84,12 @@ func decodeFile(data []byte, into any) []error {
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return []error{errors.New("expected exactly one YAML document")}
 	}
-	return decode(doc.Content[0], reflect.ValueOf(into).Elem(), "")
+	return decode(doc.Content[0], reflect.ValueOf(into).Elem(), "", lines)
 }
 
 // decode is stricter than yaml.v3, whose errors also do not name the field.
-func decode(n *yaml.Node, v reflect.Value, field string) []error {
+func decode(n *yaml.Node, v reflect.Value, field string, lines map[string]int) []error {
+	lines[field] = n.Line
 	if n.Kind == yaml.AliasNode {
 		n = n.Alias
 	}
@@ -133,7 +134,7 @@ func decode(n *yaml.Node, v reflect.Value, field string) []error {
 			case !ok:
 				errs = append(errs, bad(key, path, "unknown key, expected one of: "+strings.Join(keys, ", "))...)
 			default:
-				errs = append(errs, decode(n.Content[i+1], known, path)...)
+				errs = append(errs, decode(n.Content[i+1], known, path, lines)...)
 			}
 			seen[key.Value] = true
 		}
@@ -149,7 +150,7 @@ func decode(n *yaml.Node, v reflect.Value, field string) []error {
 		}
 		v.Set(reflect.MakeSlice(v.Type(), len(n.Content), len(n.Content)))
 		for i, item := range n.Content {
-			errs = append(errs, decode(item, v.Index(i), fmt.Sprintf("%s[%d]", field, i))...)
+			errs = append(errs, decode(item, v.Index(i), fmt.Sprintf("%s[%d]", field, i), lines)...)
 		}
 		return errs
 	case reflect.String:

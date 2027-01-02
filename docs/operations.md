@@ -185,7 +185,8 @@ and `~/.terrarium/config/network-policies/npm-and-docs.yaml`:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/network-policy.json
-allow: [registry.npmjs.org, docs.npmjs.com]
+extends: [npm@1]
+allow: [docs.npmjs.com]
 ```
 
 Then check them, and restart to use them:
@@ -199,7 +200,8 @@ mise run up
 running stack.
 
 - **Same name as a shipped file:** yours replaces it as a whole. Later changes to the shipped one do not reach you, and a
-  replaced policy also applies to the shipped sandboxes that use it. `config-check` lists which files are in force.
+  replaced policy also applies to the shipped sandboxes that use it and to policies that extend it. `config-check` lists which
+  files are in force. [Versioned policies](#network-policies) cannot be replaced.
 - **Runs keep the settings they were created with**, queued ones too. A follow-up is a new run: it uses the files as they are
   then, and is refused if the sandbox is gone.
 - **Another directory**, such as a git repository of yours: set `TERRARIUM_CUSTOM_CONFIG_DIR` to its absolute path.
@@ -224,9 +226,60 @@ All fields are required, except where it says optional. Unknown keys are errors.
 The runtime is not among them: `TERRARIUM_SANDBOX_RUNTIME` sets it for the whole deployment, so that no single file can weaken the
 isolation.
 
-A network policy has one field, `allow`: host names that can be reached on port 443. Write them in full and in lower case,
-without port, scheme, wildcard or IP address. A name does not include its subdomains. Leave out `github.com`: git and pull
-requests go through the gateway, which allows only the run's repository.
+### Network policies
+
+A sandbox without a network policy reaches no host. With one, it reaches the hosts that the policy allows, on port 443. All three
+fields are optional:
+
+| Network policy | |
+|---|---|
+| `extends` | Names of other policies. All their rules apply too, and those of the policies that they extend |
+| `allow` | Hosts that can be reached |
+| `deny` | Hosts that cannot be reached. `deny` always wins, wherever it is: in this policy, in one that it extends or in one that extends it |
+
+Write host names in full and in lower case, without port, scheme, wildcard or IP address. A name does not include its
+subdomains, in `deny` too. An unknown name in `extends` and a policy that ends up extending itself are errors.
+
+This policy, for example, allows npm and PyPI, and no policy that extends it can allow `example.com`:
+
+```yaml
+extends: [npm@1, python@1]
+deny: [example.com]
+```
+
+**Shipped policies.** Those with a version in their name never change their hosts. If a registry needs other hosts one day, there
+will be a new version, and you choose when to use it. Names with `@` are kept for them: a file of yours with such a name is an error.
+`package-registries` and `browser` have no version and can change with an upgrade.
+
+| Policy | Hosts | For | Also allows |
+|---|---|---|---|
+| `npm@1` | `registry.npmjs.org` | `npm install`, `npm audit` | Publishing packages, with any npm token that gets into the sandbox |
+| `python@1` | `pypi.org`, `files.pythonhosted.org` | `pip install` | Some other sites on the same CDN, GitHub Pages among them. Not publishing, which needs `upload.pypi.org` |
+| `go@1` | `proxy.golang.org`, `sum.golang.org` | `go mod download`, with the checksum database | **Other Google services, Cloud Storage among them, where anyone can store data.** And the mirror contacts the server of any module path it is asked for |
+
+The last column is about programs that set out to do this, such as an agent that follows injected instructions. The gateway sees only
+the host's name, not the request. See [Allowed hosts on shared CDNs](threat-model.md#allowed-hosts-on-shared-cdns). That is why no shipped
+sandbox uses `go@1`.
+
+**Limits of `go@1`.** The mirror redirects to `storage.googleapis.com` for modules of more than about 10 MB and for Go toolchains. The
+policy does not allow that host, and no setting avoids it with this mirror, so these downloads fail with `Forbidden`. Commit large
+modules with `go mod vendor` or put them into your image, which needs Go anyway. The image's Go must be at least as new as
+`go.mod` asks; with `GOTOOLCHAIN=local` the error says so. `/tmp` allows no programs, so `go run` and `go test` need `GOTMPDIR` set to
+a directory in `/home/agent`.
+
+**GitHub.** `github.com` and its subdomains in `allow` are an error. git and pull requests work without them, through the gateway, which
+allows only the run's repository. With the host allowed, an agent could use any repository that it has credentials for, also those
+of an attacker in an injected instruction, and send data there. `raw.githubusercontent.com` and the other hosts of `githubusercontent.com` can be allowed: they
+only serve files, but those of any repository.
+
+**Can a sandbox reach a host?** This answers it, with the file and line that decide and what else the host allows:
+
+```bash
+mise run config-check --sandbox browser --host pypi.org
+```
+
+Without `--sandbox` it is about `default`. Each run shows the policy it was created with and all blocked attempts in the web UI, under
+**Network**.
 
 ### Setup commands
 
@@ -327,6 +380,11 @@ Temporal keeps its state in two databases, `temporal` and `temporal_visibility`,
 Postgres server. `mise run up` creates and upgrades them, also on an existing volume. To put them on
 another server, set `TERRARIUM_TEMPORAL_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD`; the user must be
 allowed to create databases.
+
+## Upgrading from a version without `extends`
+
+Your sandboxes and network policies work as before, with one exception: a policy that allows `github.com` or one of its subdomains is now
+an error, and `mise run up` stops until you [remove it](#network-policies). Runs that exist already keep what they were created with.
 
 ## Upgrading from a version with presets
 

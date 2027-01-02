@@ -68,10 +68,10 @@ func TestLoadChecksTriggers(t *testing.T) {
 		old, new string
 		says     []string
 	}{
-		"sandbox":           {"sandbox: default", "sandbox: big", []string{at + `run.sandbox: there is no sandbox "big", only: default`}},
-		"source":            {"source: hook", "source: hok", []string{at + `source: there is no source "hok", only: clock, hook`}},
-		"no secret":         {"secret: ci\n", "", []string{at + `secret: is required for the source "hook"`}},
-		"useless secret":    {"source: hook", "source: clock", []string{at + `secret: the source "clock" has no sender, so it takes none`}},
+		"sandbox":           {"sandbox: default", "sandbox: big", []string{at + `line 8: run.sandbox: there is no sandbox "big", only: default`}},
+		"source":            {"source: hook", "source: hok", []string{at + `line 1: source: there is no source "hok", only: clock, hook`}},
+		"no secret":         {"secret: ci\n", "", []string{at + `line 1: source: "hook" needs a secret, and the field secret is missing`}},
+		"useless secret":    {"source: hook", "source: clock", []string{at + `line 2: secret: the source "clock" has no sender, so it takes none`}},
 		"secret value":      {"secret: ci", "secret: Hunter2!", []string{at + "line 2: secret: must be the name of a secret, of a-z 0-9 - _, not its value"}},
 		"operator":          {"not_in", "notin", []string{at + `line 6: filter.actor.login.notin: unknown operator, expected a value, a list of values or { not_in: [...] }`}},
 		"operators":         {"{ not_in: [dependabot, \"9\"] }", "{}", []string{at + "line 6: filter.actor.login: expected a value"}},

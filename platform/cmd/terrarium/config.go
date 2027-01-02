@@ -1,7 +1,10 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
@@ -11,12 +14,17 @@ import (
 
 func configCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "config", Short: "Check the configuration files"}
-	cmd.AddCommand(&cobra.Command{
+	var sandbox, host string
+	check := &cobra.Command{
 		Use:   "check [directory]...",
 		Short: "Check the files for sandboxes, network policies and triggers, without starting anything",
 		Long: "Checks all files and the references between them, and lists the files in force. A file replaces the one\n" +
-			"with the same name in an earlier directory. Default: TERRARIUM_CONFIG_DIRS.",
+			"with the same name in an earlier directory. Default: TERRARIUM_CONFIG_DIRS.\n\n" +
+			"With --host, says instead whether a sandbox can reach that host, and which rule decides.",
 		RunE: func(cmd *cobra.Command, dirs []string) error {
+			if host == "" && cmd.Flags().Changed("sandbox") {
+				return errors.New("--sandbox needs a --host")
+			}
 			if len(dirs) == 0 {
 				cfg, err := config.Load[config.Files]()
 				if err != nil {
@@ -28,12 +36,50 @@ func configCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("host") {
+				return explain(cmd.OutOrStdout(), c, sandbox, host)
+			}
 			for _, path := range c.Files() {
 				fmt.Fprintln(cmd.OutOrStdout(), path)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "All files are valid.")
 			return nil
 		},
-	})
+	}
+	check.Flags().StringVar(&host, "host", "", "answer whether the sandbox can reach this host")
+	check.Flags().StringVar(&sandbox, "sandbox", "default", "the sandbox that --host is about")
+	cmd.AddCommand(check)
 	return cmd
+}
+
+func explain(w io.Writer, c *catalog.Catalog, sandbox, host string) error {
+	a, err := c.Reach(sandbox, host)
+	if err != nil {
+		return err
+	}
+	if a.Allowed {
+		fmt.Fprintf(w, "Yes: sandbox %s can reach %s on port 443.\n", sandbox, host)
+	} else {
+		fmt.Fprintf(w, "No: sandbox %s cannot reach %s.\n", sandbox, host)
+	}
+	fmt.Fprintf(w, "Network policy: %s\n", cmp.Or(a.Policy, "none in "+a.SandboxFile))
+	switch {
+	case a.Policy == "":
+		fmt.Fprintln(w, "Decided by: without a network policy no host can be reached")
+	case len(a.Rules) == 0:
+		fmt.Fprintln(w, "Decided by: no rule names this host, and only allowed hosts can be reached")
+	}
+	for i, r := range a.Rules {
+		label := "Decided by"
+		if r.Deny != a.Rules[0].Deny {
+			label = "Without effect"
+		} else if i > 0 {
+			label = "Also"
+		}
+		fmt.Fprintf(w, "%s: %s: line %d: %s\n", label, r.File, r.Line, r.Field)
+	}
+	for _, note := range catalog.Notes(host) {
+		fmt.Fprintln(w, "Note:", note)
+	}
+	return nil
 }
