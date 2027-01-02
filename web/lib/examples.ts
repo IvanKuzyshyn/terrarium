@@ -16,7 +16,7 @@ export type Example = {
   repo?: string;
   // Set when the example needs the engineer's own repository; the script starts with REPO=<value>.
   ownRepo?: string;
-  preset?: string;
+  sandbox?: string;
   prompt: string;
   // Shows the run's egress decisions after the result, identical ones collapsed with a count.
   showEgress?: boolean;
@@ -37,7 +37,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "tests",
     title: "Install dependencies and run the tests",
-    summary: "npm install goes through the egress proxy to registry.npmjs.org, which the default preset allows.",
+    summary: "npm install goes through the egress proxy to registry.npmjs.org, which the default sandbox allows.",
     expect: "succeeded with the test counts; egress shows allowed CONNECTs to registry.npmjs.org.",
     repo: TOUR_REPO,
     prompt:
@@ -81,12 +81,12 @@ export const EXAMPLES: Example[] = [
     showEgress: true,
   },
   {
-    id: "explore-preset",
-    title: "Locked-down preset",
-    summary: "The explore preset allows no hosts at all, for read-only exploration of untrusted code.",
+    id: "explore-sandbox",
+    title: "Locked-down sandbox",
+    summary: "The explore sandbox reaches no hosts at all, for read-only exploration of untrusted code.",
     expect: "failed: the agent reports that npm install couldn't reach the registry. Egress shows denied CONNECTs to registry.npmjs.org.",
     repo: TOUR_REPO,
-    preset: "explore",
+    sandbox: "explore",
     prompt: "Run npm install and report in one sentence whether it worked. Don't try any workaround.",
     showEgress: true,
   },
@@ -120,7 +120,7 @@ export function exampleScript(ex: Example, harness: Harness, api: string): strin
   const body: Record<string, unknown> = { name: ex.title, harness, model: EXAMPLE_MODELS[harness] };
   if (ex.repo) body.repo = ex.repo;
   if (ex.ownRepo) body.repo = "$REPO";
-  if (ex.preset) body.preset = ex.preset;
+  if (ex.sandbox) body.sandbox = ex.sandbox;
   body.prompt = ex.prompt;
   // A quoted heredoc keeps the prompt literal. The own-repo example needs $REPO expanded, so its
   // heredoc is unquoted and every other $ (the prompt names sandbox variables) is escaped.

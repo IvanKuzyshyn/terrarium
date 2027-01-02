@@ -14,7 +14,7 @@ import (
 type Server struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
 	Addr        string `env:"TERRARIUM_ADDR" envDefault:":8080"`
-	PresetsFile string `env:"TERRARIUM_PRESETS_FILE" envDefault:"/etc/terrarium/presets.yaml"`
+	Files
 	// Host names login is served on, against DNS rebinding (comma-separated; "localhost" includes the
 	// loopback addresses).
 	LoginAllowedHosts []string `env:"TERRARIUM_LOGIN_ALLOWED_HOSTS" envDefault:"localhost" envSeparator:","`
@@ -33,6 +33,11 @@ type Server struct {
 	SnapshotCredentialsFile string `env:"TERRARIUM_SNAPSHOT_CREDENTIALS_FILE"`
 	// What each user's runs may cost per day. Must match the worker's.
 	UserDailyLimit USD `env:"TERRARIUM_USER_DAILY_LIMIT_USD" envDefault:"10"`
+}
+
+type Files struct {
+	// Directories with the files for sandboxes and network policies: the shipped ones, then the operator's.
+	ConfigDirs []string `env:"TERRARIUM_CONFIG_DIRS" envDefault:"/etc/terrarium,/etc/terrarium-custom" envSeparator:","`
 }
 
 type Gateway struct {
@@ -61,7 +66,7 @@ type Worker struct {
 	DockerSocket    string `env:"TERRARIUM_DOCKER_SOCKET" envDefault:"/var/run/docker.sock"`
 	// Docker network the sandboxes join. Internal: no route to the internet.
 	SandboxNetwork string `env:"TERRARIUM_SANDBOX_NETWORK" envDefault:"terrarium-sandbox"`
-	// runsc (gVisor) or unsafe-runc (plain containers). Applies to every run; no request or preset can
+	// runsc (gVisor) or unsafe-runc (plain containers). Applies to every run; no request or sandbox file can
 	// change it.
 	SandboxRuntime string `env:"TERRARIUM_SANDBOX_RUNTIME" envDefault:"runsc"`
 	// name:ip entries for the sandboxes' /etc/hosts, because Docker DNS does not work under gVisor.

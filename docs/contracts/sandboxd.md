@@ -52,8 +52,8 @@ all output (the state is captured after the process's pipes are closed and logs 
 ## A headless browser
 
 The image has no browser. `install-browser` unpacks Debian's `chromium-headless-shell`, its libraries and a font in
-`/home/agent/.browser`, without root. It needs `deb.debian.org`, which only the preset `browser` allows, and
-downloads about 155 MB, 530 MB unpacked. Snapshots leave it out, so a follow-up installs it again. The preset's
+`/home/agent/.browser`, without root. It needs `deb.debian.org`, which only the sandbox `browser` allows, and
+downloads about 155 MB, 530 MB unpacked. Snapshots leave it out, so a follow-up installs it again. The sandbox file's
 instructions tell Claude Code about it; Codex does not get them, so mention `install-browser` in the prompt.
 
 - **Playwright:** set `launchOptions.executablePath` to `/home/agent/.browser/chromium`. `npx playwright install`
@@ -61,7 +61,7 @@ instructions tell Claude Code about it; Codex does not get them, so mention `ins
   all Google Cloud customers, so an agent could upload data to a stranger's. Chromium is Debian's current version,
   not the one that the project's Playwright was made for. Tested with Playwright 1.66 and Chromium 156.
 - **Limits:** use at most two workers. One needs about 105 processes and threads, four about 320, and with the 75 of
-  the idle sandbox that is the preset's `pids: 400`: with four workers, tests failed in plain containers. A small
+  the idle sandbox that is the sandbox file's `pids: 400`: with four workers, tests failed in plain containers. A small
   test uses about 0.7 GB under gVisor, four workers with large pages 1.7 GB.
 - **`--no-sandbox`:** the `chromium` wrapper sets it, because Chromium's own sandbox needs user namespaces or a
   setuid helper, and sandboxes have neither. A page that exploits Chromium then controls everything in the
@@ -117,12 +117,13 @@ from a worker that died between the upload and recording it.
 
 - `docker create` with: `--runtime` `runsc` or, with the unsafe setting, `runc`; `--read-only`, tmpfs `/tmp`, a per-run volume at `/home/agent`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit` (under gVisor 8 times
-  the preset's `pids`, with `--ulimit nproc` at `pids`), CPU/memory limits, network
+  the configured `pids`, with `--ulimit nproc` at `pids`), CPU/memory limits, network
   `terrarium-sandbox` only, `--add-host` for the gateway's fixed address, name `terrarium-sbx-<run-id>`, labels `terrarium.managed` and
   `terrarium.instance`, env `SANDBOXD_TOKEN` + harness env.
 - Because `/home/agent` is a fresh volume, sandboxd must create `/home/agent/.sandboxd` and
   `/home/agent/work` at startup.
-- Two command ids are used: `clone` and `agent`. Follow-ups also use `transcript`, which looks for the earlier
+- The command ids are `clone`, `setup-1`, `setup-2` and so on for the
+  [setup commands](../operations.md#setup-commands), and `agent`. Follow-ups also use `transcript`, which looks for the earlier
   conversation, and `branch`, which checks out the earlier branch. Every attempt starts them by these ids, so a worker
   that takes over attaches to the running process instead of starting a second one. The log offsets are
   stored in Postgres together with the events read up to them.

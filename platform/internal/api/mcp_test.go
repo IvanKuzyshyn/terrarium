@@ -86,11 +86,11 @@ func TestMCPRun(t *testing.T) {
 
 	opts, _ := call(t, cs, "list_options", nil)
 	g.Expect(opts["harnesses"]).To(ContainElement(And(HaveKeyWithValue("name", "codex"), HaveKeyWithValue("experimental", true))))
-	g.Expect(opts["presets"]).To(ContainElement(And(HaveKeyWithValue("name", "default"),
+	g.Expect(opts["sandboxes"]).To(ContainElement(And(HaveKeyWithValue("name", "default"),
 		HaveKeyWithValue("cost_limit_usd", 2.0), HaveKeyWithValue("time_limit_seconds", 1800.0))))
 
 	args := startArgs("via mcp")
-	args["repo"], args["preset"] = "octo/hello", "explore"
+	args["repo"], args["sandbox"] = "octo/hello", "explore"
 	args["repo"] = "octo/other"
 	_, toolErr := call(t, cs, "start_run", args)
 	g.Expect(toolErr).To(ContainSubstring("allows: octo/hello"))
@@ -98,7 +98,7 @@ func TestMCPRun(t *testing.T) {
 	started, toolErr := call(t, cs, "start_run", args)
 	g.Expect(toolErr).To(BeEmpty())
 	g.Expect(started).To(And(HaveKeyWithValue("status", "queued"), HaveKeyWithValue("owner", "alice"), HaveKeyWithValue("prompt", "hi"),
-		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("preset", "explore")))
+		HaveKeyWithValue("repo", "octo/hello"), HaveKeyWithValue("sandbox", "explore")))
 	id := uuid.MustParse(started["id"].(string))
 	g.Expect(e.workflows.take()).To(Equal([]string{"start " + id.String()}))
 
@@ -209,7 +209,7 @@ func TestMCPBadInput(t *testing.T) {
 		{"start_run", with("prompt", " "), "prompt is required"},
 		{"start_run", with("prompt", strings.Repeat("a", 100<<10+1)), "prompt too large"},
 		{"start_run", with("repo", "https://github.com/octo/hello"), "owner/name"},
-		{"start_run", with("preset", "nope"), "unknown preset"},
+		{"start_run", with("sandbox", "nope"), "unknown sandbox"},
 		{"start_run", with("idempotency_key", "a b"), "Idempotency-Key must be"},
 		{"start_run", with("image", "evil"), "image"},
 		{"get_run", map[string]any{"id": "nope"}, "run not found"},

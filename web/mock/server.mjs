@@ -16,7 +16,7 @@ const passwords = new Map(); // user -> changed password
 const failures = new Map(); // user -> failed logins in a row; the sixth has to wait
 const sessions = new Map(); // token -> user
 const apiTokens = new Map([["dev-token", { id: randomUUID(), owner: "dev", name: "laptop", created_at: new Date().toISOString() }]]);
-const PRESETS = [{ name: "default" }, { name: "explore" }];
+const SANDBOXES = [{ name: "default" }, { name: "explore" }];
 const ALLOWED_REPOS = ["acme/payments", "acme/web", "octo/cli", "expressjs/cors"];
 const STATUSES = ["queued", "running", "succeeded", "failed", "needs_input", "cancelled"];
 
@@ -229,7 +229,7 @@ function cancel(r, user) {
 function newRun(owner, body, createdAt = new Date().toISOString()) {
   const r = {
     id: randomUUID(), owner, name: body.name.trim(), status: "queued", cancel_requested: false, harness: body.harness,
-    preset: body.preset || "default", repo: body.repo || undefined, model: body.model || undefined, prompt: body.prompt,
+    sandbox: body.sandbox || "default", repo: body.repo || undefined, model: body.model || undefined, prompt: body.prompt,
     tokens_used: 0, cost_usd: 0, cost_complete: true, created_at: createdAt, events: [],
   };
   runs.set(r.id, r);
@@ -269,7 +269,7 @@ function invalid(body) {
   if (Buffer.byteLength(body.prompt) > 100 * 1024) return "prompt is too long (max 100 KB)";
   if (body.repo && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(body.repo)) return "repo must be owner/name";
   if (!["claude-code", "codex"].includes(body.harness)) return `unknown harness "${body.harness}"`;
-  if (body.preset && !PRESETS.some((p) => p.name === body.preset)) return `unknown preset "${body.preset}"`;
+  if (body.sandbox && !SANDBOXES.some((s) => s.name === body.sandbox)) return `unknown sandbox "${body.sandbox}"`;
   if (body.repo && !ALLOWED_REPOS.includes(body.repo)) {
     return `repository ${body.repo} is not on this deployment's list (TERRARIUM_GITHUB_REPOS), which allows: ${ALLOWED_REPOS.join(", ")}`;
   }
@@ -381,7 +381,7 @@ const server = http.createServer(async (req, res) => {
     if (!sessions.has(bearer)) return fail(res, 403, "this needs a login session, not an API token");
     return account(req, res, is, bearer, owner, id);
   }
-  if (is("GET", "/presets")) return send(res, 200, { presets: PRESETS });
+  if (is("GET", "/sandboxes")) return send(res, 200, { sandboxes: SANDBOXES });
   if (is("GET", "/runs")) {
     const statuses = (url.searchParams.get("status") ?? "").split(",").filter(Boolean);
     const unknown = statuses.find((s) => !STATUSES.includes(s));
@@ -464,7 +464,7 @@ function seedPast(i) {
     i % 9 === 4 ? "mallory" : "dev",
     {
       name, prompt: i % 9 === 1 ? `${name}, and ask if anything is unclear.` : `${name}.`, harness: i % 3 === 1 ? "codex" : "claude-code", repo: REPOS[i % REPOS.length],
-      preset: i % 5 === 3 ? "explore" : "default", model: i % 8 === 2 ? "experimental-preview" : undefined,
+      sandbox: i % 5 === 3 ? "explore" : "default", model: i % 8 === 2 ? "experimental-preview" : undefined,
     },
     at(0),
   );

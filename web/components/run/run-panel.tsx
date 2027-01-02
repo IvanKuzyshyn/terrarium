@@ -504,7 +504,7 @@ function Details({ run }: { run: Run }) {
     ["Status", `${run.status}${isCancelling(run) ? " (cancellation requested)" : ""}`],
     ["Harness", HARNESS_LABELS[run.harness]],
     ["Repo", run.repo ? <RepoLink repo={run.repo} /> : "–"],
-    ["Preset", run.preset],
+    ["Sandbox", run.sandbox],
     ["Model", run.model ?? "harness default"],
     ["Runtime", run.runtime ? `${run.runtime} (${isUnsafeRuntime(run) ? "plain container, unsafe" : "gVisor"})` : "–"],
     ["Tokens", run.tokens_used.toLocaleString("en-US")],

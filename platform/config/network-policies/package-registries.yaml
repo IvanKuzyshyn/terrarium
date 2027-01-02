@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=../../../docs/schemas/network-policy.json
+# GitHub is not here: git and pull requests go through the gateway's /github/ route, which is limited to
+# the run's repository.
+allow: [registry.npmjs.org, pypi.org, files.pythonhosted.org]

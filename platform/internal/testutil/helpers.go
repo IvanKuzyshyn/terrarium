@@ -34,7 +34,7 @@ func Logger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil
 func Spec(h string) run.Spec {
 	return run.Spec{
 		Harness: h,
-		Preset:  "default",
+		Sandbox: "default",
 		Image:   "terrarium-agent:test",
 		Limits:  run.Limits{MaxAgentSteps: 10, TokenBudget: 1_000_000, CostUSD: 2, TTLSeconds: 3600},
 	}

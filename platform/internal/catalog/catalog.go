@@ -1,148 +1,210 @@
-// Package catalog loads presets and resolves them into a frozen run.Spec.
+// Package catalog loads the files for sandboxes and network policies and resolves them into a frozen run.Spec.
 package catalog
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"sort"
-
-	"gopkg.in/yaml.v3"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"terrarium/internal/run"
 )
 
-type presetFile struct {
-	Defaults preset            `yaml:"defaults"`
-	Presets  map[string]preset `yaml:"presets"`
+// Every kind of file has its own directory, and a file's name without .yaml is the name of what it describes.
+const (
+	sandboxDir = "sandboxes"
+	policyDir  = "network-policies"
+	// pricingFile is read by package pricing.
+	pricingFile = "pricing.yaml"
+)
+
+// The descriptions of the fields are shown by editors (docs/schemas). Fields without omitempty are required.
+type sandboxFile struct {
+	Image         text   `json:"image" jsonschema:"Docker image of the sandbox. It must have sandboxd, bash, git and the agents, like terrarium-agent:local."`
+	Setup         []text `json:"setup,omitempty" jsonschema:"Commands that bash runs in the working directory before the agent starts, one after the other. If one fails, the run fails. They run again in every follow-up."`
+	NetworkPolicy text   `json:"network_policy,omitempty" jsonschema:"Name of the network policy. Without one the sandbox reaches only the model API and the run's repository."`
+	Resources     struct {
+		CPUs     quantity `json:"cpus" jsonschema:"Number of CPUs; can be a fraction."`
+		MemoryMB count    `json:"memory_mb" jsonschema:"Memory in MB."`
+		PIDs     count    `json:"pids" jsonschema:"Processes and threads at once. About 70 are sandboxd's."`
+	} `json:"resources" jsonschema:"What the sandbox may use of the machine."`
+	Limits struct {
+		MaxAgentSteps count    `json:"max_agent_steps" jsonschema:"Steps of the agent. Claude Code only."`
+		TokenBudget   count    `json:"token_budget" jsonschema:"Uncached input, cache writes and output tokens."`
+		CostUSD       quantity `json:"cost_usd" jsonschema:"Model cost in US dollars, estimated from list prices."`
+		TTLSeconds    count    `json:"ttl_seconds" jsonschema:"How long a run may take, with the creation of the sandbox and the setup commands."`
+	} `json:"limits" jsonschema:"Where a run is stopped."`
+	Guard        guard `json:"guard" jsonschema:"What the gateway does when tool output looks like a prompt injection: off, monitor (record an event) or block (refuse the model request)."`
+	Instructions text  `json:"instructions,omitempty" jsonschema:"Added to the agent's system prompt. Claude Code only."`
 }
 
-type preset struct {
-	Image     string `yaml:"image"`
-	Resources struct {
-		CPUs     float64 `yaml:"cpus"`
-		MemoryMB int64   `yaml:"memory_mb"`
-		PIDs     int64   `yaml:"pids"`
-	} `yaml:"resources"`
-	Network struct {
-		Allow []string `yaml:"allow"`
-	} `yaml:"network"`
-	Limits struct {
-		MaxAgentSteps int     `yaml:"max_agent_steps"`
-		TokenBudget   int64   `yaml:"token_budget"`
-		CostUSD       float64 `yaml:"cost_usd"`
-		TTLSeconds    int     `yaml:"ttl_seconds"`
-	} `yaml:"limits"`
-	Instructions string `yaml:"instructions"`
-	Guard        string `yaml:"guard"`
+type policyFile struct {
+	Allow []host `json:"allow" jsonschema:"Host names that can be reached on port 443. They are compared exactly: a name does not include its subdomains."`
+}
+
+type file[T any] struct {
+	path  string
+	value T
 }
 
 type Catalog struct {
-	file   presetFile
-	digest string
+	sandboxes map[string]file[sandboxFile]
+	policies  map[string]file[policyFile]
+	digest    string
 }
 
-func Load(path string) (*Catalog, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
+// Load reads the files in dirs. A file replaces the one with the same name in an earlier directory. The error
+// lists everything that is wrong.
+func Load(dirs ...string) (*Catalog, error) {
+	var errs []error
+	for i, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			name, misplaced := e.Name(), e.IsDir()
+			if ext := filepath.Ext(name); ext == ".yaml" || ext == ".yml" {
+				misplaced = true
+			}
+			// Ignoring it would leave a shipped file in force that the operator wanted to replace.
+			if misplaced && name != sandboxDir && name != policyDir && !hidden(name) && !(i == 0 && name == pricingFile) {
+				errs = append(errs, fmt.Errorf("%s: not expected here; files belong in %s or %s", filepath.Join(dir, name), sandboxDir, policyDir))
+			}
+		}
+	}
+	digest := sha256.New()
+	sandboxes, err := read[sandboxFile](dirs, sandboxDir, digest)
+	errs = append(errs, err)
+	policies, err := read[policyFile](dirs, policyDir, digest)
+	errs = append(errs, err)
+	for _, name := range slices.Sorted(maps.Keys(sandboxes)) {
+		s := sandboxes[name]
+		if p := string(s.value.NetworkPolicy); p != "" && policies[p].path == "" {
+			errs = append(errs, fmt.Errorf("%s: network_policy: there is no network policy %q, only: %s",
+				s.path, p, strings.Join(slices.Sorted(maps.Keys(policies)), ", ")))
+		}
+	}
+	if sandboxes["default"].path == "" {
+		errs = append(errs, fmt.Errorf("%s: the sandbox \"default\" is required", filepath.Join(dirs[0], sandboxDir, "default.yaml")))
+	}
+	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	var f presetFile
-	dec := yaml.NewDecoder(bytes.NewReader(b))
-	// A misspelled key would otherwise fall back to the defaults, which can widen network access.
-	dec.KnownFields(true)
-	// An empty file is EOF here; the required preset check below reports it more clearly.
-	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	// Decode reads one document, so settings in a later one would be silently ignored.
-	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse %s: expected exactly one YAML document", path)
-	}
-	if _, ok := f.Presets["default"]; !ok {
-		return nil, fmt.Errorf("%s: preset %q is required", path, "default")
-	}
-	sum := sha256.Sum256(b)
-	return &Catalog{file: f, digest: hex.EncodeToString(sum[:])}, nil
+	return &Catalog{sandboxes, policies, hex.EncodeToString(digest.Sum(nil))}, nil
 }
 
-func (c *Catalog) Names() []string {
-	names := make([]string, 0, len(c.file.Presets))
-	for n := range c.file.Presets {
-		names = append(names, n)
+func hidden(name string) bool { return strings.HasPrefix(name, ".") }
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// read returns the files of one kind by name, also those with errors, so that references to them are not
+// reported too.
+func read[T any](dirs []string, kind string, digest io.Writer) (map[string]file[T], error) {
+	var errs []error
+	files := map[string]file[T]{}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(filepath.Join(dir, kind))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		for _, e := range entries {
+			if hidden(e.Name()) {
+				continue
+			}
+			path := filepath.Join(dir, kind, e.Name())
+			name, ok := strings.CutSuffix(e.Name(), ".yaml")
+			if !ok || e.IsDir() || !namePattern.MatchString(name) {
+				errs = append(errs, fmt.Errorf("%s: expected a file <name>.yaml, with a name of at most 63 of a-z 0-9 - _", path))
+				continue
+			}
+			files[name] = file[T]{path: path}
+		}
 	}
-	sort.Strings(names)
-	return names
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		f := files[name]
+		data, err := os.ReadFile(f.path)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		fmt.Fprintf(digest, "%s/%s %d\n%s", kind, name, len(data), data)
+		for _, err := range decodeFile(data, &f.value) {
+			errs = append(errs, fmt.Errorf("%s: %w", f.path, err))
+		}
+		files[name] = f
+	}
+	return files, errors.Join(errs...)
+}
+
+// Names lists the sandboxes.
+func (c *Catalog) Names() []string { return slices.Sorted(maps.Keys(c.sandboxes)) }
+
+// Files lists the files in force.
+func (c *Catalog) Files() []string {
+	var paths []string
+	for _, name := range c.Names() {
+		paths = append(paths, c.sandboxes[name].path)
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.policies)) {
+		paths = append(paths, c.policies[name].path)
+	}
+	return paths
 }
 
 type Request struct {
 	Harness string
-	Preset  string
+	Sandbox string
 	Repo    string
 	Model   string
 }
 
-// Resolve merges defaults with the named preset and freezes the result. Preset values override
-// defaults field by field; a preset's network.allow replaces the default list.
+// Resolve freezes the settings that the named sandbox has now.
 func (c *Catalog) Resolve(r Request) (run.Spec, error) {
 	if r.Harness != run.HarnessClaude && r.Harness != run.HarnessCodex {
 		return run.Spec{}, fmt.Errorf("unknown harness %q", r.Harness)
 	}
-	name := r.Preset
+	name := r.Sandbox
 	if name == "" {
 		name = "default"
 	}
-	p, ok := c.file.Presets[name]
+	f, ok := c.sandboxes[name]
 	if !ok {
-		return run.Spec{}, fmt.Errorf("unknown preset %q", name)
+		return run.Spec{}, fmt.Errorf("unknown sandbox %q", name)
 	}
-	d := c.file.Defaults
-	spec := run.Spec{
+	s := f.value
+	return run.Spec{
 		Harness:      r.Harness,
-		Preset:       name,
-		Image:        pick(p.Image, d.Image),
+		Sandbox:      name,
+		Image:        string(s.Image),
 		Repo:         r.Repo,
 		Model:        r.Model,
-		Instructions: pick(p.Instructions, d.Instructions),
-		Resources: run.Resources{
-			CPUs:     pick(p.Resources.CPUs, d.Resources.CPUs),
-			MemoryMB: pick(p.Resources.MemoryMB, d.Resources.MemoryMB),
-			PIDs:     pick(p.Resources.PIDs, d.Resources.PIDs),
-		},
-		Network: run.Network{Allow: d.Network.Allow},
+		Setup:        texts(s.Setup),
+		Instructions: string(s.Instructions),
+		Resources:    run.Resources{CPUs: float64(s.Resources.CPUs), MemoryMB: int64(s.Resources.MemoryMB), PIDs: int64(s.Resources.PIDs)},
+		Network:      run.Network{Allow: texts(c.policies[string(s.NetworkPolicy)].value.Allow)},
 		Limits: run.Limits{
-			MaxAgentSteps: pick(p.Limits.MaxAgentSteps, d.Limits.MaxAgentSteps),
-			TokenBudget:   pick(p.Limits.TokenBudget, d.Limits.TokenBudget),
-			CostUSD:       pick(p.Limits.CostUSD, d.Limits.CostUSD),
-			TTLSeconds:    pick(p.Limits.TTLSeconds, d.Limits.TTLSeconds),
+			MaxAgentSteps: int(s.Limits.MaxAgentSteps),
+			TokenBudget:   int64(s.Limits.TokenBudget),
+			CostUSD:       float64(s.Limits.CostUSD),
+			TTLSeconds:    int(s.Limits.TTLSeconds),
 		},
-		Guard:         pick(p.Guard, d.Guard),
+		Guard:         string(s.Guard),
 		CatalogDigest: c.digest,
-	}
-	if !run.ValidGuard(spec.Guard) {
-		return run.Spec{}, fmt.Errorf("preset %q: guard must be %q, %q or %q, got %q", name, run.GuardOff, run.GuardMonitor, run.GuardBlock, spec.Guard)
-	}
-	if p.Network.Allow != nil {
-		spec.Network.Allow = p.Network.Allow
-	}
-	if spec.Image == "" || spec.Limits.TTLSeconds <= 0 || spec.Limits.TokenBudget <= 0 || !(spec.Limits.CostUSD > 0) {
-		return run.Spec{}, fmt.Errorf("preset %q: image, ttl_seconds, token_budget and cost_usd are required", name)
-	}
-	// Docker treats a zero limit as unlimited.
-	if spec.Resources.CPUs <= 0 || spec.Resources.MemoryMB <= 0 || spec.Resources.PIDs <= 0 {
-		return run.Spec{}, fmt.Errorf("preset %q: resources.cpus, memory_mb and pids must be positive", name)
-	}
-	return spec, nil
+	}, nil
 }
 
-func pick[T comparable](v, fallback T) T {
-	var zero T
-	if v != zero {
-		return v
+func texts[T ~string](in []T) []string {
+	out := make([]string, len(in))
+	for i, v := range in {
+		out[i] = string(v)
 	}
-	return fallback
+	return out
 }

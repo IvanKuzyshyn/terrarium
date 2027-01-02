@@ -74,12 +74,12 @@ func TestIsolation(t *testing.T) {
 	st, err := store.Open(t.Context(), cfg.DatabaseURL)
 	g.Expect(err).NotTo(HaveOccurred())
 	t.Cleanup(st.Close)
-	presets, err := catalog.Load("/etc/terrarium/presets.yaml")
+	sandboxes, err := catalog.Load("/etc/terrarium")
 	g.Expect(err).NotTo(HaveOccurred())
-	spec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "default"})
+	spec, err := sandboxes.Resolve(catalog.Request{Harness: run.HarnessClaude, Sandbox: "default"})
 	g.Expect(err).NotTo(HaveOccurred())
 
-	browserSpec, err := presets.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: "browser"})
+	browserSpec, err := sandboxes.Resolve(catalog.Request{Harness: run.HarnessClaude, Sandbox: "browser"})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	snapshots, err := bucket.Open(t.Context(), cfg.SnapshotBucket, cfg.SnapshotRegion, cfg.SnapshotEndpoint, cfg.StorageKeyFile, cfg.SnapshotCredentialsFile)
@@ -131,6 +131,11 @@ func TestIsolation(t *testing.T) {
 			t.Run("dns", func(t *testing.T) { testDNS(t, a) })
 			t.Run("proxy", func(t *testing.T) { testProxy(t, a, st) })
 			t.Run("sandboxd token", func(t *testing.T) { testToken(t, a, b) })
+			t.Run("setup", func(t *testing.T) {
+				spec := spec
+				spec.Setup = []string{"echo installed > ~/tool"}
+				NewWithT(t).Expect(newBox(t, spec, activities(isolated)).run(t, "cat", "/home/agent/tool")).To(Equal("installed\n"))
+			})
 			t.Run("history", func(t *testing.T) {
 				spec := spec
 				spec.Repo = repo
@@ -326,7 +331,7 @@ func testHistory(t *testing.T, b *box) {
 	g.Expect(b.run(t, blame...)).To(Equal("76294131 1) Hello World!\n"))
 }
 
-// testBrowser does what an agent would to test a web page. The browser must come from hosts that the preset allows.
+// testBrowser does what an agent would to test a web page. The browser must come from hosts that the sandbox's policy allows.
 func testBrowser(t *testing.T, b *box) {
 	g := NewWithT(t)
 	b.run(t, "install-browser")
@@ -483,7 +488,7 @@ func newBox(t *testing.T, spec run.Spec, acts *orchestration.Activities) *box {
 		g.Expect(err).NotTo(HaveOccurred())
 	})
 	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
-	for _, activity := range []any{acts.Begin, acts.Provision} {
+	for _, activity := range []any{acts.Begin, acts.Provision, acts.Setup} {
 		env.RegisterActivity(activity)
 		_, err := env.ExecuteActivity(activity, r.ID)
 		g.Expect(err).NotTo(HaveOccurred())

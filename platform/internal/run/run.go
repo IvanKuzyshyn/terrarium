@@ -52,14 +52,15 @@ func Terminal(status string) bool {
 	return false
 }
 
-// Spec is resolved from the presets once, when the run is created, so later preset edits affect
+// Spec is resolved from the configuration files once, when the run is created, so later edits affect
 // only new runs.
 type Spec struct {
 	Harness       string    `json:"harness"`
-	Preset        string    `json:"preset"`
+	Sandbox       string    `json:"sandbox"` // the name of its file
 	Image         string    `json:"image"`
 	Repo          string    `json:"repo,omitempty"`
 	Model         string    `json:"model,omitempty"`
+	Setup         []string  `json:"setup,omitempty"` // commands that run before the agent
 	Instructions  string    `json:"instructions,omitempty"`
 	Resources     Resources `json:"resources"`
 	Network       Network   `json:"network"`

@@ -44,13 +44,13 @@ func (s *Server) mcpHandler() http.Handler {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	addTool(s, srv, &mcp.Tool{
 		Name:        "list_options",
-		Description: "List the harnesses and presets start_run accepts, with each preset's cost, time, token and step limits and the hosts its sandbox can reach, and how much of your daily limit you have used.",
+		Description: "List the harnesses and sandboxes start_run accepts, with each sandbox's cost, time, token and step limits and the hosts it can reach, and how much of your daily limit you have used.",
 		Annotations: readOnly,
 	}, s.mcpListOptions)
 	addTool(s, srv, &mcp.Tool{
 		Name: "start_run",
 		Description: "Start a coding agent on a task in a fresh sandbox. Returns at once with the run's id; follow it with wait_for_run. " +
-			"This spends real money: by default the run is stopped at about $2 or after 30 minutes (list_options has each preset's limits). " +
+			"This spends real money: by default the run is stopped at about $2 or after 30 minutes (list_options has each sandbox's limits). " +
 			"Always set idempotency_key: if this call times out or fails, repeat it with the same key and arguments and you get the same run instead of paying for a second one. " +
 			"With a repo, the agent can push new branches and open draft pull requests there if the prompt asks for it. " +
 			"The codex harness is experimental; prefer claude-code.",
@@ -59,7 +59,7 @@ func (s *Server) mcpHandler() http.Handler {
 		Name: "follow_up_run",
 		Description: "Continue an ended run, your own or as an admin any, in a new run, which is yours: the agent keeps its conversation, files and branch, and gets your prompt. " +
 			"Use it to answer a needs_input run or to ask for changes. The new run has its own id, limits and result, and costs money like start_run. " +
-			"Its follow_up says what it could continue: snapshots expire after 30 days. Harness, repository and preset stay those of the earlier run. " +
+			"Its follow_up says what it could continue: snapshots expire after 30 days. Harness, repository and sandbox stay those of the earlier run. " +
 			"Always set idempotency_key, as for start_run.",
 	}, s.mcpFollowUp)
 	addTool(s, srv, &mcp.Tool{
@@ -130,7 +130,7 @@ type mcpHarness struct {
 	Experimental bool   `json:"experimental"`
 }
 
-type mcpPreset struct {
+type mcpSandbox struct {
 	Name             string   `json:"name"`
 	CostLimitUSD     float64  `json:"cost_limit_usd"`
 	TimeLimitSeconds int      `json:"time_limit_seconds"`
@@ -141,7 +141,7 @@ type mcpPreset struct {
 
 type mcpOptions struct {
 	Harnesses []mcpHarness `json:"harnesses"`
-	Presets   []mcpPreset  `json:"presets"`
+	Sandboxes []mcpSandbox `json:"sandboxes"`
 	Spending  spendingJSON `json:"spending"`
 }
 
@@ -152,11 +152,11 @@ func (s *Server) mcpListOptions(ctx context.Context, _ struct{}) (mcpOptions, er
 	}
 	out := mcpOptions{Spending: spent, Harnesses: []mcpHarness{{run.HarnessClaude, false}, {run.HarnessCodex, true}}}
 	for _, n := range s.Catalog.Names() {
-		spec, err := s.Catalog.Resolve(catalog.Request{Harness: run.HarnessClaude, Preset: n})
+		spec, err := s.Catalog.Resolve(catalog.Request{Harness: run.HarnessClaude, Sandbox: n})
 		if err != nil {
 			return out, err
 		}
-		out.Presets = append(out.Presets, mcpPreset{
+		out.Sandboxes = append(out.Sandboxes, mcpSandbox{
 			Name: n, CostLimitUSD: spec.Limits.CostUSD, TimeLimitSeconds: spec.Limits.TTLSeconds,
 			TokenBudget: spec.Limits.TokenBudget, MaxAgentSteps: spec.Limits.MaxAgentSteps,
 			AllowedHosts: append([]string{}, spec.Network.Allow...),

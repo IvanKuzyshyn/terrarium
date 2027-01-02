@@ -154,6 +154,10 @@ costs only its storage. Every minute it checks:
 aws ec2 stop-instances --instance-ids "$(terraform output -raw instance_id)"
 ```
 
+**Your own sandboxes and network policies.** Put the [files](operations.md#your-own) in `/root/.terrarium/config` on the
+instance, then run `cd /opt/terrarium && mise run config-check` in the root shell and restart the service. They are on the data volume, so
+upgrades and a new instance keep them. They are not in the backups: keep a copy.
+
 **Upgrade, or change a setting or key.** Change `revision` or `settings` and run `terraform apply`, or run
 `put_key` again. If the instance is off, start it. Otherwise, on the instance:
 
@@ -209,6 +213,7 @@ volume (`prevent_destroy`), and nothing is deleted.
 |---|---|---|---|
 | Users, runs, results, events (`terrarium`) and workflows (`temporal`, `temporal_visibility`) | Data volume | Kept | Back to the last backup |
 | Generated keys (`/root/.terrarium`) | Data volume | Kept | New ones are made: everyone has to log in again |
+| Your sandboxes and network policies (`/root/.terrarium/config`) | Data volume | Kept | Put them there again |
 | Commit author (`/root/.gitconfig`) | Data volume | Kept | Set it again |
 | Workspaces of ended runs | Snapshot bucket | Kept | Kept |
 | API keys and settings | Parameter Store | Kept | Kept |

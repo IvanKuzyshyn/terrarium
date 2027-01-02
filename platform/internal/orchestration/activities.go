@@ -195,10 +195,14 @@ func (a *Activities) command(ctx context.Context, c SandboxAPI, req sandboxclien
 	}
 	if code = exitCode(cmd); code != 0 {
 		out, _, _, _ := c.Logs(ctx, req.ID, "stderr", 0)
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		stderr = lines[len(lines)-1]
+		stderr = lastLine(out)
 	}
 	return code, stderr, nil
+}
+
+func lastLine(out []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	return lines[len(lines)-1]
 }
 
 var (
@@ -229,8 +233,8 @@ func (a *Activities) RunAgent(ctx context.Context, id uuid.UUID) (Outcome, error
 	case errors.Is(err, errInvalidResult):
 		return failed(err.Error()), nil
 	case err != nil:
-		if sb, gerr := a.Sandboxes.Get(ctx, id); errors.Is(gerr, sandbox.ErrNotFound) || (gerr == nil && !sb.Running) {
-			return failed("sandbox lost"), nil
+		if a.lost(ctx, id) {
+			return failed(sandboxLost), nil
 		}
 		return Outcome{}, err
 	}
@@ -240,6 +244,13 @@ func (a *Activities) RunAgent(ctx context.Context, id uuid.UUID) (Outcome, error
 	}
 	_, err = a.Store.FinishRun(ctx, id, res, o.Reason)
 	return o, err
+}
+
+const sandboxLost = "sandbox lost"
+
+func (a *Activities) lost(ctx context.Context, id uuid.UUID) bool {
+	sb, err := a.Sandboxes.Get(ctx, id)
+	return errors.Is(err, sandbox.ErrNotFound) || (err == nil && !sb.Running)
 }
 
 // submitted reads the result that submit-result left in the sandbox and checks its pull request. The
@@ -286,48 +297,58 @@ func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err er
 	if err != nil {
 		return 0, err
 	}
-	// sandboxd returns the existing command for a known id, so retries never start a second agent.
-	if _, err := c.StartCommand(ctx, sandboxclient.CommandRequest{
+	stopped := false
+	return a.follow(ctx, c, sandboxclient.CommandRequest{
 		ID:   agentCommand,
 		Argv: harness.Argv(r.Spec, r.Prompt, session),
 		Cwd:  harness.WorkDir,
-	}); err != nil {
+	}, r.Output, func(at, next store.Offsets, stdout, stderr []byte) error {
+		return a.Store.AppendRunOutput(ctx, r.ID, at, next, outputEvents(r.Spec.Harness, stdout, stderr))
+	}, func() error {
+		// The gateway already refuses inference once a limit is reached, but agents retry for minutes.
+		if stopped {
+			return nil
+		}
+		cur, err := a.Store.GetRun(ctx, r.ID)
+		if err != nil || spent(cur) == "" {
+			return err
+		}
+		stopped = true
+		return a.stop(ctx, c)
+	})
+}
+
+// follow starts a command, or attaches to it if an earlier attempt did, and passes on its output from `at`
+// until it exits. idle is called when there is no new output.
+func (a *Activities) follow(ctx context.Context, c SandboxAPI, req sandboxclient.CommandRequest, at store.Offsets,
+	save func(at, next store.Offsets, stdout, stderr []byte) error, idle func() error) (exit int, err error) {
+	// sandboxd returns the existing command for a known id, so retries never start a second process.
+	if _, err := c.StartCommand(ctx, req); err != nil {
 		return 0, err
 	}
-	at, stopped := r.Output, false
 	for {
-		stdout, outDone, err := readLines(ctx, c, "stdout", at.Stdout)
+		stdout, outDone, err := readLines(ctx, c, req.ID, "stdout", at.Stdout)
 		if err != nil {
 			return 0, err
 		}
-		stderr, errDone, err := readLines(ctx, c, "stderr", at.Stderr)
+		stderr, errDone, err := readLines(ctx, c, req.ID, "stderr", at.Stderr)
 		if err != nil {
 			return 0, err
 		}
 		if outDone && errDone {
-			cmd, err := c.Command(ctx, agentCommand)
+			cmd, err := c.Command(ctx, req.ID)
 			return exitCode(cmd), err
 		}
 		next := store.Offsets{Stdout: at.Stdout + int64(len(stdout)), Stderr: at.Stderr + int64(len(stderr))}
 		if next != at {
-			if err := a.Store.AppendRunOutput(ctx, r.ID, at, next, outputEvents(r.Spec.Harness, stdout, stderr)); err != nil {
+			if err := save(at, next, stdout, stderr); err != nil {
 				return 0, err
 			}
 			at = next
 			continue
 		}
-		// The gateway already refuses inference once a limit is reached, but agents retry for minutes.
-		if !stopped {
-			cur, err := a.Store.GetRun(ctx, r.ID)
-			if err != nil {
-				return 0, err
-			}
-			if spent(cur) != "" {
-				if err := a.stop(ctx, c); err != nil {
-					return 0, err
-				}
-				stopped = true
-			}
+		if err := idle(); err != nil {
+			return 0, err
 		}
 		if err := a.wait(ctx); err != nil {
 			return 0, err
@@ -337,8 +358,8 @@ func (a *Activities) collect(ctx context.Context, r store.Run) (exit int, err er
 
 // readLines returns the complete lines after offset. done means that the command has exited and
 // everything it wrote has been read.
-func readLines(ctx context.Context, c SandboxAPI, stream string, offset int64) (data []byte, done bool, err error) {
-	data, _, state, err := c.Logs(ctx, agentCommand, stream, offset)
+func readLines(ctx context.Context, c SandboxAPI, command, stream string, offset int64) (data []byte, done bool, err error) {
+	data, _, state, err := c.Logs(ctx, command, stream, offset)
 	if err != nil {
 		return nil, false, err
 	}
@@ -356,12 +377,13 @@ func readLines(ctx context.Context, c SandboxAPI, stream string, offset int64) (
 	return data[:end], false, nil
 }
 
+// outputEvents treats JSON as an event of the harness, unless harnessName is empty.
 func outputEvents(harnessName string, stdout, stderr []byte) []store.NewEvent {
 	var events []store.NewEvent
 	for line := range bytes.Lines(stdout) {
 		switch trimmed := bytes.TrimSpace(line); {
 		case len(trimmed) == 0:
-		case trimmed[0] == '{' && json.Valid(trimmed):
+		case harnessName != "" && trimmed[0] == '{' && json.Valid(trimmed):
 			events = append(events, store.NewEvent{Kind: store.EventHarness, Payload: harnessEvent{harnessName, trimmed}})
 		default:
 			message := string(bytes.TrimRight(line, "\r\n"))

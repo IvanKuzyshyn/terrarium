@@ -42,7 +42,7 @@ type runJSON struct {
 	Status          string      `json:"status"`
 	CancelRequested bool        `json:"cancel_requested"`
 	Harness         string      `json:"harness"`
-	Preset          string      `json:"preset"`
+	Sandbox         string      `json:"sandbox"`
 	Repo            string      `json:"repo,omitempty"`
 	Model           string      `json:"model,omitempty"`
 	Prompt          string      `json:"prompt,omitempty"`
@@ -100,7 +100,7 @@ func (s *Server) toRunJSON(ctx context.Context, r store.Run) runJSON {
 	}
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
-		Harness: r.Spec.Harness, Preset: r.Spec.Preset, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
+		Harness: r.Spec.Harness, Sandbox: r.Spec.Sandbox, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
 		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, FollowUp: followUp, AllowedActions: allowed, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
@@ -142,7 +142,7 @@ type createRunRequest struct {
 	Harness string `json:"harness" jsonschema:"claude-code, or codex (experimental)"`
 	Prompt  string `json:"prompt" jsonschema:"the whole task, at most 100 KB; the agent sees nothing else from you and cannot ask questions"`
 	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, one this deployment allows, cloned into the agent's working directory"`
-	Preset  string `json:"preset,omitempty" jsonschema:"a preset from list_options; default: default"`
+	Sandbox string `json:"sandbox,omitempty" jsonschema:"a sandbox from list_options; default: default"`
 	Model   string `json:"model,omitempty" jsonschema:"model for the harness; default: the harness's own"`
 }
 
@@ -197,12 +197,12 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 		return store.Run{}, badRequest("repo must be owner/name")
 	}
 	return s.startRun(ctx, req, store.NewRun{Owner: who, Name: req.Name, Prompt: req.Prompt, IdempotencyKey: key},
-		catalog.Request{Harness: req.Harness, Preset: req.Preset, Repo: req.Repo, Model: req.Model})
+		catalog.Request{Harness: req.Harness, Sandbox: req.Sandbox, Repo: req.Repo, Model: req.Model})
 }
 
 // continueRun starts a run that goes on where an ended one stopped. The harness and the repository stay the
-// same, because the conversation and the workspace belong to them. The limits are those the preset has now.
-// The new run belongs to who, whoever owns the earlier one.
+// same, because the conversation and the workspace belong to them. The settings, setup commands included, are
+// those the sandbox file has now. The new run belongs to who, whoever owns the earlier one.
 func (s *Server) continueRun(ctx context.Context, who, key, rawID string, req followUpRequest) (store.Run, error) {
 	from, err := s.runFor(ctx, rawID, authz.FollowUp)
 	if err != nil {
@@ -224,7 +224,7 @@ func (s *Server) continueRun(ctx context.Context, who, key, rawID string, req fo
 	}{from.ID, req}
 	return s.startRun(ctx, hashed, store.NewRun{
 		Owner: who, Name: cmp.Or(req.Name, from.Name), Prompt: req.Prompt, IdempotencyKey: key, FollowUpOf: &from.ID, StartClean: req.StartClean,
-	}, catalog.Request{Harness: from.Spec.Harness, Preset: from.Spec.Preset, Repo: from.Spec.Repo, Model: cmp.Or(req.Model, from.Spec.Model)})
+	}, catalog.Request{Harness: from.Spec.Harness, Sandbox: from.Spec.Sandbox, Repo: from.Spec.Repo, Model: cmp.Or(req.Model, from.Spec.Model)})
 }
 
 // startRun creates the run and its workflow, or returns the run that an earlier attempt of the same request
@@ -249,7 +249,7 @@ func (s *Server) storeRun(ctx context.Context, request any, n store.NewRun, c ca
 		return store.Run{}, err
 	}
 	if n.IdempotencyKey != "" {
-		// Before looking at the preset and the repository, so a retry still works if they were removed meanwhile.
+		// Before looking at the sandbox and the repository, so a retry still works if they were removed meanwhile.
 		rn, err := s.Store.RunByIdempotencyKey(ctx, n.Owner, n.IdempotencyKey, hash[:])
 		if !errors.Is(err, store.ErrNotFound) {
 			return rn, idempotencyError(err)

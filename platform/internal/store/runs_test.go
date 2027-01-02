@@ -20,7 +20,7 @@ var runStatuses = []string{run.StatusQueued, run.StatusRunning, run.StatusSuccee
 
 func newRun(owner, key, hash string) store.NewRun {
 	return store.NewRun{
-		Owner: owner, Name: "test run", Prompt: "hi", Spec: run.Spec{Harness: "codex", Preset: "default"},
+		Owner: owner, Name: "test run", Prompt: "hi", Spec: run.Spec{Harness: "codex", Sandbox: "default"},
 		IdempotencyKey: key, RequestHash: []byte(hash),
 	}
 }
