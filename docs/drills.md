@@ -302,7 +302,7 @@ Compose project. All schedules were due every minute, except where it says other
 | S6 | Temporal and worker down for 3 minutes; only Temporal down for 2 | `docker stop` | As in S5, within 10 seconds of the start |
 | S7 | Everything down for 3.5 minutes | `down`, remove the sandbox of the run at work, change, pause, remove and add a trigger, `up` | The lost run `failed: sandbox lost`, and then its trigger's missed tick started one run. The unchanged trigger ran once too. The changed, paused, removed and new ones started nothing for the missed ticks |
 | S8 | The run is really active | Worker down for 2 minutes during a 7-minute run | The missed tick waited 2 minutes, then `skipped` |
-| S9 | Cron expressions | 16 expressions, up to 1000 times each,, compared between Temporal and the parser of `config-check` | Temporal accepts all. The same times, except for `mon/2`, which for Temporal includes Sunday |
+| S9 | Cron expressions | 16 expressions, up to 1000 times each, compared between Temporal and the parser of `config-check` | Temporal accepts all. The same times, except for `mon/2`, which for Temporal includes Sunday |
 | S10 | Daylight saving time | Ask Temporal for the times of `30 2 * * *` in Berlin and `30 1 * * *` in New York around the changes of 2027 | None on March 28. Berlin: once on October 31, in winter time. New York: twice on November 7. `*/20 * * * *` in Berlin has a gap of 80 minutes on October 31 |
 | S11 | More than 1000 missed ticks | A schedule every second with the same policy and a workflow that ends at once; Temporal down for 18 minutes | One workflow, for the first missed tick |
 | S12 | Automatic stop on AWS | `idle.sh` in a container with imitated commands and times: a start of 45 minutes, a missed run of 90 minutes, then nothing | It stopped only 30 minutes after the run had ended |
@@ -337,3 +337,30 @@ Code event per second stood in for the agent, and costs were set in the database
 | L3 | Upgrade | The version without limits with four running runs, three queued ones and a follow-up waiting for a snapshot, then the migration and the new version | The four finished, and nothing started before that. The follow-up started first once the storage was back, as the oldest, then the others, two at a time |
 | L4 | Daily limit | `alice` at $10.30 | `429` for a run and a follow-up in the web UI, a tool error for both over MCP, with the amount, the limit and the time. Repeating an accepted request with its key returned its run |
 | L5 | Limit reached while runs wait | `alice` at $8.50 with one running run and one queued, then $10.30. Another user starts a run | The queued one waits with `daily_limit`, then fails with the message. The running one goes on, and the other user's run starts at once |
+
+## Mentions on GitHub
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code 2.1.296, a fake model API that runs the command in the request, and a fake GitHub (API
+of apps, comments and pull requests, and git over HTTPS), in a separate Compose project with a copy of the `up` task and files in place of the keychain.
+Not run against GitHub itself, and not with a real model.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| G1 | No app | `up` as before, then a mention | The stack works as before. `503` after 7.0 s; the listener's log says that the gateway needs an app |
+| G2 | Mention | A signed comment by someone with write access | `200` after 0.3 s, a run, and its result as a comment on the issue |
+| G3 | Repeated | The same comment with another `X-GitHub-Delivery`; another one ten times at once | One run each, the others `duplicate` |
+| G4 | Signature | None, and a wrong one | `401` |
+| G5 | Who and what | Read access, no access, mention at the end, another repository, the app's own comment, an edited one | `refused` with the reason, no run |
+| G6 | GitHub does not answer | `502`, `429`, and 8 s for each answer, while the permission is checked | `503` after 0.3, 0.5 and 5.4 s; no run |
+| G7 | Hostile result | Mentions, an image, HTML, `Fixes #1` and a command for another bot | All of it as text in a code block, with a broken `@` |
+| G8 | Token ends during a run | Tokens that are good for 12 s, and a run that waits 20 s between fetch and push | Three tokens; clone, push, draft pull request and its check all worked |
+| G9 | Pull request | A mention on one from the same repository and on one from a fork | The agent got the commits of both. From the first it opened a draft into its branch. Pushes to the fork's and to an existing branch were refused |
+| G10 | Lost answer | GitHub stores the comment and closes the connection | One comment; the second attempt found it |
+| G11 | Gateway killed | `docker kill` after GitHub had the comment and before the database knew | One comment; the second attempt found it |
+| G12 | Worker killed or stopped | During the run; before a run could start | Both runs `succeeded`, one comment each |
+| G13 | Locked conversation | `403` for two attempts, then open | Posted by the third. The run's events say that it is tried again |
+| G14 | No result | The agent ends without one | `The run failed. It has no result.` The run's error is not in the comment |
+| G15 | From a sandbox | `GET` and `POST` for comments, permissions, installations and tokens at the gateway, and the listener's name | `403` for all eight; no connection to the listener |
+| G16 | App not installed; broken key | Uninstall it; a key that is not one | The gateway says that the token is used, and mentions get `503`. With the broken key `up` fails and the gateway's log says why; without the app it works again |
+| G17 | Requests for the config file | Count them over all runs | One per run, and one more per commit and gateway start |
+| G18 | Secrets in logs | Search the logs of gateway, listener, worker and server for tokens and the key | 0 matches |
