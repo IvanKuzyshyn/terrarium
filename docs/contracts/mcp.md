@@ -9,7 +9,7 @@ Code, Codex, Cursor...) can start, follow, continue and cancel runs. Code: `plat
   under **Account**, so that each can be revoked. Runs started over MCP belong to the token's user.
 - Requests from the sandbox network → `403`, as for the HTTP API. Request bodies are limited to 200 KB.
 - The tools call the same functions as the HTTP handlers, so validation, limits, idempotency and
-  [authorization](api.md#authorization) are the same. Snapshots can be downloaded only over HTTP. Caller mistakes come back as
+  [authorization](api.md#authorization) are the same. Snapshots and the [log of trigger deliveries](api.md#triggers) are available only over HTTP. Caller mistakes come back as
   tool errors (`isError: true`) with the message, internal failures as "internal error".
 - When a client disconnects, its call stops. The run itself goes on.
 

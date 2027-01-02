@@ -55,7 +55,7 @@ export type Action = "cancel" | "follow_up" | "download_snapshot";
 
 export interface Run {
   id: string;
-  owner: string;
+  owner: string; // a user, or trigger:<name>
   name: string;
   status: RunStatus;
   cancel_requested: boolean;
@@ -89,6 +89,17 @@ export const isUnsafeRuntime = (run: Run) => Boolean(run.runtime) && run.runtime
 export interface RunList {
   runs: Run[];
   total: number;
+}
+
+// What became of an event that a trigger received. event_id is untrusted.
+export interface Delivery {
+  id: number;
+  trigger: string;
+  event_id?: string;
+  outcome: "started" | "duplicate" | "filtered" | "over_cap" | "refused";
+  reason?: string; // why it started no run
+  run_id?: string;
+  created_at: string;
 }
 
 export interface CreateRun {
