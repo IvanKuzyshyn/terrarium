@@ -446,7 +446,7 @@ paste the secret. It goes to the keychain, and from there only to the listener. 
 SECRET="$(security find-generic-password -a "$USER" -s terrarium-trigger-ci -w)"
 curl --fail-with-body http://127.0.0.1:8090/triggers/ci-failed \
   -H "Authorization: Bearer $SECRET" -H "Idempotency-Key: try-$(date +%s)" \
-  -d '{"conclusion":"failure","branch":"main","actor":"octocat"}'
+  --data-binary '{"conclusion":"failure","branch":"main","actor":"octocat"}'
 ```
 
 `up` warns about secrets that are missing or too short, whose triggers then refuse all requests, and about repositories that are not in
