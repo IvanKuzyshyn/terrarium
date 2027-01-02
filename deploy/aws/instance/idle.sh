@@ -12,7 +12,8 @@ mkdir -p "$state"
 minutes_since() { echo $((($(date +%s) - $(stat -c %Y "$state/$1")) / 60)); }
 
 # Session Manager has one such process for each open shell and each tunnel, and the web UI and the API can only
-# be reached through a tunnel. Checked before the runs: without a session, nobody can start one after that check.
+# be reached through a tunnel. Checked before the runs: without a session, only a schedule can start one after that
+# check.
 if pgrep -f '^[^ ]*/ssm-session-worker( |$)' > /dev/null; then
   touch "$state/used"
   exit 0

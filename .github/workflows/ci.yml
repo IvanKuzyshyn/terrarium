@@ -56,8 +56,15 @@ jobs:
       # The worker refuses to start without it.
       - name: Install gVisor
         run: sudo deploy/install-gvisor.sh
-      # Goes into the image; `mise run up` creates it on a developer machine.
-      - run: mkdir -p ~/.terrarium/config
+      # Goes into the image; `mise run up` creates it on a developer machine. The worker is healthy only once Temporal has
+      # accepted the schedule.
+      - run: |
+          mkdir -p ~/.terrarium/config/triggers
+          cat > ~/.terrarium/config/triggers/leap-day.yaml << 'END'
+          source: schedule
+          schedule: { cron: "*/20 8-18/2 29 feb *", time_zone: Europe/Berlin }
+          run: { sandbox: default, harness: claude-code, prompt: Say hello. }
+          END
       - run: docker compose -f deploy/compose.yaml run --rm --build migrate
       - run: docker compose -f deploy/compose.yaml run --rm temporal-schema
       - run: docker compose -f deploy/compose.yaml up -d --build --wait temporal temporal-ui storage storage-read server gateway worker

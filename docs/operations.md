@@ -307,28 +307,27 @@ downloads the browser first, which takes up to a minute; see
 A trigger starts a run when something happens outside Terrarium. There is one YAML file per trigger, in the directory `triggers`
 next to [your other files](#your-own), and it is checked and put to use in the same way. None is shipped.
 
-**This version has no source of events yet**, so `config-check` refuses every trigger file. Developers can [add
-one](trigger-sources.md). A file looks like this:
+**The only source in this version is `schedule`**, see [Schedules](#schedules). Developers can [add
+others](trigger-sources.md). This file, `triggers/dependencies.yaml`, starts a run at 06:30 on every weekday:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/trigger.json
-source: example
-secret: ci
-filter:
-  conclusion: failure
-  branch.name: [main, release]
-  actor: { not_in: [dependabot] }
+source: schedule
+schedule:
+  cron: "30 6 * * 1-5"
+  time_zone: Europe/Berlin
 run:
   sandbox: default
   repo: octocat/Hello-World
   harness: claude-code
-  prompt: Find out why the build failed.
+  prompt: Update the dependencies, run the tests and open a draft pull request.
 daily_cap_usd: 5
 ```
 
 | Field | |
 |---|---|
 | `source` | Where events come from |
+| `schedule` | When to start runs. Only for the source `schedule`, which requires it |
 | `secret` | Name of the secret with which senders prove who they are. Required if the source has senders. Never put the secret itself in the file |
 | `filter` | Optional. Without one, every event starts a run |
 | `run` | `sandbox`, `harness` and `prompt`, and optionally `repo` and `model` |
@@ -343,6 +342,13 @@ daily_cap_usd: 5
   field name starts no run instead of too many.
 - A name that itself has a dot cannot be used.
 
+```yaml
+filter:
+  conclusion: failure
+  branch.name: [main, release]
+  actor: { not_in: [dependabot] }
+```
+
 **What runs do with an event:**
 
 - The agent gets it as a file. It is untrusted: whoever can cause an event can write to your agent, so give the trigger a sandbox
@@ -355,6 +361,37 @@ daily_cap_usd: 5
 the reason ([contract](contracts/api.md#triggers)). Requests with wrong credentials are not.
 
 Triggers work only while Terrarium runs. Removing a file stops the trigger; its runs, queued ones too, go on.
+
+### Schedules
+
+| `schedule` | |
+|---|---|
+| `cron` | Five fields: minute, hour, day of month, month, day of week (0 is Sunday). Each is `*`, a number, a range `1-5`, a step `*/15` or a list of them with commas; months and days also have names like `jan` and `mon`. Put it in quotes, because YAML does not accept a `*` at the start |
+| `time_zone` | Optional, `UTC` by default. A name like `Europe/Berlin` |
+| `paused` | Optional. `true` starts no runs until you remove it |
+
+Like all files, they take effect with `mise run up`. The agent gets the planned time as its event:
+`{"planned_at":"2027-01-04T06:30:00+01:00","time_zone":"Europe/Berlin"}`.
+
+- **One run at a time.** If a run of the trigger is still queued or running at the next time, no other one is started, and the log of
+  deliveries says `skipped`. A follow-up by an admin does not count: it is the admin's run.
+- **After downtime, a missed schedule runs once**, no matter how many times it missed in up to a year. It starts as soon as Terrarium
+  is up, and `planned_at` is the first time it missed. The log does not list the others. If a run is still
+  recorded as active then, the missed one waits up to two minutes to see whether that is so, and is then `skipped`.
+- **A missed time counts only for the schedule that missed it.** If you add, change or unpause a schedule while Terrarium is down, it
+  starts with its next time. Changing something else in the file, such as the prompt, does not matter.
+- **Over the daily cap**, the time is logged as `over_cap` and not made up for.
+- **Not both kinds of day.** Cron programs disagree on what it means if the day of the month and the day of the week are both set, so that
+  is an error. One of them must be `*`.
+- **Check the minute.** `* 6 * * *` means every minute from 06:00 to 06:59, not once at 06:00. Terrarium does not refuse this: only one run
+  works at a time, and the daily cap limits what they cost.
+
+**Daylight saving time.** A time that the clock skips in spring does not happen on that day. In autumn, when an hour comes twice, a
+time in it happens once or twice, depending on the time zone: `30 2 * * *` once in Berlin, but `30 1 * * *` twice in New York. Schedules with
+several times an hour can miss those of the first of the two hours. To avoid all this, use `UTC` or another hour.
+
+Temporal keeps the schedules. Do not pause or change them in its web UI: Terrarium does not notice. If you delete one there, the next
+start of the worker makes it again. Schedules that you made yourself in the same Temporal are left alone.
 
 ## Snapshots
 

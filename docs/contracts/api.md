@@ -373,8 +373,8 @@ deliveries of each trigger.
 {
   "id": 7,
   "trigger": "ci-failures",
-  "event_id": "...",               // from the sender, untrusted; omitted if it had none that could be used
-  "outcome": "started|duplicate|filtered|over_cap|refused",
+  "event_id": "...",               // from the sender, untrusted; omitted if it had none that could be used. Of a schedule: the planned time in UTC
+  "outcome": "started|duplicate|filtered|skipped|over_cap|refused",
   "reason": "...",                 // why it started no run; names fields of the event, never their values
   "run_id": "uuid",                // for started, and for duplicate the run of the first delivery
   "created_at": "RFC3339"
@@ -386,10 +386,11 @@ deliveries of each trigger.
 | `started` | Has a run. It can wait in the [queue](#queue) like any other |
 | `duplicate` | Had started a run before. Each event starts at most one run, also when it arrives twice at the same moment, and no matter how long ago it was |
 | `filtered` | Does not match the trigger's filter |
+| `skipped` | Is the time of a [schedule](../operations.md#schedules) that came while an earlier run of it was queued or running |
 | `over_cap` | Came when the daily cap was reached |
 | `refused` | Has no usable id, is not a JSON object or is too large, or the trigger's repository is not in `TERRARIUM_GITHUB_REPOS` |
 
-An event that started no run is judged again when its sender repeats it. The run and the log entry are stored together. If
+An event that started no run is judged again when its sender repeats it; a schedule never does. The run and the log entry are stored together. If
 the server dies right after that, the worker starts the run within about 30 seconds; if it dies before, nothing was stored and the
 sender has to repeat the event.
 
