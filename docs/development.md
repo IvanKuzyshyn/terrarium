@@ -5,10 +5,10 @@
 | Path | Contents |
 |---|---|
 | `mise.toml` | Required tools (pinned) and every developer command: `mise tasks` |
-| `platform/` | Go module: API server, gateway, worker, sandboxd, credentials CLI (`cmd/`, `internal/`), runtime config (`config/`: sandboxes, network policies, prices), sandbox image (`images/agent`) and a Go-only `Makefile` |
+| `platform/` | Go module: API server, gateway, worker, sandboxd, credentials CLI (`cmd/`, `internal/`), runtime config (`config/`: sandboxes, network policies, prices; operators can add triggers), sandbox image (`images/agent`) and a Go-only `Makefile` |
 | `web/` | Next.js web UI; `web/README.md` has its checks and a mock API |
 | `deploy/` | `compose.yaml`, the control-plane `Dockerfile`, the macOS VM (`lima.yaml`) and Terraform for AWS (`aws/`) |
-| `docs/` | Operations, contracts, JSON Schemas of the configuration files, decisions, threat model, drills, research |
+| `docs/` | Operations, contracts, how to add a [trigger source](trigger-sources.md), JSON Schemas of the configuration files, decisions, threat model, drills, research |
 
 ## Tests
 
@@ -20,7 +20,8 @@ This starts Postgres, runs `go vet` and `go test` in `platform/`, and lints and 
 UI. The Go suite covers the run workflow (crash and reattach, cancel, timeout, spending limits, results, lost sandbox,
 orphan cleanup, lost start or cancel), snapshots (hostile archives, limits, secrets, expiry), follow-ups (fallbacks, branches, chains), the gateway (key swap, route allowlist, budget, usage
 accounting, CONNECT allowlist, GitHub repository, branch and pull request checks), sandboxd and the API (auth,
-authorization, snapshot downloads, idempotency, daily limit, SSE), and the queue with concurrent workers. It needs Postgres but no Temporal server.
+authorization, snapshot downloads, idempotency, daily limit, SSE), the queue with concurrent workers, and triggers (filters, hostile,
+repeated and concurrent events, daily cap), with the example source of the guide. It needs Postgres but no Temporal server.
 
 The JSON Schemas in `docs/schemas` are generated from the Go types. After a change, run
 `go test ./internal/catalog -update` in `platform/`; a test fails if they are out of date or judge a value differently from the Go code.

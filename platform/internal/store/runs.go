@@ -76,6 +76,10 @@ type NewRun struct {
 	// IdempotencyKey is unique per owner; empty means the request is never deduplicated.
 	IdempotencyKey string
 	RequestHash    []byte
+	// Event and DailyCapUSD are for the runs of triggers.
+	Event string
+	// DailyCapUSD takes the place of the users' daily limit.
+	DailyCapUSD float64
 }
 
 type RunEvent struct {
@@ -122,40 +126,47 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 // CreateRun inserts a queued run. If the owner already used the idempotency key, it returns the
 // existing run for the same request and ErrIdempotencyConflict for a different one.
 func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
-	spec, err := json.Marshal(n.Spec)
-	if err != nil {
-		return Run{}, err
-	}
 	var r Run
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var branch string
-		if n.FollowUpOf != nil {
-			if branch, err = publishedBranch(ctx, tx, *n.FollowUpOf); err != nil {
-				return err
-			}
-		}
-		// The unique constraint makes a concurrent insert of the same key wait for this one.
-		r, err = scanRun(tx.QueryRow(ctx, `
-			INSERT INTO runs (id, owner, name, prompt, spec, idempotency_key, request_hash, follow_up_of, start_clean, branch)
-			VALUES ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''))
-			ON CONFLICT (owner, idempotency_key) DO NOTHING RETURNING `+runCols,
-			uuid.New(), n.Owner, n.Name, n.Prompt, spec, n.IdempotencyKey, n.RequestHash, n.FollowUpOf, n.StartClean, branch))
-		if err != nil {
-			return err
-		}
-		if n.FollowUpOf != nil {
-			// Not always the owner of that run.
-			err = appendRunEvent(ctx, tx, *n.FollowUpOf, EventSystem, map[string]string{"message": "continued by " + n.Owner + " in run " + r.ID.String()})
-			if err != nil {
-				return err
-			}
-		}
-		return appendRunEvent(ctx, tx, r.ID, EventLifecycle, map[string]string{"status": r.Status, "message": "run created"})
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		r, err = createRun(ctx, tx, n)
+		return err
 	})
 	if errors.Is(err, ErrNotFound) {
 		return s.RunByIdempotencyKey(ctx, n.Owner, n.IdempotencyKey, n.RequestHash)
 	}
 	return r, err
+}
+
+// createRun returns ErrNotFound if the owner already used the idempotency key.
+func createRun(ctx context.Context, tx pgx.Tx, n NewRun) (Run, error) {
+	spec, err := json.Marshal(n.Spec)
+	if err != nil {
+		return Run{}, err
+	}
+	var branch string
+	if n.FollowUpOf != nil {
+		if branch, err = publishedBranch(ctx, tx, *n.FollowUpOf); err != nil {
+			return Run{}, err
+		}
+	}
+	// The unique constraint makes a concurrent insert of the same key wait for this one.
+	r, err := scanRun(tx.QueryRow(ctx, `
+		INSERT INTO runs (id, owner, name, prompt, spec, idempotency_key, request_hash, follow_up_of, start_clean, branch, event, daily_cap_usd)
+		VALUES ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), nullif($11, ''), nullif($12::float8, 0))
+		ON CONFLICT (owner, idempotency_key) DO NOTHING RETURNING `+runCols,
+		uuid.New(), n.Owner, n.Name, n.Prompt, spec, n.IdempotencyKey, n.RequestHash, n.FollowUpOf, n.StartClean, branch, n.Event, n.DailyCapUSD))
+	if err != nil {
+		return Run{}, err
+	}
+	if n.FollowUpOf != nil {
+		// Not always the owner of that run.
+		err = appendRunEvent(ctx, tx, *n.FollowUpOf, EventSystem, map[string]string{"message": "continued by " + n.Owner + " in run " + r.ID.String()})
+		if err != nil {
+			return Run{}, err
+		}
+	}
+	return r, appendRunEvent(ctx, tx, r.ID, EventLifecycle, map[string]string{"status": r.Status, "message": "run created"})
 }
 
 // RunByIdempotencyKey returns the run the owner created with key, ErrNotFound if there is none, or

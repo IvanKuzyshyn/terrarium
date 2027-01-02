@@ -21,7 +21,9 @@ var update = flag.Bool("update", false, "write docs/schemas")
 func schemaOf[T any](t *testing.T, title string) *jsonschema.Schema {
 	t.Helper()
 	zero := 0.0
-	maxLength := maxHost
+	maxLength, promptLength, one := maxHost, maxTriggerPromptBytes, 1
+	filterValue := &jsonschema.Schema{Types: []string{"string", "integer", "boolean"}}
+	filterValues := &jsonschema.Schema{Type: "array", MinItems: &one, Items: filterValue}
 	s, err := jsonschema.For[T](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[text](): {Type: "string", Pattern: `\S`},
 		reflect.TypeFor[host](): {Type: "string", Pattern: hostPattern.String(), MaxLength: &maxLength},
@@ -30,6 +32,15 @@ func schemaOf[T any](t *testing.T, title string) *jsonschema.Schema {
 		reflect.TypeFor[guard]():    {Type: "string", Enum: []any{run.GuardOff, run.GuardMonitor, run.GuardBlock}},
 		reflect.TypeFor[quantity](): {Type: "number", ExclusiveMinimum: &zero},
 		reflect.TypeFor[count]():    {Type: "integer", ExclusiveMinimum: &zero},
+
+		reflect.TypeFor[secretName]():  {Type: "string", Pattern: namePattern.String()},
+		reflect.TypeFor[harnessName](): {Type: "string", Enum: []any{run.HarnessClaude, run.HarnessCodex}},
+		reflect.TypeFor[prompt]():      {Type: "string", Pattern: `\S`, MaxLength: &promptLength},
+		reflect.TypeFor[repo](): {Type: "string", Pattern: `^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`,
+			Not: &jsonschema.Schema{Pattern: `(/\.{1,2}|\.git)$`}},
+		reflect.TypeFor[Filter](): {Type: "object", PropertyNames: &jsonschema.Schema{Pattern: `^[^.]+(\.[^.]+)*$`},
+			AdditionalProperties: &jsonschema.Schema{AnyOf: []*jsonschema.Schema{filterValue, filterValues,
+				{Type: "object", Properties: map[string]*jsonschema.Schema{"not_in": filterValues}, Required: []string{"not_in"}, AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}}}}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -48,12 +59,13 @@ func schemas(t *testing.T) map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
 		sandboxDir: schemaOf[sandboxFile](t, "Terrarium sandbox"),
 		policyDir:  schemaOf[policyFile](t, "Terrarium network policy"),
+		triggerDir: schemaOf[triggerFile](t, "Terrarium trigger"),
 	}
 }
 
 func TestPublishedSchemasAreCurrent(t *testing.T) {
 	g := NewWithT(t)
-	for kind, file := range map[string]string{sandboxDir: "sandbox.json", policyDir: "network-policy.json"} {
+	for kind, file := range map[string]string{sandboxDir: "sandbox.json", policyDir: "network-policy.json", triggerDir: "trigger.json"} {
 		want, err := json.MarshalIndent(schemas(t)[kind], "", "  ")
 		g.Expect(err).NotTo(HaveOccurred())
 		path := filepath.Join("../../../docs/schemas", file)
@@ -73,6 +85,12 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 			t.Fatalf("%q is not in the valid file", old)
 		}
 		return strings.Replace(valid, old, new, 1)
+	}
+	trigger := func(old, new string) string {
+		if !strings.Contains(validTrigger, old) {
+			t.Fatalf("%q is not in the valid trigger", old)
+		}
+		return strings.Replace(validTrigger, old, new, 1)
 	}
 	type test struct {
 		kind, content string
@@ -107,6 +125,32 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		{sandboxDir, sandbox("guard", "runtime: runsc\nguard"), false},
 		{policyDir, "allow: []", true},
 		{policyDir, "allow:", false},
+		{triggerDir, validTrigger, true},
+		{triggerDir, trigger("  repo: octo/hello\n", ""), true},
+		{triggerDir, trigger("  model: m\n", ""), true},
+		{triggerDir, trigger("daily_cap_usd: 2.5\n", ""), true},
+		{triggerDir, trigger("source: hook\n", ""), false},
+		{triggerDir, trigger("  sandbox: default\n", ""), false},
+		{triggerDir, trigger("  harness: claude-code\n", ""), false},
+		{triggerDir, trigger("  prompt: Find out why it failed.\n", ""), false},
+		{triggerDir, trigger("claude-code", "gpt"), false},
+		{triggerDir, trigger("secret: ci", "secret: Hunter2"), false},
+		{triggerDir, trigger("octo/hello", "hello"), false},
+		{triggerDir, trigger("octo/hello", "octo/.."), false},
+		{triggerDir, trigger("octo/hello", "octo/hello.git"), false},
+		{triggerDir, trigger("octo/hello", "octo/.github"), true},
+		{triggerDir, trigger("2.5", "0"), false},
+		{triggerDir, trigger(" failure", " 1.5"), false},
+		{triggerDir, trigger(" failure", " -1"), true},
+		{triggerDir, trigger(" failure", ""), false},
+		{triggerDir, trigger("workflow.conclusion", "workflow."), false},
+		{triggerDir, trigger("workflow.conclusion", ".workflow"), false},
+		{triggerDir, trigger("[main, 7, true]", "[]"), false},
+		{triggerDir, trigger("[main, 7, true]", "[[main]]"), false},
+		{triggerDir, trigger("not_in", "in"), false},
+		{triggerDir, trigger(`[dependabot, "9"]`, "dependabot"), false},
+		{triggerDir, trigger(`[dependabot, "9"]`, "[]"), false},
+		{triggerDir, trigger(`not_in: [dependabot, "9"]`, "not_in: [x], in: [y]"), false},
 		{policyDir, "{}", true},
 		{policyDir, "extends: [registry]\nallow: [a.example]\ndeny: [b.example]", true},
 		{policyDir, "extends: registry", false},
@@ -130,7 +174,7 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 	for _, c := range tests {
 		t.Run(c.content, func(t *testing.T) {
 			g := NewWithT(t)
-			_, err := Load(write(t, map[string]string{c.kind + "/x.yaml": c.content}))
+			_, err := LoadWithSources(testSources, write(t, map[string]string{c.kind + "/x.yaml": c.content}))
 			g.Expect(err == nil).To(Equal(c.ok), "Load: %v", err)
 
 			var v any

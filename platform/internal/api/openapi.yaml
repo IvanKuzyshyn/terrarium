@@ -7,7 +7,7 @@ info:
 
     Create an API token in the web UI, under Account, and send it as `Authorization: Bearer <token>`.
     Every user can read every run; only its owner, the user who started it, and admins can cancel it, follow
-    up on it or download its snapshot. Statuses and events: `docs/contracts/api.md`.
+    up on it or download its snapshot. If a trigger started it, only admins can. Statuses and events: `docs/contracts/api.md`.
     Every operation can also answer `500` with an `Error`.
 servers:
   - url: /
@@ -16,6 +16,7 @@ security:
 tags:
   - name: Auth
   - name: Runs
+  - name: Triggers
   - name: Catalog
 
 paths:
@@ -481,6 +482,38 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/RunNotFound" }
 
+  /trigger-deliveries:
+    get:
+      tags: [Triggers]
+      summary: List trigger deliveries
+      description: |
+        What became of each event that a trigger received from a known sender, newest first. Every user can read it. The
+        last 1000 deliveries of each trigger are kept.
+      operationId: listTriggerDeliveries
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: One page of deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [deliveries, total]
+                properties:
+                  deliveries:
+                    type: array
+                    items: { $ref: "#/components/schemas/Delivery" }
+                  total: { type: integer, description: How many are kept. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
 components:
   securitySchemes:
     bearer:
@@ -630,7 +663,7 @@ components:
         [id, owner, name, status, cancel_requested, harness, sandbox, tokens_used, cost_usd, cost_complete, allowed_actions, created_at]
       properties:
         id: { type: string, format: uuid }
-        owner: { type: string, description: The user who started it. }
+        owner: { type: string, description: "The user who started it, or `trigger:<name>` if a trigger did.", examples: [alice] }
         name: { type: string }
         status: { $ref: "#/components/schemas/RunStatus" }
         cancel_requested: { type: boolean, description: True once a running run was asked to stop. }
@@ -662,6 +695,24 @@ components:
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
+
+    Delivery:
+      type: object
+      additionalProperties: false
+      required: [id, trigger, outcome, created_at]
+      properties:
+        id: { type: integer }
+        trigger: { type: string, description: Name of the trigger file. }
+        event_id: { type: string, description: "The id that the sender gave the event; untrusted. Missing if it had none that could be used." }
+        outcome:
+          type: string
+          enum: [started, duplicate, filtered, over_cap, refused]
+          description: |
+            `started`: a run. `duplicate`: the same event had started a run before. `filtered`: the trigger's filter does not
+            match. `over_cap`: the trigger's daily cap is reached. `refused`: the event or the trigger cannot be used.
+        reason: { type: string, description: Why it started no run. }
+        run_id: { type: string, format: uuid, description: "The run that the event started, now or before." }
+        created_at: { type: string, format: date-time }
 
     Network:
       type: object

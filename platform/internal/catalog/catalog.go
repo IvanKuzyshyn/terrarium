@@ -1,4 +1,4 @@
-// Package catalog loads the files for sandboxes and network policies and resolves them into a frozen run.Spec.
+// Package catalog loads the files for sandboxes, network policies and triggers and resolves them into a frozen run.Spec.
 package catalog
 
 import (
@@ -21,6 +21,7 @@ import (
 const (
 	sandboxDir = "sandboxes"
 	policyDir  = "network-policies"
+	triggerDir = "triggers"
 	// pricingFile is read by package pricing.
 	pricingFile = "pricing.yaml"
 )
@@ -54,12 +55,16 @@ type file[T any] struct {
 type Catalog struct {
 	sandboxes map[string]file[sandboxFile]
 	policies  map[string]file[policyFile]
+	triggers  map[string]file[triggerFile]
 	digest    string
 }
 
 // Load reads the files in dirs. A file replaces the one with the same name in an earlier directory. The error
 // lists everything that is wrong.
-func Load(dirs ...string) (*Catalog, error) {
+func Load(dirs ...string) (*Catalog, error) { return LoadWithSources(sources, dirs...) }
+
+// LoadWithSources is Load for triggers with other sources than those of this version.
+func LoadWithSources(sources map[string]Source, dirs ...string) (*Catalog, error) {
 	var errs []error
 	for i, dir := range dirs {
 		entries, err := os.ReadDir(dir)
@@ -72,8 +77,8 @@ func Load(dirs ...string) (*Catalog, error) {
 				misplaced = true
 			}
 			// Ignoring it would leave a shipped file in force that the operator wanted to replace.
-			if misplaced && name != sandboxDir && name != policyDir && !hidden(name) && !(i == 0 && name == pricingFile) {
-				errs = append(errs, fmt.Errorf("%s: not expected here; files belong in %s or %s", filepath.Join(dir, name), sandboxDir, policyDir))
+			if misplaced && name != sandboxDir && name != policyDir && name != triggerDir && !hidden(name) && !(i == 0 && name == pricingFile) {
+				errs = append(errs, fmt.Errorf("%s: not expected here; files belong in %s, %s or %s", filepath.Join(dir, name), sandboxDir, policyDir, triggerDir))
 			}
 		}
 	}
@@ -82,6 +87,8 @@ func Load(dirs ...string) (*Catalog, error) {
 	errs = append(errs, err)
 	policies, err := read[policyFile](dirs, policyDir, digest)
 	errs = append(append(errs, err), checkExtends(policies)...)
+	triggers, err := read[triggerFile](dirs, triggerDir, digest)
+	errs = append(errs, err, checkTriggers(triggers, sandboxes, sources))
 	for _, name := range slices.Sorted(maps.Keys(sandboxes)) {
 		s := sandboxes[name]
 		if p := string(s.value.NetworkPolicy); p != "" && policies[p].path == "" {
@@ -94,7 +101,7 @@ func Load(dirs ...string) (*Catalog, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	return &Catalog{sandboxes, policies, hex.EncodeToString(digest.Sum(nil))}, nil
+	return &Catalog{sandboxes, policies, triggers, hex.EncodeToString(digest.Sum(nil))}, nil
 }
 
 func hidden(name string) bool { return strings.HasPrefix(name, ".") }
@@ -157,6 +164,9 @@ func (c *Catalog) Files() []string {
 	for _, name := range slices.Sorted(maps.Keys(c.policies)) {
 		paths = append(paths, c.policies[name].path)
 	}
+	for _, name := range slices.Sorted(maps.Keys(c.triggers)) {
+		paths = append(paths, c.triggers[name].path)
+	}
 	return paths
 }
 
@@ -169,7 +179,7 @@ type Request struct {
 
 // Resolve freezes the settings that the named sandbox has now.
 func (c *Catalog) Resolve(r Request) (run.Spec, error) {
-	if r.Harness != run.HarnessClaude && r.Harness != run.HarnessCodex {
+	if !run.ValidHarness(r.Harness) {
 		return run.Spec{}, fmt.Errorf("unknown harness %q", r.Harness)
 	}
 	name := r.Sandbox

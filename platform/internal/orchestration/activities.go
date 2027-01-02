@@ -131,7 +131,11 @@ func (a *Activities) Provision(ctx context.Context, id uuid.UUID) error {
 			return err
 		}
 	}
-	for _, f := range harness.SetupFiles(id.String(), r.Spec, a.Gateway, r.FollowUp) {
+	event, err := a.Store.Event(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, f := range harness.SetupFiles(id.String(), r.Spec, a.Gateway, r.FollowUp, event) {
 		if err := c.PutFile(ctx, f.Path, f.Data, fs.FileMode(f.Mode)); err != nil {
 			return fmt.Errorf("write %s: %w", f.Path, err)
 		}

@@ -1,13 +1,27 @@
 // Package run holds the run domain: one request with a frozen Spec and at most one outcome.
 package run
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Harness identifiers.
 const (
 	HarnessClaude = "claude-code"
 	HarnessCodex  = "codex"
 )
+
+func ValidHarness(h string) bool { return h == HarnessClaude || h == HarnessCodex }
+
+// No user name can have a colon (auth.CheckUserName and the table users), so no user is ever taken for the
+// owner of a trigger's run.
+const triggerOwner = "trigger:"
+
+// TriggerOwner is the owner of the runs that a trigger starts.
+func TriggerOwner(trigger string) string { return triggerOwner + trigger }
+
+func OwnedByTrigger(owner string) bool { return strings.HasPrefix(owner, triggerOwner) }
 
 // Injection guard modes: what the gateway does when new tool output in an inference request
 // matches an injection rule.

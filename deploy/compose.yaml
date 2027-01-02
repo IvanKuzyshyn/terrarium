@@ -5,7 +5,7 @@ x-control-plane: &control-plane
     context: ../platform
     dockerfile: ../deploy/Dockerfile
     additional_contexts:
-      # The operator's files for sandboxes and network policies. The directory must exist.
+      # The operator's files for sandboxes, network policies and triggers. The directory must exist.
       custom-config: ${TERRARIUM_CUSTOM_CONFIG_DIR:-${HOME}/.terrarium/config}
   image: terrarium-control-plane:local
   environment: &cp-env

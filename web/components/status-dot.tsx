@@ -1,7 +1,8 @@
 import { capitalize } from "@/lib/format";
 import { isCancelling, type Run } from "@/lib/types";
 
-// The API's run statuses, plus "cancelling" for a run that was asked to stop but has not ended.
+// The API's run statuses, plus "cancelling" for a run that was asked to stop but has not ended, and the outcomes of
+// trigger deliveries.
 const DOT: Record<string, string> = {
   queued: "bg-slate-400",
   running: "bg-sky-400 animate-pulse",
@@ -10,6 +11,9 @@ const DOT: Record<string, string> = {
   failed: "bg-red-500",
   needs_input: "bg-amber-400",
   cancelled: "bg-zinc-500",
+  started: "bg-emerald-400",
+  over_cap: "bg-amber-400",
+  refused: "bg-red-500",
 };
 
 const TEXT: Record<string, string> = {
@@ -20,6 +24,9 @@ const TEXT: Record<string, string> = {
   failed: "text-red-300",
   needs_input: "text-amber-300",
   cancelled: "text-zinc-400",
+  started: "text-emerald-300",
+  over_cap: "text-amber-300",
+  refused: "text-red-300",
 };
 
 export function RunStatusDot({ run }: { run: Run }) {

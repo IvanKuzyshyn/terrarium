@@ -131,7 +131,7 @@ If an account may be compromised, disable it, enable it and reset the password: 
 tokens working.
 
 Every user can see every run. Only the user who started a run and admins can cancel it, follow up on it or download its
-snapshot. A follow-up belongs to whoever starts it: an admin who continues someone else's run pays for it from their own
+snapshot; if a [trigger](#triggers) started it, only admins can. A follow-up belongs to whoever starts it: an admin who continues someone else's run pays for it from their own
 daily limit. An admin cannot manage users in the web UI or the API.
 
 Users change their password and manage their API tokens in the web UI under **Account**.
@@ -147,6 +147,7 @@ passwords through your browser.
 |---|---|---|
 | `TERRARIUM_MAX_RUNS` | 2 | Runs at work at once, of all users. Others wait in a queue and start in order. Each may use 4 GB of memory |
 | `TERRARIUM_USER_DAILY_LIMIT_USD` | 10 | What the runs that a user starts on one day (UTC) may cost. Then the user cannot start more until midnight UTC, and the user's queued runs fail |
+| `daily_cap_usd` in a [trigger file](#triggers) | 10 | What the runs of that trigger may cost per day, apart from the users' limits. Events over it start no run |
 | `limits` in a [sandbox file](#sandboxes-and-network-policies) | $2, 30 minutes | Each run |
 
 Admins have the same daily limit. It can be exceeded by one run's cost limit and a few requests; the
@@ -300,6 +301,60 @@ the repository is.
 With `"sandbox": "browser"` the agent can test web pages in a headless Chromium, for example with Playwright. It
 downloads the browser first, which takes up to a minute; see
 [A headless browser](contracts/sandboxd.md#a-headless-browser).
+
+## Triggers
+
+A trigger starts a run when something happens outside Terrarium. There is one YAML file per trigger, in the directory `triggers`
+next to [your other files](#your-own), and it is checked and put to use in the same way. None is shipped.
+
+**This version has no source of events yet**, so `config-check` refuses every trigger file. Developers can [add
+one](trigger-sources.md). A file looks like this:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/trigger.json
+source: example
+secret: ci
+filter:
+  conclusion: failure
+  branch.name: [main, release]
+  actor: { not_in: [dependabot] }
+run:
+  sandbox: default
+  repo: octocat/Hello-World
+  harness: claude-code
+  prompt: Find out why the build failed.
+daily_cap_usd: 5
+```
+
+| Field | |
+|---|---|
+| `source` | Where events come from |
+| `secret` | Name of the secret with which senders prove who they are. Required if the source has senders. Never put the secret itself in the file |
+| `filter` | Optional. Without one, every event starts a run |
+| `run` | `sandbox`, `harness` and `prompt`, and optionally `repo` and `model` |
+| `daily_cap_usd` | Optional, 10 by default. See [Limits](#limits) |
+
+**The filter** names fields of the event, nested ones with dots. Each must have the given value, one of a list, or with
+`not_in` none of a list, and all conditions must be met.
+
+- Values are texts, whole numbers or `true` and `false`. They are compared as text, with upper and lower case: `5` is the same as
+  `"5"`.
+- A field that is missing, `null`, a list, an object or a fraction never meets a condition, **not even `not_in`**. So a typo in a
+  field name starts no run instead of too many.
+- A name that itself has a dot cannot be used.
+
+**What runs do with an event:**
+
+- The agent gets it as a file. It is untrusted: whoever can cause an event can write to your agent, so give the trigger a sandbox
+  and a repository that you would give to a stranger's text. It cannot change the sandbox, network policy, repository or prompt.
+- The run belongs to the trigger. Everyone can see it, and only admins can cancel it, follow up on it or download its snapshot.
+- The limit of concurrent runs applies to the runs of triggers and users together.
+- `repo` must also be in `TERRARIUM_GITHUB_REPOS`. `config-check` does not know that setting: events are logged as `refused` then.
+
+**Why did nothing start?** In the web UI, open **triggers** in the line under **Runs**. Each event from a known sender is listed there with
+the reason ([contract](contracts/api.md#triggers)). Requests with wrong credentials are not.
+
+Triggers work only while Terrarium runs. Removing a file stops the trigger; its runs, queued ones too, go on.
 
 ## Snapshots
 

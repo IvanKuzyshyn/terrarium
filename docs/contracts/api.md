@@ -31,6 +31,7 @@ The same operations are available as MCP tools: [mcp.md](mcp.md).
 | `POST` | `/runs/{id}/follow-up` | `{"prompt":"...", "name":"..."?, "model":"..."?, "start_clean":false?}`, optional header `Idempotency-Key` | `202 Run`, the new run; see [Follow-ups](#follow-ups) |
 | `GET` | `/runs/{id}/snapshot` | – | `200`, a `.tar.gz` file; see [Downloading a snapshot](#downloading-a-snapshot) |
 | `GET` | `/runs/{id}/events` | query `after`, `kind`, `limit` (1–1000, default 500) | `200 {"events":[RunEvent],"next_after":<id>}`; with `Accept: text/event-stream` an SSE stream |
+| `GET` | `/trigger-deliveries` | query `limit` (1–200, default 50), `offset` | `200 {"deliveries":[Delivery],"total":n}`, newest first; see [Triggers](#triggers) |
 
 Validation: `name` required, 1–120 characters after trimming, not unique (runs are identified by `id`
 only). `prompt` non-empty, ≤ 100 KB. `repo` is `owner/name` (GitHub repository, cloned into
@@ -78,6 +79,7 @@ follow up on it or download its snapshot; anyone else gets `403`. The kind of to
   allows it now. The web UI and MCP clients use it instead of knowing the rule.
 - The owner is the user who started the run. A follow-up belongs to whoever starts it, also when an admin continues
   the run of someone else: it counts toward the [daily limit](#daily-limit) of that admin, not of the earlier run's owner.
+- A run that a [trigger](#triggers) started belongs to `trigger:<name>`. That is no user, so only admins can act on it.
 - The run's events name who cancelled it, continued it or downloaded its snapshot.
 
 The rule is a `Policy` (`platform/internal/authz`), separate from how users log in. The HTTP API and MCP ask it before
@@ -122,7 +124,7 @@ and returns it with `200`, so a cancel that loses the race against completion is
 // Run
 {
   "id": "uuid",
-  "owner": "alice",
+  "owner": "alice",                // or "trigger:<name>"
   "name": "fix flaky test",
   "status": "queued|running|succeeded|failed|needs_input|cancelled",
   "cancel_requested": false,       // true once a running run was asked to stop
@@ -189,7 +191,8 @@ go on.
 
 ### Daily limit
 
-The runs that a user starts on one day may cost $10 (`TERRARIUM_USER_DAILY_LIMIT_USD`). Admins have the same limit.
+The runs that a user starts on one day may cost $10 (`TERRARIUM_USER_DAILY_LIMIT_USD`). Admins have the same limit. Each
+[trigger](#triggers) has a daily cap of its own instead, which works in the same way.
 `spending` in `GET /whoami` has the current numbers.
 
 - **A day** is a calendar day in UTC. A run counts with its whole cost for the day it started on, not the day it was created
@@ -347,6 +350,48 @@ of its own.
 that run is itself a follow-up whose agent never started, the snapshot and conversation are taken from the run
 before it. A run can have several follow-ups, also at once. They share its branch but not their
 workspaces: the second push is refused by GitHub as not a fast-forward, and that agent has to merge first.
+
+### Triggers
+
+A [trigger file](../operations.md#triggers) starts a run when an event arrives. The run belongs to `trigger:<name>` and is
+named after the trigger. Everything about it comes from the file; the event can change nothing.
+
+- **The event** is a JSON object of at most 256 KB, in `/home/agent/.terrarium/event.json`. The run's prompt is the file's, and a
+  fixed note that says where the event is and that it is data, not instructions. Setup commands can read the file too.
+- **Follow-ups** of the run find the same file, also with `start_clean`, and their instructions repeat the note. They belong to the
+  admin who starts them and count toward that admin's daily limit, not the trigger's cap.
+- **The cap** is the one the file had when the run was created. A new run starts only while what today's runs have used, and what
+  queued and running ones may still use, is below it. So a day costs less than the cap plus one run's cost limit and requests in
+  flight, as for [users](#daily-limit), and a burst of events cannot fill the queue.
+
+`GET /trigger-deliveries` is the log of all events from known senders. Every user can read it, in the web UI under
+**Runs > triggers** too. MCP has no tool for it. It has none of an event's content except the id, and keeps the last 1000
+deliveries of each trigger.
+
+```jsonc
+// Delivery
+{
+  "id": 7,
+  "trigger": "ci-failures",
+  "event_id": "...",               // from the sender, untrusted; omitted if it had none that could be used
+  "outcome": "started|duplicate|filtered|over_cap|refused",
+  "reason": "...",                 // why it started no run; names fields of the event, never their values
+  "run_id": "uuid",                // for started, and for duplicate the run of the first delivery
+  "created_at": "RFC3339"
+}
+```
+
+| `outcome` | The event |
+|---|---|
+| `started` | Has a run. It can wait in the [queue](#queue) like any other |
+| `duplicate` | Had started a run before. Each event starts at most one run, also when it arrives twice at the same moment, and no matter how long ago it was |
+| `filtered` | Does not match the trigger's filter |
+| `over_cap` | Came when the daily cap was reached |
+| `refused` | Has no usable id, is not a JSON object or is too large, or the trigger's repository is not in `TERRARIUM_GITHUB_REPOS` |
+
+An event that started no run is judged again when its sender repeats it. The run and the log entry are stored together. If
+the server dies right after that, the worker starts the run within about 30 seconds; if it dies before, nothing was stored and the
+sender has to repeat the event.
 
 ### Events
 

@@ -396,6 +396,11 @@ const server = http.createServer(async (req, res) => {
     const matching = [...runs.values()].reverse().filter((r) => !statuses.length || statuses.includes(r.status));
     return send(res, 200, { runs: matching.slice(offset, offset + limit).map((r) => view(r, owner, false)), total: matching.length });
   }
+  if (is("GET", "/trigger-deliveries")) {
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    return send(res, 200, { deliveries: deliveries.slice(offset, offset + limit), total: deliveries.length });
+  }
   if (is("POST", "/runs")) {
     const body = await readJSON(req);
     const error = invalid(body);
@@ -493,6 +498,16 @@ function seedPast(i) {
 for (let i = 69; i >= 0; i--) seedPast(i);
 createRun("dev", { name: "Migrate billing cron to queues", harness: "claude-code", prompt: "Migrate the billing cron job to the job queue. Take it slow.", repo: "acme/payments" });
 createRun("mallory", { name: "Find which hosts the build needs", harness: "codex", prompt: "Find which hosts the build needs. Take it slow." });
+
+const triggered = createRun("trigger:ci-failures", { name: "ci-failures", harness: "claude-code", prompt: "Find out why the build failed.", repo: "acme/web" });
+// Newest first. Event ids are untrusted input.
+const deliveries = [
+  { outcome: "duplicate", event_id: "build-1", reason: "the same event has already started a run", run_id: triggered.id },
+  { outcome: "started", event_id: "build-1", run_id: triggered.id },
+  { outcome: "filtered", event_id: "<b>x</b>" + "y".repeat(240), reason: 'the field "workflow_run.conclusion" does not match' },
+  { outcome: "over_cap", event_id: "build-0", reason: "daily cap of $10.00 reached: today's runs have used $9.20, and those that have not ended may still use $2.00" },
+  { outcome: "refused", reason: "the event has no usable id" },
+].map((d, i) => ({ id: 100 - i, trigger: "ci-failures", created_at: new Date(Date.now() - i * 240_000).toISOString(), ...d }));
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`terrarium mock API on http://127.0.0.1:${PORT} (API token: dev-token, password of every user: ${PASSWORD})`);
