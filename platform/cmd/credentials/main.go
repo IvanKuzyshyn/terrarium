@@ -1,24 +1,31 @@
 // Command credentials stores the credentials that Terrarium uses in the macOS keychain: the Anthropic
-// and OpenAI API keys, the GitHub token and the secrets of triggers. It runs on the host, never in a
+// and OpenAI API keys, the GitHub token or App, and the secrets of triggers. It runs on the host, never in a
 // container, because it needs the keychain.
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
+
+	"terrarium/internal/gateway"
 )
 
 const (
-	anthropicKeychain = "terrarium-anthropic-api-key"
-	openaiKeychain    = "terrarium-openai-api-key"
-	githubKeychain    = "terrarium-github"
+	anthropicKeychain   = "terrarium-anthropic-api-key"
+	openaiKeychain      = "terrarium-openai-api-key"
+	githubKeychain      = "terrarium-github"
+	githubAppIDKeychain = "terrarium-github-app-client-id"
+	// As base64, because the key has several lines.
+	githubAppKeychain = "terrarium-github-app-private-key"
 	// Followed by the name that trigger files use. `mise run up` looks for the same.
 	triggerKeychain = "terrarium-trigger-"
 
@@ -37,11 +44,13 @@ type tool struct {
 func main() {
 	cmd := &cobra.Command{
 		Use:   "credentials",
-		Short: "Store the API keys and GitHub token that Terrarium uses, and the secrets of triggers",
+		Short: "Store the API keys and GitHub credentials that Terrarium uses, and the secrets of triggers",
 		Long: "Pick what to configure. Everything is stored in the macOS keychain:\n" +
 			"  Anthropic  API key for Claude Code, as " + anthropicKeychain + "\n" +
 			"  OpenAI     API key for Codex (experimental, optional), as " + openaiKeychain + "\n" +
 			"  GitHub     fine-grained token for pushes and pull requests (optional), as " + githubKeychain + "\n" +
+			"  GitHub App private key and client ID of an app that runs are started with by mentions (optional), as\n" +
+			"             " + githubAppKeychain + " and " + githubAppIDKeychain + "\n" +
 			"  Trigger    secret with which senders prove who they are, as " + triggerKeychain + "<name>\n" +
 			"Run on the host (mise run credentials); it needs a terminal and the macOS keychain.",
 		Args:         cobra.NoArgs,
@@ -61,6 +70,7 @@ func configure() error {
 		{"Anthropic", anthropicKeychain, true, setupAnthropic},
 		{"OpenAI (experimental)", openaiKeychain, false, setupOpenAI},
 		{"GitHub", githubKeychain, true, setupGitHub},
+		{"GitHub App", githubAppKeychain, false, setupGitHubApp},
 		{"Secret of a trigger", "", false, setupTrigger},
 	}
 	var options []huh.Option[int]
@@ -142,6 +152,36 @@ func setupGitHub() error {
 		return errors.New("not a fine-grained GitHub token (expected github_pat_...)")
 	}
 	return keychainSet(githubKeychain, token)
+}
+
+func setupGitHubApp() error {
+	fmt.Println("docs/github-app.md explains how to create the app. Its settings page has the client ID and makes private keys.")
+	var id, path string
+	if err := huh.NewInput().Title("Client ID of the app").Value(&id).Run(); err != nil {
+		return err
+	}
+	if err := huh.NewInput().Title("Path of the private key that you downloaded (.pem)").Value(&path).Run(); err != nil {
+		return err
+	}
+	id, path = strings.TrimSpace(id), strings.TrimSpace(path)
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, "~/") {
+		path = filepath.Join(home, path[2:])
+	}
+	key, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if _, err := gateway.ParseGitHubApp(id, key); err != nil {
+		return err
+	}
+	if err := keychainSet(githubAppIDKeychain, id); err != nil {
+		return err
+	}
+	if err := keychainSet(githubAppKeychain, base64.StdEncoding.EncodeToString(key)); err != nil {
+		return err
+	}
+	fmt.Printf("You can delete %s now.\n", path)
+	return nil
 }
 
 func setupTrigger() error {

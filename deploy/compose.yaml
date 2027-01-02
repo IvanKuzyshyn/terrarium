@@ -71,7 +71,8 @@ services:
     environment:
       <<: *cp-env
       TERRARIUM_GITHUB_REPOS: *github-repos
-    secrets: [anthropic_api_key, openai_api_key, github_token]
+      TERRARIUM_GITHUB_APP_CLIENT_ID: ${TERRARIUM_GITHUB_APP_CLIENT_ID:-}
+    secrets: [anthropic_api_key, openai_api_key, github_token, github_app_private_key]
     networks:
       default: {}
       # Written into every sandbox's hosts file (TERRARIUM_SANDBOX_HOSTS).
@@ -278,6 +279,9 @@ secrets:
   github_token:
     # From the keychain item `mise run credentials` writes. Empty: public clones only, no push or PR.
     environment: TERRARIUM_GITHUB_TOKEN
+  github_app_private_key:
+    # Empty: no GitHub App. Its client ID is in the gateway's environment.
+    environment: TERRARIUM_GITHUB_APP_PRIVATE_KEY
   trigger_secrets:
     # A line name=value for each secret that trigger files name, so that a new one needs no change here.
     environment: TERRARIUM_TRIGGER_SECRETS

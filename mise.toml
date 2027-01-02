@@ -50,6 +50,8 @@ $compose run --rm temporal-schema
 TERRARIUM_ANTHROPIC_API_KEY="${TERRARIUM_ANTHROPIC_API_KEY-$(security find-generic-password -a "$USER" -s terrarium-anthropic-api-key -w 2>/dev/null || true)}" \
 TERRARIUM_OPENAI_API_KEY="${TERRARIUM_OPENAI_API_KEY-$(security find-generic-password -a "$USER" -s terrarium-openai-api-key -w 2>/dev/null || true)}" \
 TERRARIUM_GITHUB_TOKEN="${TERRARIUM_GITHUB_TOKEN-$(security find-generic-password -a "$USER" -s terrarium-github -w 2>/dev/null || true)}" \
+TERRARIUM_GITHUB_APP_CLIENT_ID="${TERRARIUM_GITHUB_APP_CLIENT_ID-$(security find-generic-password -a "$USER" -s terrarium-github-app-client-id -w 2>/dev/null || true)}" \
+TERRARIUM_GITHUB_APP_PRIVATE_KEY="${TERRARIUM_GITHUB_APP_PRIVATE_KEY-$(security find-generic-password -a "$USER" -s terrarium-github-app-private-key -w 2>/dev/null | base64 --decode || true)}" \
   $compose up -d --build --force-recreate --no-deps --wait gateway
 TERRARIUM_GIT_USER_NAME="$(git config --global user.name || true)" \
 TERRARIUM_GIT_USER_EMAIL="$(git config --global user.email || true)" \
