@@ -3,9 +3,8 @@
 A trigger starts a run when something happens outside Terrarium. Its file names a **source**, which is where events come
 from, a filter and the run to start ([format](operations.md#triggers)). This guide is for developers who add a source in Go.
 
-This version has one source, [`schedule`](operations.md#schedules). Webhooks
-([#50](https://github.com/IvanKuzyshyn/terrarium/issues/50)) and GitHub
-([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)) are planned. The source below is an example that no deployment has.
+The sources are [`webhook`](operations.md#webhooks) and [`schedule`](operations.md#schedules), in `platform/internal/trigger`. GitHub
+([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)) is planned. The source below is an example that no deployment has.
 
 ## What happens to an event
 
@@ -13,6 +12,7 @@ This version has one source, [`schedule`](operations.md#schedules). Webhooks
 |---|---|---|
 | Read the request, at most 1 MiB | `Receiver.Receive` | `ErrTooLarge`, not in the delivery log |
 | Check who sent it | `Source.Authenticate` | `ErrUnauthenticated`, not in the delivery log |
+| Refuse too many requests for one trigger | `Receiver.Admit`, set by the listener | Not in the delivery log |
 | Turn it into an event | `Source.Event` | A `Refusal` is logged as `refused`. After any other error the sender should try again |
 | Check the event's id and size (256 KB), the filter, and that the repository is allowed | `Receiver.Deliver` | Logged as `refused` or `filtered` |
 | Create the run, unless the event already has one or the daily cap is reached | `Receiver.Deliver` | Logged as `duplicate` or `over_cap` |
@@ -56,7 +56,7 @@ func sign(body []byte, secret string) []byte {
 Rules for a source:
 
 - **Authenticate the raw body.** Parsing it first would let strangers reach the parser. `Receive` has already refused triggers
-  whose secret is not set.
+  whose secret is not set or is shorter than 32 characters.
 - **The id decides what a repeated event is.** The sender must use the same id when it tries again and never use it for
   another event of that trigger. Take it from what the signature covers, if you can.
 - **Everyone who can log in sees ids and refusals**, so they must not contain secrets or text from the request.
@@ -68,16 +68,17 @@ Rules for a source:
    `config check` knows whether it needs a secret.
 2. If it needs settings of its own, add a field with a struct to `triggerFile` in the same file, and update the
    [schema](development.md#tests).
-3. Give the process that receives its requests a `trigger.Receiver` with the source and the secrets. Call
-   `Receive` with the trigger's name for each request, and answer with an error status if it returns an error, so that the sender tries again.
+3. Add it to the `trigger.Receiver` in `platform/cmd/terrarium/webhook.go`. That process receives the requests of all sources at
+   `/triggers/<name>`, has their secrets and refuses floods (`platform/internal/trigger/listener`). `mise run up` starts it if a
+   trigger file names a secret.
 
 **Sources without senders**, such as a clock, have nothing to authenticate and do not implement `Source`. They call
 `Receiver.Deliver` with events they make. The clock is in `platform/internal/trigger/schedule`: the planned time is the id, so an activity
 that Temporal repeats starts no second run, and `SkipIfActive` lets one run work at a time.
 
-**Secrets.** A trigger file has only the name of a secret. The first source that needs one also has to bring the values to its
-process: as one Compose secret with a line `name=value` for each, from the environment locally and from Parameter Store on AWS,
-like the [credentials](operations.md#credentials) of the gateway. A new trigger then needs no change of `compose.yaml`.
+**Secrets.** A trigger file has only the name of a secret. The listener gets all values in one Compose secret, with a line `name=value` for
+each, so a new trigger needs no change of `compose.yaml`. They come from the keychain or the environment locally, and from Parameter Store
+on AWS. Report missing ones with `Receiver.Problems` at the start, never for each request: strangers could fill the disk with that.
 
 ## Testing it
 

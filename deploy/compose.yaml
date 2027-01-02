@@ -225,6 +225,28 @@ services:
       interval: 2s
       retries: 30
 
+  # Receives the requests that start triggers' runs, and may be reachable from the internet. `mise run up` starts it only
+  # if a trigger file names a secret. Must never join the sandbox network.
+  webhook:
+    <<: *control-plane
+    command: ["webhook"]
+    restart: unless-stopped
+    profiles: [webhook]
+    environment:
+      <<: *cp-env
+      TERRARIUM_GITHUB_REPOS: *github-repos
+      # Requests of strangers can hold about half of this. The rest is garbage, collected in time for mem_limit.
+      GOMEMLIMIT: 600MiB
+    secrets: [trigger_secrets]
+    ports: ["127.0.0.1:8090:8080"]
+    # So that strangers cannot take memory from the other services.
+    mem_limit: 768m
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "/terrarium", "healthcheck", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      retries: 30
+
   web:
     build: ../web
     image: terrarium-web:local
@@ -256,6 +278,9 @@ secrets:
   github_token:
     # From the keychain item `mise run credentials` writes. Empty: public clones only, no push or PR.
     environment: TERRARIUM_GITHUB_TOKEN
+  trigger_secrets:
+    # A line name=value for each secret that trigger files name, so that a new one needs no change here.
+    environment: TERRARIUM_TRIGGER_SECRETS
 
 networks:
   sandbox:

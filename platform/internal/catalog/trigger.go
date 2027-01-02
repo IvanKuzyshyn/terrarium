@@ -32,6 +32,7 @@ type Source struct {
 
 // sources are those of this version. docs/trigger-sources.md says how to add one.
 var sources = map[string]Source{
+	"webhook":      {NeedsSecret: true},
 	ScheduleSource: {},
 }
 
@@ -336,6 +337,9 @@ func (c *Catalog) Schedules() map[string]Schedule {
 	}
 	return out
 }
+
+// Triggers returns the names of all triggers, sorted.
+func (c *Catalog) Triggers() []string { return slices.Sorted(maps.Keys(c.triggers)) }
 
 func (c *Catalog) Trigger(name string) (Trigger, bool) {
 	f, ok := c.triggers[name]

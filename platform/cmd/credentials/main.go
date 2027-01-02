@@ -1,6 +1,6 @@
-// Command credentials stores the credentials the gateway uses in the macOS keychain: the Anthropic
-// and OpenAI API keys and the GitHub token. It runs on the host, never in a container, because it
-// needs the keychain.
+// Command credentials stores the credentials that Terrarium uses in the macOS keychain: the Anthropic
+// and OpenAI API keys, the GitHub token and the secrets of triggers. It runs on the host, never in a
+// container, because it needs the keychain.
 package main
 
 import (
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/huh"
@@ -18,6 +19,8 @@ const (
 	anthropicKeychain = "terrarium-anthropic-api-key"
 	openaiKeychain    = "terrarium-openai-api-key"
 	githubKeychain    = "terrarium-github"
+	// Followed by the name that trigger files use. `mise run up` looks for the same.
+	triggerKeychain = "terrarium-trigger-"
 
 	anthropicKeysURL = "https://platform.claude.com/settings/keys"
 	openaiKeysURL    = "https://platform.openai.com/api-keys"
@@ -26,19 +29,20 @@ const (
 
 type tool struct {
 	name     string
-	keychain string
-	selected bool // preselected in the menu
+	keychain string // empty if setup asks for it
+	selected bool   // preselected in the menu
 	setup    func() error
 }
 
 func main() {
 	cmd := &cobra.Command{
 		Use:   "credentials",
-		Short: "Store the API keys and GitHub token the Terrarium gateway uses",
+		Short: "Store the API keys and GitHub token that Terrarium uses, and the secrets of triggers",
 		Long: "Pick what to configure. Everything is stored in the macOS keychain:\n" +
 			"  Anthropic  API key for Claude Code, as " + anthropicKeychain + "\n" +
 			"  OpenAI     API key for Codex (experimental, optional), as " + openaiKeychain + "\n" +
 			"  GitHub     fine-grained token for pushes and pull requests (optional), as " + githubKeychain + "\n" +
+			"  Trigger    secret with which senders prove who they are, as " + triggerKeychain + "<name>\n" +
 			"Run on the host (mise run credentials); it needs a terminal and the macOS keychain.",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -57,6 +61,7 @@ func configure() error {
 		{"Anthropic", anthropicKeychain, true, setupAnthropic},
 		{"OpenAI (experimental)", openaiKeychain, false, setupOpenAI},
 		{"GitHub", githubKeychain, true, setupGitHub},
+		{"Secret of a trigger", "", false, setupTrigger},
 	}
 	var options []huh.Option[int]
 	for i, t := range tools {
@@ -75,7 +80,7 @@ func configure() error {
 	for _, i := range selected {
 		t := tools[i]
 		fmt.Printf("\n== %s ==\n", t.name)
-		if keychainHas(t.keychain) {
+		if t.keychain != "" && keychainHas(t.keychain) {
 			again := false
 			if err := huh.NewConfirm().Title(t.name + " is already configured. Set it up again?").Value(&again).Run(); err != nil {
 				return err
@@ -138,6 +143,27 @@ func setupGitHub() error {
 	}
 	return keychainSet(githubKeychain, token)
 }
+
+func setupTrigger() error {
+	var name string
+	if err := huh.NewInput().Title("Name of the secret, as in the trigger file").Value(&name).Run(); err != nil {
+		return err
+	}
+	if !triggerSecretName.MatchString(name) {
+		return errors.New("expected a name of a-z 0-9 - _")
+	}
+	secret, err := askSecret("Paste the secret. The one stored under this name is replaced")
+	if err != nil {
+		return err
+	}
+	if len(secret) < 32 {
+		return errors.New("too short, expected at least 32 characters, such as from `openssl rand -hex 32`")
+	}
+	return keychainSet(triggerKeychain+name, secret)
+}
+
+// The same names as in package catalog.
+var triggerSecretName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 func askSecret(title string) (string, error) {
 	var v string

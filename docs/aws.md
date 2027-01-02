@@ -1,7 +1,7 @@
 # Terrarium on AWS
 
 `deploy/aws` runs the stack of `deploy/compose.yaml` on one EC2 instance, with gVisor. Nothing can connect to
-the instance from the internet: you reach it through AWS Session Manager.
+the instance from the internet, unless you switch on [webhooks](#webhooks): you reach it through AWS Session Manager.
 
 > **Not verified on AWS yet** ([#40](https://github.com/IvanKuzyshyn/terrarium/issues/40)), and that includes the
 > automatic stop. Until then, check in the EC2 console that the instance has stopped.
@@ -26,6 +26,8 @@ US dollars per month in `eu-north-1`, without tax and model usage:
 
 - On top: more than 100 GB a month of traffic to the internet, and CPU bursts. Above an average of 40% of its
   CPU the instance costs up to $0.096 more per hour.
+- [Webhooks](#webhooks), if you switch them on, need an address that stays. It costs $0.005 per hour also while the instance is
+  stopped: $3.65 a month in all instead of the amount above, so $2.77 more at 176 h. The certificate is free; the domain is yours.
 - There is no NAT gateway: at $0.046 per hour it would add $34 a month.
 - Prices are from AWS's public price lists, published on 2026-12-29 (EC2, EBS, NAT) and 2026-12-14 (addresses,
   S3) and read on 2027-01-01. The same on the price pages:
@@ -80,7 +82,7 @@ settings = {
 }
 ```
 
-`region`, `instance_type` (arm64 only) and `idle_minutes` can be set too.
+`region`, `instance_type` (arm64 only), `idle_minutes` and [`webhook_host`](#webhooks) can be set too.
 
 **3. Create it.** To restore a backup into this deployment, skip step 5: see [Restore](#restore).
 
@@ -116,6 +118,51 @@ aws ssm start-session --target "$(terraform output -raw instance_id)" \
   --document-name AWS-StartPortForwardingSession \
   --parameters portNumber=3000,localPortNumber=3000
 ```
+
+## Webhooks
+
+[Webhooks](operations.md#webhooks) from the internet are off by default. Switched on, one port is open, 443, and serves nothing but
+`POST https://<your host name>/triggers/<name>`. The web UI and the API stay behind Session Manager.
+
+You need a host name in a domain of yours, such as `hooks.example.com`.
+
+**1. Open the port.** Add `webhook_host = "hooks.example.com"` to `terraform.tfvars`. Apply it while no run is active: the instance gets another
+address, and its open connections break.
+
+```bash
+terraform apply
+terraform output webhook_address
+```
+
+**2. Create a DNS record** of type A with that address at your domain's provider. The address stays the same from then on, also while the instance is stopped.
+
+**3. Store the secret** of each trigger, under the name that its file uses. `put_key` is from [Deploy](#deploy):
+
+```bash
+put_key trigger-secrets/ci
+```
+
+**4. Add the trigger files** in `/root/.terrarium/config/triggers`, like [your other files](#operate), and restart the service. It says in
+`journalctl -u terrarium` which secrets are missing.
+
+[Caddy](https://caddyserver.com) then gets a certificate from Let's Encrypt, which takes a few seconds, and renews it while the instance runs. Without
+the DNS record it keeps trying; `docker logs terrarium-webhook-https-1` says why. Certificates are public, so expect strangers to find the host name
+within minutes.
+
+**While the instance is stopped, webhooks are lost, and they do not start it.** It stops after 30 minutes without use, and only runs and
+Session Manager count as use, not events that start no run. What happens to an event then depends on its sender:
+
+| Sender | If nothing answers |
+|---|---|
+| curl, as in the [example](operations.md#example-a-failed-job-in-github-actions) | Tries 5 more times, within about two minutes. Then the job fails |
+| GitLab | Does not try again. You can resend the event by hand. After 4 failures in a row it pauses the webhook, after 40 for good |
+| GitHub's own webhooks, once there is a source for them | Does not try again. You can resend the event by hand |
+| Others that follow Standard Webhooks | Should try again for days |
+
+So webhooks suit an instance that is on when the events come, for example during working hours. An instance that is always on
+[costs](#cost) about twice the budget.
+
+To switch them off, remove `webhook_host`, apply, and restart the service.
 
 ## Operate
 
@@ -207,11 +254,12 @@ volume="$(terraform output -raw data_volume_id)"
 terraform state rm aws_ebs_volume.data
 terraform destroy
 aws ssm delete-parameters --names /terrarium/anthropic-api-key /terrarium/openai-api-key /terrarium/github-token
+aws ssm delete-parameters --names /terrarium/trigger-secrets/ci
 aws ec2 delete-volume --volume-id "$volume"
 ```
 
 `destroy` deletes the instance, all snapshots and backups, the network and the roles. It knows neither the keys nor,
-after `state rm`, the data volume, so the last two commands delete those. Without the first command AWS refuses to
+after `state rm`, the data volume, so the last three commands delete those. List the secret of each trigger. Without the first command AWS refuses to
 delete the instance and buckets that are not empty. Without `state rm`, `terraform destroy` refuses to start because of the
 volume (`prevent_destroy`), and nothing is deleted.
 
@@ -332,7 +380,7 @@ may think is gone. To go back, stop the stack and exchange the directories by ha
 
 **Who can read the keys.** The instance's role can read parameters under `/terrarium/` and nothing else there, and so
 can everyone in the AWS account with that permission. On the instance, `start.sh` passes the keys to `mise run up`
-in its environment. From there they go only to the gateway, as on a local machine: Docker keeps them in that container's
+in its environment. From there they go only to the gateway, and the secrets of triggers only to the webhook listener, as on a local machine: Docker keeps them in that container's
 files, on the encrypted disk. They are not in the Terraform state, the user data, an image or the logs. Whoever
 may open a session on the instance is root there and can read everything.
 
@@ -341,7 +389,7 @@ may open a session on the instance is root there and can read everything.
 | | Instance metadata service | Role |
 |---|---|---|
 | Sandboxes | No route | None |
-| Gateway, web UI, databases | Blocked | None |
+| Gateway, web UI, webhook listener, Caddy, databases | Blocked | None |
 | Server | Blocked | Its own: read snapshots |
 | Worker | Blocked | Its own: read, write, list and delete snapshots |
 
@@ -356,13 +404,17 @@ may open a session on the instance is root there and can read everything.
   On EC2 it belongs to AWS's network, so this has to be tried there, without the suite's own copy
   of the address. The suite also does not test the hop limit, the firewall rule or the roles.
 
-**Network.** No inbound rules, and Terraform removes those that someone adds to the group. The instance has a public
+**Network.** No inbound rules, or one for port 443 with [`webhook_host`](#webhooks), and Terraform removes those that someone adds to the group. The instance has a public
 address only because outgoing connections need one. They are limited to ports 443 and 80, the latter for
 Ubuntu's and Debian's signed packages. Sandboxes get out only through the gateway, by host name and on port 443.
 
 **Storage.** The disks are encrypted with the AWS managed key and the buckets with S3's. Public access to the buckets
 is blocked. Terrarium deletes snapshots after 30 days, but only while the instance runs; a lifecycle rule
 deletes them after 31 days in any case.
+
+**Webhooks.** Strangers can reach Caddy and, through it, the listener. Neither has an API key or the Docker socket, but both
+are on the network of the other services, and the listener can use the database. Whoever takes one over can go on from there. See the
+[threat model](threat-model.md#35-runaway-spend) for floods.
 
 **Terraform state** is a local file, `deploy/aws/terraform.tfstate`. It holds no keys, but ids of your account, your
 settings and the address for alerts. Git ignores it. Keep a copy: without it Terraform cannot change or delete the deployment.

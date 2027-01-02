@@ -40,7 +40,49 @@ func TestConfigCheck(t *testing.T) {
 	g.Expect(os.WriteFile(filepath.Join(own, "triggers", "ci.yaml"),
 		[]byte("source: example\nsecret: ci\nrun: { sandbox: default, harness: codex, prompt: x }"), 0o600)).To(Succeed())
 	_, err = check()
-	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: line 1: source: there is no source "example", only: schedule`)))
+	g.Expect(err).To(MatchError(HaveSuffix(`triggers/ci.yaml: line 1: source: there is no source "example", only: schedule, webhook`)))
+}
+
+func TestConfigTriggerSecrets(t *testing.T) {
+	g := NewWithT(t)
+	own := t.TempDir()
+	t.Setenv("TERRARIUM_CONFIG_DIRS", "../../config,"+own)
+	list := func() string {
+		var out bytes.Buffer
+		cmd := rootCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"config", "trigger-secrets"})
+		g.Expect(cmd.Execute()).To(Succeed())
+		return out.String()
+	}
+	g.Expect(os.Mkdir(filepath.Join(own, "triggers"), 0o700)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(own, "triggers", "nightly.yaml"), []byte(scheduled), 0o600)).To(Succeed())
+	g.Expect(list()).To(BeEmpty(), "`mise run up` then starts no listener")
+	for name, secret := range map[string]string{"a": "ci", "b": "alerts", "c": "ci"} {
+		g.Expect(os.WriteFile(filepath.Join(own, "triggers", name+".yaml"),
+			[]byte("source: webhook\nsecret: "+secret+"\nrun: { sandbox: default, harness: codex, prompt: x }"), 0o600)).To(Succeed())
+	}
+	g.Expect(list()).To(Equal("alerts\nci\n"))
+}
+
+func TestTriggerSecrets(t *testing.T) {
+	g := NewWithT(t)
+	g.Expect(triggerSecrets("ci=a+b/c==\nalerts=x\n\n")).To(And(HaveKeyWithValue("ci", "a+b/c=="), HaveKeyWithValue("alerts", "x")))
+}
+
+const scheduled = `source: schedule
+schedule: { cron: "0 3 * * *" }
+run: { sandbox: default, repo: octo/hello, harness: codex, prompt: x }`
+
+// Without a trigger for it the listener does not even need its secret or the database.
+func TestWebhookHasNothingToDoWithoutATrigger(t *testing.T) {
+	g := NewWithT(t)
+	t.Setenv("DATABASE_URL", "postgres://nowhere.invalid/x")
+	own := t.TempDir()
+	g.Expect(os.Mkdir(filepath.Join(own, "triggers"), 0o700)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(own, "triggers", "nightly.yaml"), []byte(scheduled), 0o600)).To(Succeed())
+	t.Setenv("TERRARIUM_CONFIG_DIRS", "../../config,"+own)
+	g.Expect(runWebhook(t.Context())).To(Succeed())
 }
 
 func TestConfigCheckAnswersForAHost(t *testing.T) {

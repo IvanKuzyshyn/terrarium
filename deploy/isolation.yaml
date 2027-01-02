@@ -23,7 +23,9 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     # On all addresses, unlike the stack's own ports, so that only the network keeps sandboxes away.
     ports: ["18081:18081"]
-    depends_on: { isolation-host: { condition: service_healthy } }
+    depends_on:
+      isolation-host: { condition: service_healthy }
+      isolation-webhook: { condition: service_healthy }
 
   # The host as a target: listens on all its addresses and adds the metadata address to them.
   isolation-host:
@@ -35,3 +37,24 @@ services:
       test: ["CMD", "curl", "-fs", "http://127.0.0.1:18080/addresses"]
       interval: 1s
       retries: 30
+
+  # The stack's own listener for webhooks runs only if a trigger needs it. This one is on the same networks.
+  isolation-webhook:
+    extends: { file: compose.yaml, service: webhook }
+    # That of the running stack.
+    build: !reset null
+    profiles: !reset []
+    ports: !reset []
+    depends_on: !reset {}
+    environment:
+      TERRARIUM_CONFIG_DIRS: /etc/terrarium,/etc/terrarium-isolation
+      TERRARIUM_TRIGGER_SECRETS_FILE: /dev/null
+    secrets: !reset []
+    configs: [{ source: isolation_trigger, target: /etc/terrarium-isolation/triggers/isolation.yaml }]
+
+configs:
+  isolation_trigger:
+    content: |
+      source: webhook
+      secret: isolation
+      run: { sandbox: default, harness: claude-code, prompt: Never started. }

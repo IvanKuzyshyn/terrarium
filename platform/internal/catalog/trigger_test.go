@@ -51,6 +51,7 @@ func TestTrigger(t *testing.T) {
 	got.Filter = nil
 	g.Expect(got).To(Equal(Trigger{Source: "hook", Secret: "ci", Prompt: "Find out why it failed.", DailyCapUSD: 2.5,
 		Run: Request{Harness: "claude-code", Sandbox: "default", Repo: "octo/hello", Model: "m"}}))
+	g.Expect(c.Triggers()).To(Equal([]string{"ci"}))
 	_, ok = c.Trigger("other")
 	g.Expect(ok).To(BeFalse())
 
@@ -67,7 +68,7 @@ func TestShippedConfigurationHasNoTrigger(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(c.Files()).NotTo(ContainElement(ContainSubstring("triggers/")))
 	_, err = Load(write(t, map[string]string{"triggers/ci.yaml": validTrigger}))
-	g.Expect(err).To(MatchError(ContainSubstring(`source: there is no source "hook", only: `)))
+	g.Expect(err).To(MatchError(ContainSubstring(`source: there is no source "hook", only: schedule, webhook`)))
 }
 
 func TestLoadChecksTriggers(t *testing.T) {
