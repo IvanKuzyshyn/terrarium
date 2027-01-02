@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "sandboxes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "description": "Names of the sandboxes that a repository's config file may choose, with all that is in their files. Only the cost limit and the token budget stay those of the default sandbox if they are lower."
+    },
+    "network_policies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "description": "Names of the network policies that a repository's config file may choose. They can only take hosts away from what the run's sandbox allows."
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "What repositories may choose in Terrarium",
+  "additionalProperties": false
+}

@@ -53,10 +53,12 @@ func Terminal(status string) bool {
 }
 
 // Spec is resolved from the configuration files once, when the run is created, so later edits affect
-// only new runs.
+// only new runs. The config file of the repository is applied once, when the run has started.
 type Spec struct {
-	Harness       string    `json:"harness"`
-	Sandbox       string    `json:"sandbox"` // the name of its file
+	Harness string `json:"harness"`
+	Sandbox string `json:"sandbox"` // the name of its file
+	// SandboxOpen: the request named no sandbox, so the repository's config file may choose one.
+	SandboxOpen   bool      `json:"sandbox_open,omitempty"`
 	Image         string    `json:"image"`
 	Repo          string    `json:"repo,omitempty"`
 	Model         string    `json:"model,omitempty"`
@@ -67,6 +69,16 @@ type Spec struct {
 	Limits        Limits    `json:"limits"`
 	Guard         string    `json:"guard"`
 	CatalogDigest string    `json:"catalog_digest"`
+	// RepoConfig is nil until the repository's config file was applied or found missing.
+	RepoConfig *RepoConfig `json:"repo_config,omitempty"`
+}
+
+// RepoConfig says which version of the repository's config file the settings are from.
+type RepoConfig struct {
+	// Commit was the head of the default branch. Empty: the repository had no commits.
+	Commit string `json:"commit,omitempty"`
+	// Found is false if that commit has no config file.
+	Found bool `json:"found"`
 }
 
 type Resources struct {

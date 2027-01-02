@@ -131,7 +131,7 @@ export function RunPanel({ run, onClose }: { run: Run; onClose: () => void }) {
       >
         {tab === "timeline" && <Timeline run={run} events={events} />}
         {tab === "result" && <Result run={run} events={events} complete={conn === "ended"} />}
-        {tab === "network" && <NetworkPanel network={run.network} egress={egress} />}
+        {tab === "network" && <NetworkPanel run={run} egress={egress} />}
         {tab === "details" && <Details run={run} />}
       </div>
       <FollowUpForm run={run} />
@@ -431,14 +431,14 @@ function GitHubSection({ repo, events }: { repo: string; events: RunEvent[] }) {
   );
 }
 
-function NetworkPanel({ network, egress }: { network?: Network; egress: RunEvent[] }) {
+function NetworkPanel({ run, egress }: { run: Run; egress: RunEvent[] }) {
   const by = (decision: EgressPayload["decision"]) => egress.filter((e) => e.payload.decision === decision);
   const denied = by("denied");
   const flagged = by("flagged");
   const allowed = by("allowed");
   return (
     <div className="flex flex-col gap-3">
-      {network && <NetworkPolicy network={network} />}
+      {run.network && <NetworkPolicy network={run.network} run={run} />}
       <section className="rounded-lg border border-line bg-panel">
         <h3 className="flex items-center gap-2 border-b border-line px-3 py-2 text-sm font-medium">
           Blocked <Count n={denied.length} alert={denied.length > 0} />
@@ -469,7 +469,7 @@ function NetworkPanel({ network, egress }: { network?: Network; egress: RunEvent
   );
 }
 
-function NetworkPolicy({ network: { policy, allowed_hosts } }: { network: Network }) {
+function NetworkPolicy({ network: { policy, allowed_hosts }, run }: { network: Network; run: Run }) {
   return (
     <section className="rounded-lg border border-line bg-panel">
       <h3 className="flex flex-wrap items-center gap-x-2 border-b border-line px-3 py-2 text-sm font-medium">
@@ -484,9 +484,30 @@ function NetworkPolicy({ network: { policy, allowed_hosts } }: { network: Networ
       )}
       <p className="px-3 py-2 text-xs text-muted">
         {allowed_hosts.length > 0 ? "Only these hosts can be reached, on port 443," : "No host can be reached,"} besides the model API and the
-        run&apos;s repository. Fixed when the run was created.
+        run&apos;s repository.{" "}
+        {run.repo_config?.found ? (
+          <>
+            Fixed when the run started, with the repository&apos;s <RepoConfigFile run={run} />.
+          </>
+        ) : run.repo && !run.repo_config && !hasEnded(run.status) ? (
+          "The repository's .terrarium.yaml is read when the run starts and can still change this."
+        ) : (
+          "Fixed when the run was created."
+        )}
       </p>
     </section>
+  );
+}
+
+function RepoConfigFile({ run: { repo, repo_config } }: { run: Run }) {
+  if (!repo || !repo_config) return "–";
+  const { commit, found } = repo_config;
+  if (!commit) return "none: the repository had no commits";
+  const at = <span title={commit}>{commit.slice(0, 7)}</span>;
+  return found ? (
+    <GitHubLink path={`${repo}/blob/${commit}/.terrarium.yaml`}>.terrarium.yaml at commit {at}</GitHubLink>
+  ) : (
+    <>none at commit {at}</>
   );
 }
 
@@ -528,6 +549,7 @@ function Details({ run }: { run: Run }) {
     ["Harness", HARNESS_LABELS[run.harness]],
     ["Repo", run.repo ? <RepoLink repo={run.repo} /> : "–"],
     ["Sandbox", run.sandbox],
+    ["Repo config", <RepoConfigFile key="repo-config" run={run} />],
     ["Model", run.model ?? "harness default"],
     ["Runtime", run.runtime ? `${run.runtime} (${isUnsafeRuntime(run) ? "plain container, unsafe" : "gVisor"})` : "–"],
     ["Tokens", run.tokens_used.toLocaleString("en-US")],

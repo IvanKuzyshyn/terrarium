@@ -51,6 +51,7 @@ func (e *runEnv) mock(name string, result ...any) *testsuite.MockCallWrapper {
 
 func (e *runEnv) run(g *WithT, begin time.Duration) {
 	e.mock("Begin", begin, nil)
+	e.mock("Configure", begin, nil)
 	e.mock("Setup", nil)
 	e.mock("Finish", nil)
 	e.mock("SaveSnapshot", nil)
@@ -67,16 +68,16 @@ func TestRunWorkflowOutcomes(t *testing.T) {
 		want             Outcome
 		calls            []string
 	}{
-		"success": {outcome: succeeded, want: succeeded, calls: []string{"Begin", "Provision", "Setup", "RunAgent", "Finish", "SaveSnapshot", "RemoveSandbox"}},
+		"success": {outcome: succeeded, want: succeeded, calls: []string{"Begin", "Configure", "Provision", "Setup", "RunAgent", "Finish", "SaveSnapshot", "RemoveSandbox"}},
 		"agent failed": {outcome: failed("boom"), want: failed("boom"),
-			calls: []string{"Begin", "Provision", "Setup", "RunAgent", "Finish", "SaveSnapshot", "RemoveSandbox"}},
+			calls: []string{"Begin", "Configure", "Provision", "Setup", "RunAgent", "Finish", "SaveSnapshot", "RemoveSandbox"}},
 		"provisioning failed": {provision: temporal.NewNonRetryableApplicationError("no such repo", "", nil),
-			want: failed("provisioning failed: no such repo"), calls: []string{"Begin", "Provision", "Finish", "SaveSnapshot", "RemoveSandbox"}},
+			want: failed("provisioning failed: no such repo"), calls: []string{"Begin", "Configure", "Provision", "Finish", "SaveSnapshot", "RemoveSandbox"}},
 		"provisioning keeps failing": {provision: errors.New("docker is down"),
-			want: failed("provisioning failed: docker is down"), calls: []string{"Begin", "Provision", "Provision", "Provision", "Finish", "SaveSnapshot", "RemoveSandbox"}},
+			want: failed("provisioning failed: docker is down"), calls: []string{"Begin", "Configure", "Provision", "Provision", "Provision", "Finish", "SaveSnapshot", "RemoveSandbox"}},
 		"collecting keeps failing": {agent: errors.New("sandboxd is stuck"),
 			want:  failed("running the agent failed: sandboxd is stuck"),
-			calls: slices.Concat([]string{"Begin", "Provision", "Setup"}, slices.Repeat([]string{"RunAgent"}, 30), []string{"Finish", "SaveSnapshot", "RemoveSandbox"})},
+			calls: slices.Concat([]string{"Begin", "Configure", "Provision", "Setup"}, slices.Repeat([]string{"RunAgent"}, 30), []string{"Finish", "SaveSnapshot", "RemoveSandbox"})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -128,9 +129,9 @@ func TestRunWorkflowStopsTheAgent(t *testing.T) {
 			start := e.Now()
 			e.run(g, timeout)
 			g.Expect(*e.outcome).To(Equal(c.want))
-			want := []string{"Begin", "Provision", "Setup", "RunAgent", "Finish", "SaveSnapshot", "RemoveSandbox"}
+			want := []string{"Begin", "Configure", "Provision", "Setup", "RunAgent", "Finish", "SaveSnapshot", "RemoveSandbox"}
 			if c.stops {
-				want = slices.Insert(want, 4, "StopAgent")
+				want = slices.Insert(want, 5, "StopAgent")
 			}
 			g.Expect(e.calls).To(Equal(want))
 			g.Expect(e.Now().Sub(start)).To(BeNumerically("<=", c.endsWithin))
@@ -174,7 +175,45 @@ func TestRunWorkflowGivesUpTheSnapshot(t *testing.T) {
 	e.run(g, time.Hour)
 	g.Expect(*e.outcome).To(Equal(succeeded))
 	g.Expect(reason).To(Equal("storage is down"))
-	g.Expect(e.calls[:5]).To(Equal([]string{"Begin", "Provision", "Setup", "RunAgent", "Finish"}))
+	g.Expect(e.calls[:6]).To(Equal([]string{"Begin", "Configure", "Provision", "Setup", "RunAgent", "Finish"}))
 	g.Expect(e.calls[len(e.calls)-3:]).To(Equal([]string{"SaveSnapshot", "GiveUpSnapshot", "RemoveSandbox"}))
 	g.Expect(e.Now().Sub(start)).To(BeNumerically("<=", snapshotTimeout))
+}
+
+func TestRunWorkflowConfigures(t *testing.T) {
+	for name, c := range map[string]struct {
+		err      error
+		want     Outcome
+		attempts int
+	}{
+		"invalid file":   {temporal.NewNonRetryableApplicationError("line 1: wrong", "", nil), failed("line 1: wrong"), 1},
+		"GitHub is down": {errors.New("GitHub is unreachable"), failed("GitHub is unreachable"), 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			e := newRunEnv()
+			e.mock("Configure", time.Duration(0), c.err)
+			start := e.Now()
+			e.run(g, time.Hour)
+			g.Expect(*e.outcome).To(Equal(c.want))
+			g.Expect(e.calls).To(Equal(slices.Concat([]string{"Begin"}, slices.Repeat([]string{"Configure"}, c.attempts), []string{"Finish", "SaveSnapshot", "RemoveSandbox"})))
+			g.Expect(e.Now().Sub(start)).To(BeNumerically("<", 2*time.Minute))
+		})
+	}
+
+	g := NewWithT(t)
+	e := newRunEnv()
+	e.mock("Configure", 2*time.Minute, nil) // of the sandbox that the file chooses
+	e.mock("Provision", nil)
+	e.mock("RunAgent", succeeded, nil).After(time.Hour)
+	e.mock("StopAgent", nil)
+	e.run(g, time.Hour)
+	g.Expect(*e.outcome).To(Equal(failed("timed out after 2m0s")))
+
+	e = newRunEnv()
+	e.mock("Configure", time.Hour, nil).After(20 * time.Second)
+	e.RegisterDelayedCallback(e.CancelWorkflow, time.Second)
+	e.run(g, time.Hour)
+	g.Expect(e.outcome.Status).To(Equal(run.StatusCancelled))
+	g.Expect(e.calls).NotTo(ContainElement("Provision"))
 }

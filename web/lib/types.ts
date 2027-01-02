@@ -53,10 +53,16 @@ export interface Spending {
 // What the viewer may do with a run, as the API decides, if its status allows it.
 export type Action = "cancel" | "follow_up" | "download_snapshot";
 
-// What the run's sandbox can reach, fixed at creation. Without a policy it has none, or is from before that was recorded.
+// What the run's sandbox can reach. The repository's config file can change it until repo_config is there. Without a policy it has none, or is from before that was recorded.
 export interface Network {
   policy?: string;
   allowed_hosts: string[];
+}
+
+// Which version of the repository's .terrarium.yaml the settings are from. Without a commit the repository had none.
+export interface RepoConfig {
+  commit?: string;
+  found: boolean;
 }
 
 export interface Run {
@@ -77,6 +83,7 @@ export interface Run {
   cost_complete: boolean;
   runtime?: string;
   network?: Network; // missing in lists
+  repo_config?: RepoConfig; // missing until it was read when the run started
   snapshot?: Snapshot;
   follow_up?: FollowUp;
   follow_ups?: string[]; // missing in lists

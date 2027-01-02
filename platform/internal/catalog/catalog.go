@@ -54,6 +54,7 @@ type file[T any] struct {
 type Catalog struct {
 	sandboxes map[string]file[sandboxFile]
 	policies  map[string]file[policyFile]
+	choices   file[choices]
 	digest    string
 }
 
@@ -72,8 +73,8 @@ func Load(dirs ...string) (*Catalog, error) {
 				misplaced = true
 			}
 			// Ignoring it would leave a shipped file in force that the operator wanted to replace.
-			if misplaced && name != sandboxDir && name != policyDir && !hidden(name) && !(i == 0 && name == pricingFile) {
-				errs = append(errs, fmt.Errorf("%s: not expected here; files belong in %s or %s", filepath.Join(dir, name), sandboxDir, policyDir))
+			if misplaced && name != sandboxDir && name != policyDir && name != choicesFile && !hidden(name) && !(i == 0 && name == pricingFile) {
+				errs = append(errs, fmt.Errorf("%s: not expected here; files belong in %s or %s, except %s", filepath.Join(dir, name), sandboxDir, policyDir, choicesFile))
 			}
 		}
 	}
@@ -88,13 +89,21 @@ func Load(dirs ...string) (*Catalog, error) {
 			errs = append(errs, unknownPolicy(s.path, s.lines["network_policy"], "network_policy", p, policies))
 		}
 	}
+	c := &Catalog{sandboxes: sandboxes, policies: policies}
+	var data []byte
+	c.choices, data, err = loadChoices(dirs, c)
+	errs = append(errs, err)
+	if c.choices.path != "" {
+		fmt.Fprintf(digest, "%s %d\n%s", choicesFile, len(data), data)
+	}
 	if sandboxes["default"].path == "" {
 		errs = append(errs, fmt.Errorf("%s: the sandbox \"default\" is required", filepath.Join(dirs[0], sandboxDir, "default.yaml")))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	return &Catalog{sandboxes, policies, hex.EncodeToString(digest.Sum(nil))}, nil
+	c.digest = hex.EncodeToString(digest.Sum(nil))
+	return c, nil
 }
 
 func hidden(name string) bool { return strings.HasPrefix(name, ".") }
@@ -157,12 +166,15 @@ func (c *Catalog) Files() []string {
 	for _, name := range slices.Sorted(maps.Keys(c.policies)) {
 		paths = append(paths, c.policies[name].path)
 	}
+	if c.choices.path != "" {
+		paths = append(paths, c.choices.path)
+	}
 	return paths
 }
 
 type Request struct {
 	Harness string
-	Sandbox string
+	Sandbox string // empty: the repository's config file chooses, else default
 	Repo    string
 	Model   string
 }
@@ -184,6 +196,7 @@ func (c *Catalog) Resolve(r Request) (run.Spec, error) {
 	return run.Spec{
 		Harness:      r.Harness,
 		Sandbox:      name,
+		SandboxOpen:  r.Sandbox == "",
 		Image:        string(s.Image),
 		Repo:         r.Repo,
 		Model:        r.Model,

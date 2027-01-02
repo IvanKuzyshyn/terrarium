@@ -51,7 +51,8 @@ type runJSON struct {
 	TokensUsed      int64       `json:"tokens_used"`
 	CostUSD         float64     `json:"cost_usd"`
 	CostComplete    bool        `json:"cost_complete"`
-	Network         *netJSON    `json:"network,omitempty" jsonschema:"what the run's sandbox can reach besides the model API and the run's repository, fixed when the run was created; omitted in lists"`
+	Network         *netJSON    `json:"network,omitempty" jsonschema:"what the run's sandbox can reach besides the model API and the run's repository; fixed once the run has started and, if it has a repo, repo_config is there; omitted in lists"`
+	RepoConfig      *repoJSON   `json:"repo_config,omitempty" jsonschema:"the version of the repository's config file, .terrarium.yaml, that the settings are from; omitted until it was read when the run started"`
 	Runtime         string      `json:"runtime,omitempty" jsonschema:"container runtime of the run's sandbox: runsc is gVisor, anything else an unsafe plain container; omitted without a sandbox"`
 	Snapshot        *snapJSON   `json:"snapshot,omitempty" jsonschema:"what was kept of the run's workspace and transcript; omitted until the run has ended"`
 	FollowUp        *followJSON `json:"follow_up,omitempty" jsonschema:"only if the run continues an earlier one"`
@@ -65,7 +66,12 @@ type runJSON struct {
 
 type netJSON struct {
 	Policy       string   `json:"policy,omitempty" jsonschema:"name of the network policy; omitted without one and for runs from before it was recorded"`
-	AllowedHosts []string `json:"allowed_hosts" jsonschema:"hosts on port 443, after everything the policy extends and denies; empty: none"`
+	AllowedHosts []string `json:"allowed_hosts" jsonschema:"hosts on port 443, after everything the policy extends and denies and the repository's config file takes away; empty: none"`
+}
+
+type repoJSON struct {
+	Commit string `json:"commit,omitempty" jsonschema:"head of the default branch when the file was read; omitted if the repository had no commits"`
+	Found  bool   `json:"found" jsonschema:"false: there is no such file, so the settings are the deployment's own"`
 }
 
 type queueJSON struct {
@@ -104,10 +110,14 @@ func (s *Server) toRunJSON(ctx context.Context, r store.Run) runJSON {
 	if f := r.FollowUp; f != nil {
 		followUp = &followJSON{f.Of.String(), f.StartClean, f.Branch, f.Inherited, f.Reason}
 	}
+	var repoConfig *repoJSON
+	if c := r.Spec.RepoConfig; c != nil {
+		repoConfig = &repoJSON{c.Commit, c.Found}
+	}
 	return runJSON{
 		ID: r.ID.String(), Owner: r.Owner, Name: r.Name, Status: r.Status, CancelRequested: r.CancelRequestedAt != nil,
 		Harness: r.Spec.Harness, Sandbox: r.Spec.Sandbox, Repo: r.Spec.Repo, Model: r.Spec.Model, Prompt: r.Prompt,
-		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, Snapshot: snapshot, FollowUp: followUp, AllowedActions: allowed, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+		Error: r.Error, Result: r.Result, TokensUsed: r.TokensUsed, CostUSD: r.CostUSD, CostComplete: r.CostComplete, Runtime: r.Runtime, RepoConfig: repoConfig, Snapshot: snapshot, FollowUp: followUp, AllowedActions: allowed, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 	}
 }
 
@@ -149,7 +159,7 @@ type createRunRequest struct {
 	Harness string `json:"harness" jsonschema:"claude-code, or codex (experimental)"`
 	Prompt  string `json:"prompt" jsonschema:"the whole task, at most 100 KB; the agent sees nothing else from you and cannot ask questions"`
 	Repo    string `json:"repo,omitempty" jsonschema:"GitHub repository as owner/name, one this deployment allows, cloned into the agent's working directory"`
-	Sandbox string `json:"sandbox,omitempty" jsonschema:"a sandbox from list_options; default: default"`
+	Sandbox string `json:"sandbox,omitempty" jsonschema:"a sandbox from list_options; default: the one that the repository's config file chooses, else default"`
 	Model   string `json:"model,omitempty" jsonschema:"model for the harness; default: the harness's own"`
 }
 
@@ -209,7 +219,8 @@ func (s *Server) createRun(ctx context.Context, who, key string, req createRunRe
 
 // continueRun starts a run that goes on where an ended one stopped. The harness and the repository stay the
 // same, because the conversation and the workspace belong to them. The settings, setup commands included, are
-// those the sandbox file has now. The new run belongs to who, whoever owns the earlier one.
+// those the sandbox file has now. If the user named no sandbox for the earlier run, the repository's config file
+// chooses again. The new run belongs to who, whoever owns the earlier one.
 func (s *Server) continueRun(ctx context.Context, who, key, rawID string, req followUpRequest) (store.Run, error) {
 	from, err := s.runFor(ctx, rawID, authz.FollowUp)
 	if err != nil {
@@ -229,9 +240,13 @@ func (s *Server) continueRun(ctx context.Context, who, key, rawID string, req fo
 		Of uuid.UUID `json:"follow_up_of"`
 		followUpRequest
 	}{from.ID, req}
+	sandbox := from.Spec.Sandbox
+	if from.Spec.SandboxOpen {
+		sandbox = ""
+	}
 	return s.startRun(ctx, hashed, store.NewRun{
 		Owner: who, Name: cmp.Or(req.Name, from.Name), Prompt: req.Prompt, IdempotencyKey: key, FollowUpOf: &from.ID, StartClean: req.StartClean,
-	}, catalog.Request{Harness: from.Spec.Harness, Sandbox: from.Spec.Sandbox, Repo: from.Spec.Repo, Model: cmp.Or(req.Model, from.Spec.Model)})
+	}, catalog.Request{Harness: from.Spec.Harness, Sandbox: sandbox, Repo: from.Spec.Repo, Model: cmp.Or(req.Model, from.Spec.Model)})
 }
 
 // startRun creates the run and its workflow, or returns the run that an earlier attempt of the same request

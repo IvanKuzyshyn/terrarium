@@ -46,14 +46,17 @@ func schemaOf[T any](t *testing.T, title string) *jsonschema.Schema {
 
 func schemas(t *testing.T) map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
-		sandboxDir: schemaOf[sandboxFile](t, "Terrarium sandbox"),
-		policyDir:  schemaOf[policyFile](t, "Terrarium network policy"),
+		sandboxDir:   schemaOf[sandboxFile](t, "Terrarium sandbox"),
+		policyDir:    schemaOf[policyFile](t, "Terrarium network policy"),
+		choicesFile:  schemaOf[choices](t, "What repositories may choose in Terrarium"),
+		"repository": schemaOf[repositoryFile](t, "Terrarium config file of a repository"),
 	}
 }
 
 func TestPublishedSchemasAreCurrent(t *testing.T) {
 	g := NewWithT(t)
-	for kind, file := range map[string]string{sandboxDir: "sandbox.json", policyDir: "network-policy.json"} {
+	for kind, file := range map[string]string{sandboxDir: "sandbox.json", policyDir: "network-policy.json",
+		choicesFile: "repositories.json", "repository": "repository.json"} {
 		want, err := json.MarshalIndent(schemas(t)[kind], "", "  ")
 		g.Expect(err).NotTo(HaveOccurred())
 		path := filepath.Join("../../../docs/schemas", file)
@@ -114,6 +117,18 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 		{policyDir, "deny: [A.example]", false},
 		{policyDir, "deny: [github.com]", true},
 		{policyDir, "allow: [{ host: a.example }]", false},
+		{choicesFile, "sandboxes: [x]\nnetwork_policies: [registry]", true},
+		{choicesFile, "sandboxes: x", false},
+		{choicesFile, "sandboxes: ['']", false},
+		{choicesFile, "deny: [a.example]", false},
+		{"repository", "sandbox: x\nnetwork_policy: registry\ndeny: [a.example, github.com]", true},
+		{"repository", "{}", true},
+		{"repository", "sandbox:", false},
+		{"repository", "sandbox: [x]", false},
+		{"repository", "deny: [A.example]", false},
+		{"repository", "deny: a.example", false},
+		{"repository", "extends: [registry]", false},
+		{"repository", "allow: [a.example]", false},
 	}
 	for h, ok := range map[string]bool{
 		"registry.npmjs.org": true, "a.b": true, "xn--bcher-kva.example": true, "1.a-b.example": true,
@@ -130,7 +145,15 @@ func TestSchemasAgreeWithLoad(t *testing.T) {
 	for _, c := range tests {
 		t.Run(c.content, func(t *testing.T) {
 			g := NewWithT(t)
-			_, err := Load(write(t, map[string]string{c.kind + "/x.yaml": c.content}))
+			var err error
+			switch c.kind {
+			case "repository":
+				err = CheckRepository([]byte(c.content), nil)
+			case choicesFile:
+				_, err = Load(write(t, map[string]string{choicesFile: c.content, "sandboxes/x.yaml": valid}))
+			default:
+				_, err = Load(write(t, map[string]string{c.kind + "/x.yaml": c.content}))
+			}
 			g.Expect(err == nil).To(Equal(c.ok), "Load: %v", err)
 
 			var v any

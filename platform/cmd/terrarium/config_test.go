@@ -88,3 +88,36 @@ func TestConfigCheckAnswersForAHost(t *testing.T) {
 		g.Expect(err).To(MatchError(ContainSubstring(message)))
 	}
 }
+
+func TestConfigCheckOfARepository(t *testing.T) {
+	g := NewWithT(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".terrarium.yaml")
+	t.Setenv("TERRARIUM_CONFIG_DIRS", "/missing") // a repository's CI has no deployment
+	check := func(content string, args ...string) (string, error) {
+		g.Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
+		var out bytes.Buffer
+		cmd := rootCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(append([]string{"config", "check", "--repository", path}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	g.Expect(check("sandbox: anything\ndeny: [a.example]")).To(Equal(path + " is valid.\n"))
+	_, err := check("deny:\n  - A.example")
+	g.Expect(err).To(MatchError(HavePrefix(path + ": line 2: deny[0]: ")))
+	_, err = check("sandbox: browser", "../../config")
+	g.Expect(err).To(MatchError(ContainSubstring("line 1: sandbox: \"browser\" is not a sandbox that repositories may choose here, only: none")))
+	_, err = check("#" + string(make([]byte, 16<<10)))
+	g.Expect(err).To(MatchError(ContainSubstring("of at most 16 KB")))
+	_, err = check("{}", "--host", "a.example")
+	g.Expect(err).To(HaveOccurred())
+
+	g.Expect(os.Rename(path, filepath.Join(dir, "real"))).To(Succeed())
+	g.Expect(os.Symlink("real", path)).To(Succeed())
+	cmd := rootCmd()
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"config", "check", "--repository", path})
+	g.Expect(cmd.Execute()).To(MatchError(ContainSubstring("must be a regular file")))
+}

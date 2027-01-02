@@ -32,7 +32,7 @@ type Outcome struct {
 
 func failed(reason string) Outcome { return Outcome{run.StatusFailed, reason} }
 
-// RunWorkflow executes one run: it provisions a sandbox, runs its setup commands and the agent once, records the outcome,
+// RunWorkflow executes one run: it applies the config file of the repository, provisions a sandbox, runs its setup commands and the agent once, records the outcome,
 // keeps a snapshot of the workspace and always removes the sandbox. Cancelling the workflow cancels the run.
 func RunWorkflow(ctx workflow.Context, id uuid.UUID) error {
 	// Recording the outcome and cleaning up must also happen after a cancellation, and are retried
@@ -68,6 +68,22 @@ func RunWorkflow(ctx workflow.Context, id uuid.UUID) error {
 
 func execute(ctx, always workflow.Context, id uuid.UUID, timeout time.Duration) Outcome {
 	var a *Activities
+	// Workflows that were already past this point when the worker learned about config files keep their settings.
+	if workflow.GetVersion(ctx, "repo-config", workflow.DefaultVersion, 1) == 1 {
+		configure := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: 30 * time.Second,
+			// Over a minute for GitHub to come back. A lost worker uses up an attempt too.
+			RetryPolicy: &temporal.RetryPolicy{MaximumInterval: 10 * time.Second, MaximumAttempts: 10},
+		})
+		err := workflow.ExecuteActivity(configure, a.Configure, id).Get(always, &timeout)
+		if ctx.Err() != nil {
+			return Outcome{run.StatusCancelled, "cancelled"}
+		}
+		if err != nil {
+			return failed(message(err))
+		}
+	}
+
 	// stop ends when the run is cancelled or its time is up.
 	stop, stopNow := workflow.WithCancel(ctx)
 	workflow.Go(ctx, func(ctx workflow.Context) {

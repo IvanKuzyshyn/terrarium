@@ -17,6 +17,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 
+	"terrarium/internal/catalog"
 	"terrarium/internal/credentials"
 	"terrarium/internal/harness"
 	"terrarium/internal/pullrequest"
@@ -55,6 +56,7 @@ type SandboxAPI interface {
 // effect but was lost.
 type Activities struct {
 	Store      *store.Store
+	Catalog    *catalog.Catalog // for what the config files of repositories choose
 	Sandboxes  sandbox.Provider
 	Snapshots  Bucket
 	NewClient  func(endpoint, token string) SandboxAPI

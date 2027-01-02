@@ -196,9 +196,19 @@ function simulate(r) {
     setStatus(r, "running", "creating sandbox");
     r.runtime = /\bunsafe\b/.test(r.prompt) ? "runc" : "runsc";
     if (r.follow_up) inherit(r);
+    if (r.repo) configure(r);
     if (r.repo && (!r.follow_up || r.follow_up.inherited === "result")) emit(r, "system", { message: `cloning ${r.repo}` });
     setTimeout(next, stepMs);
   }, 1500);
+}
+
+// The repository octo/cli has a config file, which denies a host.
+function configure(r) {
+  const commit = "9b1c3f5a7d2e4b6c8a0f1e3d5c7b9a8f6e4d2c0b";
+  const found = r.repo === "octo/cli";
+  r.repo_config = { commit, found };
+  if (found) r.network = { ...r.network, allowed_hosts: r.network.allowed_hosts.filter((h) => h !== "registry.npmjs.org") };
+  emit(r, "system", { message: found ? `applied .terrarium.yaml of ${r.repo} at commit ${commit}` : `no .terrarium.yaml in ${r.repo} at commit ${commit}` });
 }
 
 const LOST = { expired: "the snapshot has expired", missing: "the earlier run has no snapshot" };
