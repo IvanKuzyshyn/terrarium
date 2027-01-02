@@ -59,6 +59,9 @@ type Gateway struct {
 
 type Worker struct {
 	DatabaseURL string `env:"DATABASE_URL,required"`
+	Files
+	// Same list as the server's, for the runs of triggers.
+	GitHubRepos run.Repos `env:"TERRARIUM_GITHUB_REPOS"`
 	// Serves /healthz only.
 	Addr string `env:"TERRARIUM_WORKER_ADDR" envDefault:":8080"`
 	// host:port of the Temporal frontend.
@@ -72,7 +75,7 @@ type Worker struct {
 	// name:ip entries for the sandboxes' /etc/hosts, because Docker DNS does not work under gVisor.
 	// Must match the gateway's pinned address and the host names in the two gateway settings below.
 	SandboxHosts []string `env:"TERRARIUM_SANDBOX_HOSTS" envDefault:"gateway:172.31.250.2" envSeparator:","`
-	// Label value that scopes orphan cleanup to this deployment's sandboxes.
+	// Scopes cleanup to what this deployment made: a label of its sandboxes, and part of the ids of its schedules.
 	Instance string `env:"TERRARIUM_INSTANCE" envDefault:"local"`
 	// Base URL of the gateway's inference listener as seen from a sandbox. The worker uses it too, to check
 	// pull requests.

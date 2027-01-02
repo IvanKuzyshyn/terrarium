@@ -706,10 +706,11 @@ components:
         event_id: { type: string, description: "The id that the sender gave the event; untrusted. Missing if it had none that could be used." }
         outcome:
           type: string
-          enum: [started, duplicate, filtered, over_cap, refused]
+          enum: [started, duplicate, filtered, skipped, over_cap, refused]
           description: |
             `started`: a run. `duplicate`: the same event had started a run before. `filtered`: the trigger's filter does not
-            match. `over_cap`: the trigger's daily cap is reached. `refused`: the event or the trigger cannot be used.
+            match. `skipped`: an earlier run of the schedule was still queued or running. `over_cap`: the trigger's daily
+            cap is reached. `refused`: the event or the trigger cannot be used.
         reason: { type: string, description: Why it started no run. }
         run_id: { type: string, format: uuid, description: "The run that the event started, now or before." }
         created_at: { type: string, format: date-time }

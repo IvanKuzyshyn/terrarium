@@ -39,17 +39,20 @@ func TestDeliveries(t *testing.T) {
 	e.triggered(t, "e3")
 	_, err := e.st.LogDelivery(t.Context(), store.Delivery{Trigger: "ci", Outcome: store.DeliveryRefused, Reason: "the event has no usable id"})
 	g.Expect(err).NotTo(HaveOccurred())
+	_, err = e.st.LogDelivery(t.Context(), store.Delivery{Trigger: "nightly", EventID: "2027-01-02T03:00:00Z", Outcome: store.DeliverySkipped, Reason: "x"})
+	g.Expect(err).NotTo(HaveOccurred())
 	code, body = e.do(t, http.MethodGet, "/trigger-deliveries", bob, nil)
 	g.Expect(code).To(Equal(http.StatusOK), "everyone can see it, like the runs")
-	g.Expect(body["total"]).To(Equal(5.0))
+	g.Expect(body["total"]).To(Equal(6.0))
 	g.Expect(body["deliveries"]).To(HaveExactElements(
+		And(HaveKeyWithValue("outcome", "skipped"), HaveKeyWithValue("trigger", "nightly"), Not(HaveKey("run_id"))),
 		And(HaveKeyWithValue("outcome", "refused"), HaveKeyWithValue("reason", "the event has no usable id"), Not(HaveKey("event_id")), Not(HaveKey("run_id"))),
 		And(HaveKeyWithValue("outcome", "over_cap"), HaveKeyWithValue("event_id", "e3")),
 		And(HaveKeyWithValue("outcome", "started"), Not(HaveKey("reason"))),
 		And(HaveKeyWithValue("outcome", "duplicate"), HaveKeyWithValue("run_id", first.RunID.String())),
 		And(HaveKeyWithValue("outcome", "started"), HaveKeyWithValue("run_id", first.RunID.String()), HaveKeyWithValue("trigger", "ci")),
 	))
-	_, body = e.do(t, http.MethodGet, "/trigger-deliveries?limit=1&offset=4", alice, nil)
+	_, body = e.do(t, http.MethodGet, "/trigger-deliveries?limit=1&offset=5", alice, nil)
 	g.Expect(body["deliveries"]).To(HaveExactElements(HaveKeyWithValue("event_id", "e1")))
 }
 

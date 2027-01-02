@@ -15,12 +15,15 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"terrarium/internal/bucket"
+	"terrarium/internal/catalog"
 	"terrarium/internal/config"
 	"terrarium/internal/harness"
 	"terrarium/internal/orchestration"
 	"terrarium/internal/sandbox"
 	"terrarium/internal/sandboxclient"
 	"terrarium/internal/store"
+	"terrarium/internal/trigger"
+	"terrarium/internal/trigger/schedule"
 )
 
 func runWorker(ctx context.Context) error {
@@ -36,6 +39,10 @@ func runWorker(ctx context.Context) error {
 		return err
 	}
 	key, err := readSessionKey(cfg.SessionKeyFile)
+	if err != nil {
+		return err
+	}
+	cat, err := catalog.Load(cfg.ConfigDirs...)
 	if err != nil {
 		return err
 	}
@@ -94,12 +101,19 @@ func runWorker(ctx context.Context) error {
 		SnapshotSlots: make(chan struct{}, 2),
 		Limits:        store.Limits{MaxRuns: cfg.MaxRuns, DailyUSD: float64(cfg.UserDailyLimit)},
 	})
+	w.RegisterWorkflow(schedule.Tick)
+	w.RegisterActivity(&schedule.Ticks{Receiver: &trigger.Receiver{
+		Store: st, Catalog: cat, Repos: cfg.GitHubRepos, Start: orchestration.Runs{Client: c}.Start, Log: slog.Default(),
+	}})
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("start worker: %w", err)
 	}
 	defer w.Stop()
 	if err := ping(ctx, c); err != nil {
 		return fmt.Errorf("ping workflow: %w", err)
+	}
+	if err := schedule.Sync(ctx, c.ScheduleClient(), cfg.Instance, cat.Schedules(), slog.Default()); err != nil {
+		return err
 	}
 
 	reconciler := &orchestration.Reconciler{Store: st, Sandboxes: sandboxes, Snapshots: snapshots, Runs: orchestration.Runs{Client: c}, Log: slog.Default()}

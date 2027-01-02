@@ -50,6 +50,8 @@ type Event struct {
 	ID string
 	// Data is a JSON object. The filter reads it, and the agent gets it as a file.
 	Data json.RawMessage
+	// SkipIfActive is for clocks: the event starts no run while an earlier run of the trigger is queued or running.
+	SkipIfActive bool
 }
 
 // A Refusal says why a request is not an event that can start a run. Everyone who can log in can see it, so it must
@@ -143,7 +145,7 @@ func (v *Receiver) Deliver(ctx context.Context, name string, e Event) (store.Del
 	}
 	d, err = v.Store.StartDelivery(ctx, name, store.NewRun{
 		Name: name, Prompt: t.Prompt + "\n\n" + harness.EventNote, Spec: spec,
-		IdempotencyKey: e.ID, RequestHash: []byte{}, Event: data, DailyCapUSD: t.DailyCapUSD,
+		IdempotencyKey: e.ID, RequestHash: []byte{}, Event: data, DailyCapUSD: t.DailyCapUSD, SkipIfActive: e.SkipIfActive,
 	})
 	if err != nil || d.Outcome != store.DeliveryStarted {
 		return d, err

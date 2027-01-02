@@ -80,6 +80,8 @@ type NewRun struct {
 	Event string
 	// DailyCapUSD takes the place of the users' daily limit.
 	DailyCapUSD float64
+	// SkipIfActive starts no run for an event while an earlier run of the trigger has not ended.
+	SkipIfActive bool
 }
 
 type RunEvent struct {

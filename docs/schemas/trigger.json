@@ -6,6 +6,30 @@
       "description": "Where the events come from.",
       "pattern": "\\S"
     },
+    "schedule": {
+      "type": "object",
+      "properties": {
+        "cron": {
+          "type": "string",
+          "description": "Minute, hour, day of month, month and day of week. Only one of the two days can be set; the other is *.",
+          "pattern": "^(\\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(/[0-9]+)?(,(\\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(/[0-9]+)?)*( +(\\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(/[0-9]+)?(,(\\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(/[0-9]+)?)*){4}$"
+        },
+        "time_zone": {
+          "type": "string",
+          "description": "Time zone of the cron expression, like Europe/Berlin. Default: UTC.",
+          "pattern": "\\S"
+        },
+        "paused": {
+          "type": "boolean",
+          "description": "true: the schedule starts no runs."
+        }
+      },
+      "description": "When to start runs. Only for the source schedule, which requires it.",
+      "required": [
+        "cron"
+      ],
+      "additionalProperties": false
+    },
     "secret": {
       "type": "string",
       "description": "Name of the secret with which senders prove who they are. Never the secret itself. Required for sources with senders.",
