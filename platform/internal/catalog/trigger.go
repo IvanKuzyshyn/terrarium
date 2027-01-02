@@ -28,7 +28,9 @@ type Source struct {
 }
 
 // sources are those of this version. docs/trigger-sources.md says how to add one.
-var sources = map[string]Source{}
+var sources = map[string]Source{
+	"webhook": {NeedsSecret: true},
+}
 
 type triggerFile struct {
 	Source text       `json:"source" jsonschema:"Where the events come from."`
@@ -261,6 +263,9 @@ type Trigger struct {
 	Prompt      string
 	DailyCapUSD float64
 }
+
+// Triggers returns the names of all triggers, sorted.
+func (c *Catalog) Triggers() []string { return slices.Sorted(maps.Keys(c.triggers)) }
 
 func (c *Catalog) Trigger(name string) (Trigger, bool) {
 	f, ok := c.triggers[name]

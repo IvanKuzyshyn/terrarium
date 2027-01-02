@@ -15,6 +15,7 @@ mise set --file mise.local.toml TERRARIUM_MAX_RUNS=1
 | http://127.0.0.1:3000 | Web UI |
 | http://127.0.0.1:8080 | [HTTP API](contracts/api.md), with interactive docs at `/docs` and the spec at `/openapi.yaml`; [MCP](contracts/mcp.md) at `/mcp` |
 | http://127.0.0.1:8233 | Temporal UI, without a login. A run's workflow has the run's id |
+| http://127.0.0.1:8090 | Listener for [webhooks](#webhooks), only if a trigger uses them |
 | `127.0.0.1:7233` | Temporal API, without a login |
 | `127.0.0.1:55432` | Postgres, with a fixed password |
 
@@ -35,8 +36,9 @@ gateway. After changing one, run `mise run up` again.
 | [Anthropic API key](https://platform.claude.com/settings/keys) | Runs with `"harness": "claude-code"` | Those runs fail with an error naming the missing key |
 | [OpenAI API key](https://platform.openai.com/api-keys) | Runs with `"harness": "codex"` | Same, for Codex runs |
 | [GitHub fine-grained token](https://github.com/settings/personal-access-tokens/new), see [GitHub](#github) | Agents pushing branches and opening draft PRs; private repositories | Public repositories still clone; pushes and PRs are refused |
+| Secret of a trigger, see [Webhooks](#webhooks). Not for the gateway, but for the listener | Senders that start runs | The triggers that use it refuse all requests |
 
-Every request is billed to these keys. Also set a monthly spend limit in the vendor's console.
+Every model request is billed to these keys. Also set a monthly spend limit in the vendor's console.
 
 **Codex is experimental.** It is covered by tests against a fake OpenAI API, but has not been run with
 a real key.
@@ -376,16 +378,15 @@ This checks the format. To check also whether the choices are allowed, add the d
 A trigger starts a run when something happens outside Terrarium. There is one YAML file per trigger, in the directory `triggers`
 next to [your other files](#your-own), and it is checked and put to use in the same way. None is shipped.
 
-**This version has no source of events yet**, so `config-check` refuses every trigger file. Developers can [add
-one](trigger-sources.md). A file looks like this:
+Events come from a source. The only one so far is [`webhook`](#webhooks); developers can [add others](trigger-sources.md). A file looks like this:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/IvanKuzyshyn/terrarium/main/docs/schemas/trigger.json
-source: example
+source: webhook
 secret: ci
 filter:
   conclusion: failure
-  branch.name: [main, release]
+  branch: [main, release]
   actor: { not_in: [dependabot] }
 run:
   sandbox: default
@@ -397,7 +398,7 @@ daily_cap_usd: 5
 
 | Field | |
 |---|---|
-| `source` | Where events come from |
+| `source` | Where events come from: `webhook` |
 | `secret` | Name of the secret with which senders prove who they are. Required if the source has senders. Never put the secret itself in the file |
 | `filter` | Optional. Without one, every event starts a run |
 | `run` | `sandbox`, `harness` and `prompt`, and optionally `repo` and `model` |
@@ -424,6 +425,124 @@ daily_cap_usd: 5
 the reason ([contract](contracts/api.md#triggers)). Requests with wrong credentials are not.
 
 Triggers work only while Terrarium runs. Removing a file stops the trigger; its runs, queued ones too, go on.
+
+### Webhooks
+
+With `source: webhook`, everything that can send JSON over HTTP can start a run. Senders use
+`POST http://127.0.0.1:8090/triggers/<name of the trigger>`.
+
+**1. Choose a secret** of at least 32 characters. This puts a new one on the clipboard:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | pbcopy
+```
+
+**2. Store it** with `mise run credentials`, under **Secret of a trigger**: enter the name that the trigger file uses, such as `ci`, and
+paste the secret. It goes to the keychain, and from there only to the listener. Give the sender the same secret.
+
+**3. Write the trigger file**, run `mise run up`, and send an event. With a file `ci-failed.yaml` like the one above:
+
+```bash
+SECRET="$(security find-generic-password -a "$USER" -s terrarium-trigger-ci -w)"
+curl --fail-with-body http://127.0.0.1:8090/triggers/ci-failed \
+  -H "Authorization: Bearer $SECRET" -H "Idempotency-Key: try-$(date +%s)" \
+  --data-binary '{"conclusion":"failure","branch":"main","actor":"octocat"}'
+```
+
+`up` warns about secrets that are missing or too short, whose triggers then refuse all requests, and about repositories that are not in
+`TERRARIUM_GITHUB_REPOS`. If no trigger uses webhooks, the listener does not run and its port is closed.
+
+**Without a keychain**, set `TERRARIUM_TRIGGER_SECRETS` in the environment of `mise run up`, with a line `name=value` for each secret.
+It then replaces all secrets from the keychain. Do not write it to a file in the checkout.
+
+#### How senders prove who they are
+
+The trigger file needs no setting for it: a request with a `webhook-signature` must have a valid one, and any other needs the token. Both use the
+same secret.
+
+| | Bearer token | Signature |
+|---|---|---|
+| Headers | `Authorization: Bearer <secret>` | `webhook-id`, `webhook-timestamp` and `webhook-signature`, as in [Standard Webhooks](https://www.standardwebhooks.com) |
+| For | curl, CI jobs, Alertmanager and most tools with a field for a token or header | GitLab (**Signing token**) and other tools that follow the standard |
+| Whoever reads a request | Has the secret and can send any event | Can only repeat that request, for 5 minutes, and that starts no second run |
+
+- The signature is `v1,` and the base64 of HMAC-SHA256 over `<webhook-id>.<webhook-timestamp>.<body>`. The time is in seconds and may be off by 5
+  minutes, so the sender's clock must be right.
+- A secret that starts with `whsec_` is base64, as the standard says: its decoded bytes are the key. Any other is used as it is.
+- **GitHub's own webhooks do not work**: they use another signature, which does not cover the event's id. They will get a source of their own
+  ([#42](https://github.com/IvanKuzyshyn/terrarium/issues/42)). Until then, let a [workflow](#example-a-failed-job-in-github-actions) send
+  the event.
+
+To sign with a secret that does not start with `whsec_`:
+
+```bash
+ID="signed-$(date +%s)"
+TIME="$(date +%s)"
+BODY='{"conclusion":"failure","branch":"main","actor":"octocat"}'
+SIGNATURE="$(printf '%s' "$ID.$TIME.$BODY" | openssl dgst -sha256 -hmac "$SECRET" -binary | base64)"
+curl --fail-with-body http://127.0.0.1:8090/triggers/ci-failed --data-binary "$BODY" \
+  -H "webhook-id: $ID" -H "webhook-timestamp: $TIME" -H "webhook-signature: v1,$SIGNATURE"
+```
+
+#### When two requests are the same event
+
+Each event starts at most one run, however often it is sent. Its id decides:
+
+| Request | Id |
+|---|---|
+| Signed | `webhook-id` |
+| With a token | `Idempotency-Key`. It must be new for each event and the same when that event is sent again. Never configure a fixed value |
+| With a token, without that header | A hash of the body |
+
+**Without an id, the same body is the same event, forever.** So put something into it that differs each time, such as a build number or the time of the
+event. And if the sender changes the body when it tries again, for example with the time of sending, each attempt is an event of its own.
+
+#### Answers
+
+| Status | Meaning |
+|---|---|
+| `200` | The event is in the [delivery log](contracts/api.md#triggers). `outcome` says what became of it, such as `started` or `filtered`, `reason` why there is no run, and `run_id` which run it has. **`200` does not mean that a run started** |
+| `401` | Unknown trigger, wrong or old credentials, or a secret that is not set. Not in the log |
+| `408` | The request took longer than 10 seconds |
+| `413` | Larger than 1 MiB. Events may have 256 KB; those in between are logged as `refused` |
+| `429` | The trigger has had 60 requests at once and more than one per second since. Try again after `Retry-After` |
+| `503`, or no answer | The event was not stored. Send it again, with the same id |
+
+Requests without valid credentials do not count toward `429`, so strangers cannot use up what a trigger accepts. If more than 256 of their
+connections are open, the oldest is closed for each new one.
+
+#### Example: a failed job in GitHub Actions
+
+Put the secret into the repository's Actions secrets as `TERRARIUM_WEBHOOK_SECRET`, and add a job to the workflow that runs if another one,
+here `test`, has failed:
+
+```yaml
+  ask-terrarium:
+    needs: [test]
+    # Workflows from forks do not get the secret.
+    if: failure() && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          SECRET: ${{ secrets.TERRARIUM_WEBHOOK_SECRET }}
+        run: |
+          jq -n '{conclusion: "failure", workflow: env.GITHUB_WORKFLOW, branch: env.GITHUB_REF_NAME, commit: env.GITHUB_SHA,
+            actor: env.GITHUB_ACTOR, run: env.GITHUB_RUN_ID}' |
+          curl --fail-with-body --connect-timeout 10 --retry 5 --retry-all-errors https://hooks.example.com/triggers/ci-failed \
+            -H "Authorization: Bearer $SECRET" -H "Idempotency-Key: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --data-binary @-
+```
+
+The agent cannot read the job's log on GitHub. It has the repository, so ask it to check out the commit and repeat the tests, or put the
+relevant part of the log into the event.
+
+**GitHub's servers cannot reach a listener on 127.0.0.1**, and neither can any other service on the internet. To try it with a local Terrarium:
+
+- Run the commands of the job yourself, with `http://127.0.0.1:8090`.
+- Or let a tunnel, such as `cloudflared tunnel --url http://127.0.0.1:8090` or `ngrok http 8090`, give the listener a public HTTPS address, and use that in the
+  workflow. The tunnel must lead to port 8090 only. The other ports have logins for people, or none at all.
+
+On AWS the listener can have [a host name of yours](aws.md#webhooks). Anywhere else put a proxy with HTTPS before it, which also limits the
+connections it accepts: over plain HTTP, everyone on the way could read the token.
 
 ## Snapshots
 

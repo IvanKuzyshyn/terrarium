@@ -12,6 +12,7 @@ architecture.
 | Anthropic API key | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
 | OpenAI API key (optional; Codex is experimental) | Same as above | Sandboxes, logs, the database |
 | GitHub token, one fine-grained token for all users | Gateway container only (compose secret from the host keychain, `mise run credentials`) | Sandboxes, logs, the database |
+| Secrets of triggers | Webhook listener container only (compose secret from the host keychain) | Sandboxes, logs, the database, trigger files |
 | Session key (derives each run's gateway secret and sandboxd token) | Worker container only (compose secret) | Sandboxes, server, gateway, database, Temporal |
 | Snapshots of workspaces and transcripts | Storage service or S3 bucket, 30 days | Sandboxes, engineers other than the owner and admins |
 | Storage key (local only) | Worker and storage containers only (compose secret, generated) | Sandboxes, server, logs, the database |
@@ -32,7 +33,11 @@ flowchart LR
         WK[Worker: run workflows + Docker socket]
         PG[(Postgres)]
         T[Temporal]
+        WH[Webhook listener]
     end
+    X[Senders, and on AWS the internet] -->|secret or signature| WH
+    WH --> PG
+    WH --> T
     ENG[Engineer device] -->|password, bearer token| SRV
     SB -->|placeholders only| GW
     SRV --> T
@@ -58,6 +63,7 @@ prompt-injected agent is equivalent to an attacker with a shell as uid 1000 in t
 | Other runs' sandboxes | Network yes, control no | Shared network; sandboxd requires a per-sandbox token that agents never see |
 | Other vendor APIs the keys can call (files, batches, stored responses, model lists) | No | Exact route allowlist: two Anthropic routes and one OpenAI route |
 | Server API | No | The server is not on the sandbox network (verified from a live sandbox), and the API, including `/mcp`, also refuses every request from the pinned sandbox subnet |
+| Webhook listener | No | Not on the sandbox network (isolation tests). Runs only if a trigger needs it |
 | Worker | `/healthz` only | It joins the sandbox network to reach sandboxd and serves nothing else |
 | Postgres, snapshot storage, web UI, Docker socket | No | Not on the sandbox network |
 | Temporal API and UI | No | Not on the sandbox network, published on 127.0.0.1 only; the gateway's proxy refuses them (`403`, verified from a live sandbox). They have no authentication, so the network is the only control |
@@ -114,7 +120,9 @@ flags naive payloads; it is not a boundary.
 | DNS rebinding: a website points its name at 127.0.0.1 and becomes the same origin | It gets no cookie, because that belongs to another host. Login answers only for `TERRARIUM_LOGIN_ALLOWED_HOSTS` (default `localhost`), so it cannot try passwords or use up attempts | Demonstrated (tests) |
 | Steal a token from the browser | httpOnly encrypted cookie; pages never contain the session token. Browser code sees an API token when the user creates one, and a 24-hour one from `/api/token` when the user copies an example | Demonstrated (live) |
 | Take secrets out of a snapshot | Only the workspace and transcripts are archived. The worker overwrites the run's gateway secret and `sandboxd` token in them; both are useless once the run has ended | Demonstrated (isolation tests search a stored snapshot after the agent dumped its environment, with a control). **Residual:** copies that the agent encoded or compressed, for example in a git commit, and secrets of the user's own in the workspace |
-| Start runs with a forged event | A source authenticates the raw request with the trigger's secret before it reads it. Without a secret, a trigger refuses everything. Unknown triggers and wrong credentials get the same answer and are not in the delivery log | Demonstrated (tests + live with the example source). No source is shipped yet |
+| Start runs with a forged event | A source authenticates the raw request with the trigger's secret before it reads it. Without a secret, a trigger refuses everything. Unknown triggers and wrong credentials get the same answer and are not in the delivery log | Demonstrated (tests + live with webhooks) |
+| Guess a trigger's secret | At least 32 characters, or the trigger refuses everything. Nothing slows guessing down, which would let strangers lock the real sender out | Demonstrated (tests). Whether the characters are random is up to the operator |
+| Replay a captured webhook | Runs are unique per trigger and event id, forever. A signature covers the id, the body and the time, which may be 5 minutes old | Demonstrated (tests + live). **Residual:** with a bearer token, whoever captures a request has the secret. So only over HTTPS |
 | Read a secret of an event from the delivery log | It has only the event's id and names of fields, never values. Trigger files have only the names of secrets | Demonstrated (tests). **Residual:** every user can see the ids, and can read in a run's events what its agent prints of the event |
 | Pass for a trigger | `trigger:<name>` cannot be a user name: the command and the database refuse the colon | Demonstrated (tests) |
 | Act on the run of someone else | One policy, asked by the HTTP API and MCP before every cancel, follow-up and download. Only the owner and admins pass, and the run's events name who it was | Demonstrated (tests with owner, admin and another user, with both kinds of token and over MCP; download also live through the web UI). Every user can still read every run, its events included |
@@ -210,6 +218,7 @@ vendor's console.
 | Limit on runs at once, for all users together (2), so that they cannot use up the machine's memory. The others wait in a queue | Demonstrated (tests with concurrent workers + live, `docs/drills.md`). **Residual:** the sandbox of an ended run exists until its snapshot is saved, up to 10 minutes while the storage is down, and what the agent left running in it goes on. One user can fill the queue: order is by creation time only, and nothing limits its length |
 | Daily limit per user ($10), admins included, from the current cost of the runs started that day (UTC). Checked when a run or follow-up is requested and, one run at a time, when it starts; running runs count with their whole cost limit | Demonstrated (tests with parallel starts + live). Worst case under $12 a day plus requests in flight, see `docs/contracts/api.md`. **Residual risk:** requests in flight when a run is cancelled are counted only when they end, so a user who keeps cancelling such runs can go further |
 | Daily cap per trigger ($10), apart from the users' limits. Queued runs count in full, so a burst of events cannot fill the queue either. Repeated events start one run | Demonstrated (tests with concurrent events + live). Worst case as for users |
+| Flood of webhooks. Strangers: the claimed size is checked before reading, a request may take 10 seconds, and of more than 256 connections the oldest is closed, so memory is bounded and nobody is locked out by others that wait. Known senders: 60 requests at once per trigger, then one per second; strangers do not count | Demonstrated (tests + live). **Residual:** whoever opens more than 256 connections in the time that a real request takes, or fills the line, keeps senders out. On AWS, Caddy is before the listener and limits time and header size, but not the number of connections |
 | Tokens and estimated cost per run visible in the API | Demonstrated |
 | Alerts | Design |
 
@@ -240,14 +249,16 @@ uid 1000.
 9. All users share one GitHub token. The gateway narrows each run to one repository and branch prefix, but a
    gateway compromise exposes the token with all its repositories. A classic token or a `gh` login's token
    still works if it was stored earlier, and reaches far more. Planned: a GitHub App.
-10. A run can use up the token's GitHub rate limit, which then delays the pull request checks of other runs. Git
+10. The webhook listener shares a network and the database login with the control plane. A bug in it that lets a sender run code gives
+    access to both, and on AWS strangers can send it requests. It has no API keys and no Docker socket.
+11. A run can use up the token's GitHub rate limit, which then delays the pull request checks of other runs. Git
     requests are not limited by the gateway either: `git blame` on a file with hundreds of versions makes hundreds,
     unless the agent downloads the versions together as instructed, and GitHub may throttle the token for it.
-11. Passwords are the only factor, and without HTTPS they are readable on any network in between. Ports are
+12. Passwords are the only factor, and without HTTPS they are readable on any network in between. Ports are
     published on 127.0.0.1 only. Cookies do not depend on the port, so another service on the same host name
     receives the encrypted ones and could use them.
-12. Snapshots are not encrypted by Terrarium. Locally, whoever can read Docker's volumes can read them, as with
+13. Snapshots are not encrypted by Terrarium. Locally, whoever can read Docker's volumes can read them, as with
     the database. There is no limit on their total size: each is at most 1 GiB, and a full disk makes new ones
     `missing`, but it can also stop Postgres on the same disk.
-13. Temporal has no authentication; anyone on the machine can start, read or end workflows. They hold run ids and outcomes, not prompts
+14. Temporal has no authentication; anyone on the machine can start, read or end workflows. They hold run ids and outcomes, not prompts
     or output. If a run's workflow is terminated, the run fails and its sandbox is removed.

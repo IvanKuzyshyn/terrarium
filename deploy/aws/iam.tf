@@ -39,7 +39,7 @@ resource "aws_iam_role_policy" "instance" {
       {
         # No permission for KMS is needed: the parameters use the AWS managed key.
         Effect   = "Allow"
-        Action   = ["ssm:GetParameter", "ssm:GetParameters"]
+        Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
         Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/terrarium/*"
       },
       {

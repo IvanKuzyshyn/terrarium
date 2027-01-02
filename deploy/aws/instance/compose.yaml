@@ -16,3 +16,47 @@ services:
     environment:
       BUCKET: terrarium-snapshots
       VGW_REGION: us-east-1
+
+  # The only thing that can be reached from the internet, and only with Terraform's `webhook_host`: start.sh starts it.
+  # Gets its certificate from Let's Encrypt, which checks the name over port 443 too.
+  webhook-https:
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    profiles: [webhook]
+    ports: ["443:443"]
+    mem_limit: 512m
+    # It logs requests that fail, and strangers could fill the disk with those.
+    logging: { options: { max-size: 10m, max-file: "2" } }
+    volumes: [caddy-data:/data]
+    configs: [{ source: caddyfile, target: /etc/caddy/Caddyfile }]
+
+configs:
+  caddyfile:
+    content: |
+      {
+        admin off
+        # Port 80 is closed.
+        auto_https disable_redirects
+        cert_issuer acme {
+          disable_http_challenge
+        }
+        servers {
+          protocols h1 h2
+          max_header_size 16KB
+          timeouts {
+            read_header 5s
+            read_body 10s
+            write 30s
+            idle 30s
+          }
+        }
+      }
+      ${TERRARIUM_WEBHOOK_HOST:-webhooks.invalid} {
+        @other not path /triggers/*
+        respond @other 404
+        reverse_proxy webhook:8080
+      }
+
+volumes:
+  # Certificate authorities limit how often they issue the same one.
+  caddy-data:

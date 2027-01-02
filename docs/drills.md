@@ -248,6 +248,25 @@ worker and web UI were the normal ones.
 | T6 | Hostile event | An id `../../etc/passwd;$(id)`, NUL, escape and newline characters, HTML, an injected instruction, and fields named like those of a trigger file | Same sandbox, prompt, name and file as T1. The agent got the characters escaped; the web UI shows the id as text |
 | T7 | Who may act | `alice` cancels, continues and downloads; then an admin | `403` each time; the admin could do all three. The follow-up belongs to the admin and found the event again |
 
+## Webhooks
+
+Run live on 2027-01-02 on Docker Desktop with plain containers, in a separate Compose project, with Claude Code and a fake model API.
+Files instead of the keychain held the secrets. Not run under gVisor, except for the isolation tests in CI, and not on AWS.
+
+| # | Drill | How | Result |
+|---|---|---|---|
+| W1 | No trigger uses webhooks | The steps of `mise run up` without trigger files, with them, and without them again | No listener and a closed port; a listener; removed again |
+| W2 | Examples of the guide | Both `curl` commands pasted into zsh, and the script of the GitHub Actions job with GitHub's variables | Runs that read the event and `succeeded`. With a wrong secret the job tries 5 more times and fails |
+| W3 | Credentials | Token, signature with a `whsec_` secret; then none, wrong ones, the token of another trigger, an unknown trigger | `200` for the first two, `401` for the others |
+| W4 | Replay | A signed request again, with another id, with another body, and one that is 6 minutes old | `duplicate`, then `401` three times |
+| W5 | Secret missing or too short | Requests with an empty token and with the short one | `401`; `mise run up` names both triggers |
+| W6 | Size | 300 KB, then 3 MB, with and without a length | `refused`, then `413` |
+| W7 | Slow client | Part of a header, and part of a body | Ended after 5 s and 10 s |
+| W8 | Flood | 400 connections with almost 1 MB each and 30 that try tokens as fast as they can, from the listener's own network, for 25 s, while a real sender sends 40 events | All 40 accepted, the slowest in 10 ms. Through Caddy 50 of 50, in 55 ms; the listener stayed at 584 MB of its 768 MB |
+| W9 | From a sandbox | `curl` in a run to the listener's name, address and published port, directly and through the proxy | No connection, and `403` from the proxy. The same address answered a container on the stack's network |
+| W10 | HTTPS as on AWS | Caddy with the configuration for AWS and [Pebble](https://github.com/letsencrypt/pebble) in place of Let's Encrypt, only port 443 | Certificate after 6 s; events accepted; `404` for everything but `/triggers/` |
+| W11 | Secrets in logs | Search the logs of all control-plane containers and a database dump | 0 matches |
+
 ## Config files of repositories
 
 Run live on 2027-01-02 on Docker Desktop with plain containers, Claude Code, a fake model API and a fake GitHub (three API requests

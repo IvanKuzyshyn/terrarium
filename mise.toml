@@ -18,7 +18,7 @@ shellcheck = "0.12.0"
 # ---- Run the stack -------------------------------------------------------------------------
 
 [tasks.up]
-description = "Build images, apply migrations and start postgres, Temporal, storage, server, gateway, worker and web UI"
+description = "Build images, apply migrations and start postgres, Temporal, storage, server, gateway, worker, web UI and, if a trigger needs it, the webhook listener"
 depends = ["image-agent"]
 run = '''
 set -eu
@@ -32,7 +32,7 @@ test -f ~/.terrarium/storage-read.key || (umask 077 && openssl rand -hex 32 > ~/
 $compose build migrate
 $compose up -d --wait postgres
 # Old code must not act on rows whose meaning a migration changes.
-$compose stop server worker
+$compose stop server worker webhook
 # Docker cannot change an existing network, and Compose does not replace one that sandboxes or
 # unselected services still use. Unfinished runs in the old network fail as "sandbox lost".
 want="$($compose config --format json | jq -c '.networks.sandbox | [.driver, .ipam.config[0].subnet, .ipam.config[0].ip_range]')"
@@ -62,6 +62,23 @@ TERRARIUM_STORAGE_READ_KEY="$(cat ~/.terrarium/storage-read.key)" \
     $compose logs --tail 5 worker
     exit 1
   }
+# No port is opened unless a trigger needs it.
+trigger_secrets="$($compose --progress quiet run --rm --no-deps -T migrate config trigger-secrets)"
+if [ -n "$trigger_secrets" ]; then
+  from_keychain() {
+    for name in $trigger_secrets; do
+      if value="$(security find-generic-password -a "$USER" -s "terrarium-trigger-$name" -w 2>/dev/null)"; then
+        printf '%s=%s\n' "$name" "$value"
+      fi
+    done
+  }
+  TERRARIUM_TRIGGER_SECRETS="${TERRARIUM_TRIGGER_SECRETS-$(from_keychain)}" \
+    $compose up -d --build --force-recreate --no-deps --wait webhook
+  echo "Webhooks: http://127.0.0.1:8090/triggers/<name of the trigger>"
+  $compose logs --no-log-prefix webhook | jq -r 'select(.level == "WARN") | "WARNING: " + .msg'
+else
+  $compose rm -fs webhook
+fi
 echo "Web UI: http://127.0.0.1:3000   API docs: http://127.0.0.1:8080/docs   Temporal UI: http://127.0.0.1:8233"
 $compose --progress quiet run --rm migrate users check
 '''
@@ -72,15 +89,15 @@ run = "docker compose --progress quiet -f deploy/compose.yaml run --rm migrate u
 
 [tasks.down]
 description = "Stop the stack (data is kept)"
-run = "docker compose -f deploy/compose.yaml down"
+run = "docker compose -f deploy/compose.yaml --profile webhook down"
 
 [tasks.reset]
 description = "Stop the stack and delete the databases and snapshots"
-run = "docker compose -f deploy/compose.yaml down -v"
+run = "docker compose -f deploy/compose.yaml --profile webhook down -v"
 
 [tasks.logs]
-description = "Follow server, gateway and worker logs"
-run = "docker compose -f deploy/compose.yaml logs -f server gateway worker"
+description = "Follow server, gateway, worker and webhook logs"
+run = "docker compose -f deploy/compose.yaml --profile webhook logs -f server gateway worker webhook"
 
 [tasks.ps]
 description = "Show the stack's containers"
@@ -128,7 +145,7 @@ mise unset --file mise.local.toml DOCKER_HOST
 # ---- Credentials ---------------------------------------------------------------------------
 
 [tasks.credentials]
-description = "Store the Anthropic, OpenAI and GitHub credentials in the keychain (interactive)"
+description = "Store the Anthropic, OpenAI and GitHub credentials and the triggers' secrets in the keychain (interactive)"
 dir = "platform"
 run = "go run ./cmd/credentials"
 
@@ -151,7 +168,7 @@ compose="docker compose -f deploy/compose.yaml -f deploy/isolation.yaml"
 worker="$($compose ps -aq worker)"
 test -n "$worker" || { echo "The stack is not running: start it with mise run up" >&2; exit 1; }
 # Not `compose start`, which wants the secrets again.
-trap '$compose rm -fs isolation-host; docker start "$worker"' EXIT
+trap '$compose rm -fs isolation-host isolation-webhook; docker start "$worker"' EXIT
 # The worker would fail the tests' runs, because they have no workflow.
 docker stop "$worker"
 TERRARIUM_STORAGE_KEY="${TERRARIUM_STORAGE_KEY:-$(cat ~/.terrarium/storage.key)}" \

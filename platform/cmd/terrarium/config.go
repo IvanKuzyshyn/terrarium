@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -58,7 +60,32 @@ func configCmd() *cobra.Command {
 	check.Flags().StringVar(&sandbox, "sandbox", "default", "the sandbox that --host is about")
 	check.Flags().StringVar(&repository, "repository", "", "check this "+repoconfig.Name+" of a repository")
 	check.MarkFlagsMutuallyExclusive("host", "repository")
-	cmd.AddCommand(check)
+	secrets := &cobra.Command{
+		Use:   "trigger-secrets",
+		Short: "List the names of the secrets that the trigger files use",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load[config.Files]()
+			if err != nil {
+				return err
+			}
+			c, err := catalog.Load(cfg.ConfigDirs...)
+			if err != nil {
+				return err
+			}
+			names := map[string]bool{}
+			for _, name := range c.Triggers() {
+				if t, _ := c.Trigger(name); t.Secret != "" {
+					names[t.Secret] = true
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(names)) {
+				fmt.Fprintln(cmd.OutOrStdout(), name)
+			}
+			return nil
+		},
+	}
+	cmd.AddCommand(check, secrets)
 	return cmd
 }
 

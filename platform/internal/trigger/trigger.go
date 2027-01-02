@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,8 @@ const (
 	maxRequestBytes = 1 << 20
 	// maxEventBytes bounds what is stored with a run and given to its agent.
 	maxEventBytes = 256 << 10
+	// minSecretBytes is out of reach of guessing, which nothing else slows down.
+	minSecretBytes = 32
 )
 
 // A Source receives requests from senders and turns them into events. Sources without senders, like a clock, do
@@ -74,12 +77,49 @@ type Receiver struct {
 	Repos   run.Repos
 	// Start starts a run's workflow. If it fails, the worker starts the workflow later.
 	Start func(ctx context.Context, runID uuid.UUID) error
+	// Admit is called once the sender of a request is known, and can still refuse it. Optional.
+	Admit func(ctx context.Context, trigger string) error
 	Log   *slog.Logger
+}
+
+// Triggers returns the names of the triggers with one of v's sources.
+func (v *Receiver) Triggers() []string {
+	return slices.DeleteFunc(v.Catalog.Triggers(), func(name string) bool {
+		t, _ := v.Catalog.Trigger(name)
+		_, ok := v.Sources[t.Source]
+		return !ok
+	})
+}
+
+// Problems says which of these triggers cannot start a run, and why. The check of the files cannot tell, because it
+// knows neither the secrets nor the settings of the deployment.
+func (v *Receiver) Problems() []string {
+	var out []string
+	for _, name := range v.Triggers() {
+		t, _ := v.Catalog.Trigger(name)
+		switch value := v.Secrets[t.Secret]; {
+		case value == "":
+			out = append(out, fmt.Sprintf("trigger %s refuses all requests: its secret %q is not set", name, t.Secret))
+		case len(value) < minSecretBytes:
+			out = append(out, fmt.Sprintf("trigger %s refuses all requests: its secret %q is shorter than %d characters", name, t.Secret, minSecretBytes))
+		}
+		if !v.allowsRepo(t) {
+			out = append(out, fmt.Sprintf("trigger %s starts no runs: its repository %s is not in TERRARIUM_GITHUB_REPOS", name, t.Run.Repo))
+		}
+	}
+	return out
+}
+
+func (v *Receiver) allowsRepo(t catalog.Trigger) bool {
+	return t.Run.Repo == "" || v.Repos.Allows(t.Run.Repo)
 }
 
 // Receive handles a request for a trigger. Requests from unknown senders are not in the delivery log, where they
 // could push out real events.
 func (v *Receiver) Receive(ctx context.Context, name string, r *http.Request) (store.Delivery, error) {
+	if r.ContentLength > maxRequestBytes {
+		return store.Delivery{}, ErrTooLarge
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil {
 		return store.Delivery{}, err
@@ -90,12 +130,14 @@ func (v *Receiver) Receive(ctx context.Context, name string, r *http.Request) (s
 	t, _ := v.Catalog.Trigger(name)
 	source, ok := v.Sources[t.Source]
 	secret := v.Secrets[t.Secret]
-	if ok && secret == "" {
-		v.Log.Error("the trigger's secret is not set, so its requests are refused", "trigger", name, "secret", t.Secret)
-	}
 	request := Request{Header: r.Header, Body: body}
-	if !ok || secret == "" || !source.Authenticate(request, secret) {
+	if !ok || len(secret) < minSecretBytes || !source.Authenticate(request, secret) {
 		return store.Delivery{}, ErrUnauthenticated
+	}
+	if v.Admit != nil {
+		if err := v.Admit(ctx, name); err != nil {
+			return store.Delivery{}, err
+		}
 	}
 	e, err := source.Event(ctx, request)
 	if refusal, ok := errors.AsType[Refusal](err); ok {
@@ -134,7 +176,7 @@ func (v *Receiver) Deliver(ctx context.Context, name string, e Event) (store.Del
 		return stop(store.DeliveryFiltered, mismatch)
 	}
 	// Only here, because the list is a setting of the deployment that the check of the files does not know.
-	if t.Run.Repo != "" && !v.Repos.Allows(t.Run.Repo) {
+	if !v.allowsRepo(t) {
 		return stop(store.DeliveryRefused, "the trigger's repository is not in TERRARIUM_GITHUB_REPOS")
 	}
 	spec, err := v.Catalog.Resolve(t.Run)
